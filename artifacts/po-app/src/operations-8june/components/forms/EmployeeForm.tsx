@@ -667,7 +667,12 @@ export default function EmployeeForm({
   const isPrNationality = nationality === "PR";
   const isHourlyWork = form.watch("workType") === "hourly";
   const watchedEmploymentType = form.watch("employmentType");
-  const isSPass = watchedEmploymentType === "S Pass";
+  const watchedVisaType = form.watch("visaType");
+  const isWorkPermit = [watchedEmploymentType, watchedVisaType].some((value) => {
+    const key = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    return key === "work_permit";
+  });
+  const isSPass = watchedEmploymentType === "S Pass" || String(watchedVisaType || "") === "s_pass";
   const lockedMoneyClass = "disabled:cursor-not-allowed disabled:bg-[#F3F4F6] disabled:text-[#6B7280]";
   const isForeigner = nationality === "Foreigner";
 
@@ -1632,19 +1637,34 @@ export default function EmployeeForm({
                     </FormItem>
                   )} />
                   {nationality === "Foreigner" && (
-                    <FormField control={form.control} name="employmentType" render={({ field }) => (
+                    <FormField control={form.control} name="visaType" render={({ field }) => (
                       <FormItem>
                         <FormLabel className={formLabelClass}>Visa Type</FormLabel>
-                        <Select onValueChange={field.onChange} value={field.value || undefined}>
+                        <Select
+                          onValueChange={(value) => {
+                            field.onChange(value);
+                            const employment = String(form.getValues("employmentType") || "");
+                            if (employment === "Work Permit" || employment === "S Pass" || employment === "Employment Pass") {
+                              form.setValue("employmentType", "");
+                            }
+                          }}
+                          value={
+                            field.value
+                            || (watchedEmploymentType === "Work Permit" ? "work_permit"
+                              : watchedEmploymentType === "S Pass" ? "s_pass"
+                              : watchedEmploymentType === "Employment Pass" ? "employment_pass"
+                              : undefined)
+                          }
+                        >
                           <FormControl>
                             <SelectTrigger className="w-full">
                               <SelectValue placeholder="Select visa type" />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            <SelectItem value="Work Permit">Work Permit</SelectItem>
-                            <SelectItem value="S Pass">S Pass</SelectItem>
-                            <SelectItem value="Employment Pass">Employment Pass</SelectItem>
+                            <SelectItem value="work_permit">Work Permit</SelectItem>
+                            <SelectItem value="s_pass">S Pass</SelectItem>
+                            <SelectItem value="employment_pass">Employment Pass</SelectItem>
                           </SelectContent>
                         </Select>
                         <FormMessage />
@@ -2350,7 +2370,7 @@ export default function EmployeeForm({
             {employee?.id ? <EmployeeUploadedDocuments employeeId={employee.id} /> : null}
           </section>
 
-          {form.watch("employmentType") !== "Work Permit" && form.watch("visaType") !== "work_permit" && (
+          {!isWorkPermit && (
           <section className="space-y-4">
             <ModalSectionHeader
               icon={Users}

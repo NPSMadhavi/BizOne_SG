@@ -198,7 +198,6 @@ export const EMPLOYEE_TEMPLATE_HEADERS = [
   "Visa Number",
   "Visa Type",
   "NRIC/IC Number",
-  "Visa Remarks",
 ] as const;
 
 export function downloadEmployeeImportTemplate() {
