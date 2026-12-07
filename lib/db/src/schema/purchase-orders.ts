@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, integer, decimal, jsonb, boolean } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, integer, decimal, jsonb, boolean, smallint } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -16,6 +16,8 @@ export const purchaseOrdersTable = pgTable("purchase_orders", {
   paymentTerms: text("payment_terms"),
   quoteRefNo: text("quote_ref_no"),
   notes: text("notes"),
+  termsAndConditions: text("terms_and_conditions"),
+  authorisedSignature: text("authorised_signature"),
   isPrivate: boolean("is_private").default(false).notNull(),
   items: jsonb("items").notNull().default([]),
   subtotal: decimal("subtotal", { precision: 15, scale: 2 }).notNull().default("0"),
@@ -32,6 +34,10 @@ export const purchaseOrdersTable = pgTable("purchase_orders", {
   createdBy: integer("created_by").notNull(),
   attachmentPath: text("attachment_path"),
   attachmentName: text("attachment_name"),
+  manpowerDetails: jsonb("manpower_details"),
+  /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
+  isDeleted: smallint("is_deleted").notNull().default(0),
+
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -1,12 +1,13 @@
 import { Router, type IRouter } from "express";
 import { db, companyDbContext, pool, expensesTable, companiesTable } from "@workspace/db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { logAudit } from "../lib/audit.js";
 import { postExpenseJE, reverseExpenseJE, backfillExpenseJEs } from "../lib/expense-auto-post.js";
 import { isSingaporeCountry } from "../lib/singapore.js";
 import { assertPeriodWritable } from "../lib/financial-year.js";
 import { sanitizeErrorMessage, logServerError } from "../lib/safe-error.js";
 import { logger } from "../lib/logger.js";
+import { softDeleteById } from "../lib/soft-delete.js";
 
 const router: IRouter = Router();
 
@@ -50,6 +51,7 @@ export async function ensureExpensesSchema(): Promise<void> {
   for (const stmt of [
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id integer`,
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_amount numeric(15,2) NOT NULL DEFAULT 0`,
+    `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_treatment text NOT NULL DEFAULT 'standard_rated'`,
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_claimable boolean NOT NULL DEFAULT false`,
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_deductible boolean NOT NULL DEFAULT true`,
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS deductible_pct integer NOT NULL DEFAULT 100`,
@@ -101,12 +103,12 @@ router.get("/expenses", async (req, res): Promise<void> => {
     const companyId = req.session.companyId!;
     const expenses = await db.select()
       .from(expensesTable)
-      .where(eq(expensesTable.companyId, companyId))
+      .where(and(eq(expensesTable.companyId, companyId), sql`COALESCE(${expensesTable.isDeleted}, 0) = 0`))
       .orderBy(desc(expensesTable.expenseDate), desc(expensesTable.createdAt));
 
     res.json(expenses.map(e => ({ ...e, receiptData: undefined })));
   } catch (err) {
-    logServerError(logger, "Failed to list expenses", err);
+    logServerError(logger, err, { route: "GET /api/expenses" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to load expenses") });
   }
 });
@@ -123,13 +125,17 @@ router.get("/expenses/:id", async (req, res): Promise<void> => {
   try {
     await ensureExpensesSchema();
     const [expense] = await db.select().from(expensesTable)
-      .where(and(eq(expensesTable.id, id), eq(expensesTable.companyId, req.session.companyId!)))
+      .where(and(
+        eq(expensesTable.id, id),
+        eq(expensesTable.companyId, req.session.companyId!),
+        sql`COALESCE(${expensesTable.isDeleted}, 0) = 0`,
+      ))
       .limit(1);
     if (!expense) { res.status(404).json({ error: "Expense not found" }); return; }
 
     res.json(expense);
   } catch (err) {
-    logServerError(logger, "Failed to get expense", err);
+    logServerError(logger, err, { route: "GET /api/expenses/:id" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to load expense") });
   }
 });
@@ -145,7 +151,7 @@ router.post("/expenses", async (req, res): Promise<void> => {
     const companyId = req.session.companyId!;
     const {
       expenseDate, vendorName, description, category, accountId,
-      amount, gstAmount, gstClaimable, isDeductible, deductiblePct,
+      amount, gstTreatment, gstAmount, gstClaimable, isDeductible, deductiblePct,
       currency, paymentMethod, receiptData, receiptMimeType,
       vendorId, projectId, voucherId, notes, status,
     } = req.body;
@@ -169,6 +175,7 @@ router.post("/expenses", async (req, res): Promise<void> => {
       category: category || String(parsedAccountId),
       accountId: Number.isFinite(parsedAccountId) ? parsedAccountId : null,
       amount: parseFloat(amount).toFixed(2),
+      gstTreatment: gstTreatment || "standard_rated",
       gstAmount: parseFloat(gstAmount ?? 0).toFixed(2),
       gstClaimable: !!gstClaimable,
       isDeductible: isDeductible !== false,
@@ -188,7 +195,7 @@ router.post("/expenses", async (req, res): Promise<void> => {
     logAudit({ req, action: "create", entityType: "expense", entityId: created.id, entityLabel: `${created.category} — ${created.vendorName}` });
     res.status(201).json({ ...created, receiptData: undefined });
   } catch (err) {
-    logServerError(logger, "Failed to create expense", err);
+    logServerError(logger, err, { route: "POST /api/expenses" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to create expense") });
   }
 });
@@ -208,16 +215,23 @@ router.put("/expenses/:id", async (req, res): Promise<void> => {
       .where(and(eq(expensesTable.id, id), eq(expensesTable.companyId, req.session.companyId!)))
       .limit(1);
     if (!existing) { res.status(404).json({ error: "Expense not found" }); return; }
+    const existingPeriod = await assertPeriodWritable(existing.companyId, String(existing.expenseDate || "").slice(0, 10));
+    if (!existingPeriod.ok) { res.status(existingPeriod.status).json({ error: existingPeriod.error }); return; }
     if (existing.status === "confirmed" && !req.session.isAdmin && req.session.userRole !== "accountant") {
       res.status(403).json({ error: "Only admins and accountants can edit confirmed expenses." }); return;
     }
 
     const {
       expenseDate, vendorName, description, category, accountId,
-      amount, gstAmount, gstClaimable, isDeductible, deductiblePct,
+      amount, gstTreatment, gstAmount, gstClaimable, isDeductible, deductiblePct,
       currency, paymentMethod, receiptData, receiptMimeType,
       vendorId, projectId, voucherId, notes, status,
     } = req.body;
+
+    if (expenseDate) {
+      const nextPeriod = await assertPeriodWritable(existing.companyId, String(expenseDate).slice(0, 10));
+      if (!nextPeriod.ok) { res.status(nextPeriod.status).json({ error: nextPeriod.error }); return; }
+    }
 
     const updateData: any = { updatedAt: new Date() };
     if (expenseDate !== undefined) updateData.expenseDate = expenseDate;
@@ -229,6 +243,7 @@ router.put("/expenses/:id", async (req, res): Promise<void> => {
       updateData.accountId = Number.isFinite(parsedAccountId) ? parsedAccountId : null;
     }
     if (amount !== undefined) updateData.amount = parseFloat(amount).toFixed(2);
+    if (gstTreatment !== undefined) updateData.gstTreatment = gstTreatment || "standard_rated";
     if (gstAmount !== undefined) updateData.gstAmount = parseFloat(gstAmount ?? 0).toFixed(2);
     if (gstClaimable !== undefined) updateData.gstClaimable = !!gstClaimable;
     if (isDeductible !== undefined) updateData.isDeductible = isDeductible;
@@ -249,7 +264,7 @@ router.put("/expenses/:id", async (req, res): Promise<void> => {
     logAudit({ req, action: "update", entityType: "expense", entityId: id, entityLabel: updated.vendorName });
     res.json({ ...updated, receiptData: undefined });
   } catch (err) {
-    logServerError(logger, "Failed to update expense", err);
+    logServerError(logger, err, { route: "PUT /api/expenses/:id" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to update expense") });
   }
 });
@@ -266,24 +281,31 @@ router.delete("/expenses/:id", async (req, res): Promise<void> => {
   try {
     await ensureExpensesSchema();
     const [existing] = await db.select().from(expensesTable)
-      .where(and(eq(expensesTable.id, id), eq(expensesTable.companyId, req.session.companyId!)))
+      .where(and(
+        eq(expensesTable.id, id),
+        eq(expensesTable.companyId, req.session.companyId!),
+        sql`COALESCE(${expensesTable.isDeleted}, 0) = 0`,
+      ))
       .limit(1);
     if (!existing) { res.status(404).json({ error: "Expense not found" }); return; }
+    const deletePeriod = await assertPeriodWritable(existing.companyId, String(existing.expenseDate || "").slice(0, 10));
+    if (!deletePeriod.ok) { res.status(deletePeriod.status).json({ error: deletePeriod.error }); return; }
 
     if (!req.session.isAdmin && req.session.userRole !== "accountant") {
       res.status(403).json({ error: "Only admins and accountants can delete expenses." }); return;
     }
 
-    // If confirmed, reverse the journal entry before deleting
+    // If confirmed, reverse the journal entry before soft-deleting
     if (existing.status === "confirmed") {
       await reverseExpenseJE(id, existing.companyId, existing.vendorName, req.session.userId!);
     }
 
-    await db.delete(expensesTable).where(eq(expensesTable.id, id));
+    const ok = await softDeleteById(pool, "expenses", { id, companyId: existing.companyId });
+    if (!ok) { res.status(404).json({ error: "Expense not found" }); return; }
     logAudit({ req, action: "delete", entityType: "expense", entityId: id, entityLabel: existing.vendorName });
     res.json({ success: true });
   } catch (err) {
-    logServerError(logger, "Failed to delete expense", err);
+    logServerError(logger, err, { route: "DELETE /api/expenses/:id" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to delete expense") });
   }
 });
@@ -315,7 +337,7 @@ router.post("/expenses/:id/confirm", async (req, res): Promise<void> => {
     logAudit({ req, action: "status:confirmed", entityType: "expense", entityId: id, entityLabel: updated.vendorName });
     res.json({ ...updated, receiptData: undefined });
   } catch (err) {
-    logServerError(logger, "Failed to confirm expense", err);
+    logServerError(logger, err, { route: "POST /api/expenses/:id/confirm" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to confirm expense") });
   }
 });
@@ -339,7 +361,7 @@ router.get("/expenses/:id/receipt", async (req, res): Promise<void> => {
 
     res.json({ receiptData: expense.receiptData, receiptMimeType: expense.receiptMimeType });
   } catch (err) {
-    logServerError(logger, "Failed to get expense receipt", err);
+    logServerError(logger, err, { route: "GET /api/expenses/:id/receipt" });
     res.status(500).json({ error: sanitizeErrorMessage(err, "Failed to load receipt") });
   }
 });

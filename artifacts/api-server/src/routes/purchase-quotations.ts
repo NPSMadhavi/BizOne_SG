@@ -8,13 +8,24 @@ import {
   usersTable,
   vendorsTable,
 } from "@workspace/db";
-import { and, desc, eq, ilike, inArray } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { postVendorInvoiceJE } from "../lib/vendor-invoice-auto-post.js";
 import { ensureCompanyDocumentTables } from "../lib/company-database.js";
+import { softDeleteById } from "../lib/soft-delete.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 const router: IRouter = Router();
+
+async function ensureManpowerDetails(): Promise<void> {
+  try {
+    await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+  } catch (error: any) {
+    if (error?.code === "42P01") return;
+    throw error;
+  }
+}
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -119,8 +130,8 @@ router.get("/purchase-quotations/stats", async (req, res): Promise<void> => {
   try {
     const all = await withDocumentSchemaRetry(() =>
       companyId
-        ? db.select().from(purchaseQuotationsTable).where(eq(purchaseQuotationsTable.companyId, companyId))
-        : db.select().from(purchaseQuotationsTable),
+        ? db.select().from(purchaseQuotationsTable).where(and(eq(purchaseQuotationsTable.companyId, companyId), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`))
+        : db.select().from(purchaseQuotationsTable).where(sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`),
     );
     const visible = all.filter((doc) =>
       canSee(doc, req.session.userId!, req.session.isAdmin ?? false, req.session.userRole === "external"),
@@ -139,6 +150,7 @@ router.get("/purchase-quotations/stats", async (req, res): Promise<void> => {
 
 router.get("/purchase-quotations", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const companyId = req.session.companyId;
   try {
     const docs = await withDocumentSchemaRetry(() =>
@@ -146,9 +158,9 @@ router.get("/purchase-quotations", async (req, res): Promise<void> => {
         ? db
             .select()
             .from(purchaseQuotationsTable)
-            .where(eq(purchaseQuotationsTable.companyId, companyId))
+            .where(and(eq(purchaseQuotationsTable.companyId, companyId), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`))
             .orderBy(desc(purchaseQuotationsTable.createdAt))
-        : db.select().from(purchaseQuotationsTable).orderBy(desc(purchaseQuotationsTable.createdAt)),
+        : db.select().from(purchaseQuotationsTable).where(sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`).orderBy(desc(purchaseQuotationsTable.createdAt)),
     );
     const visible = docs
       .filter((doc) => canSee(doc, req.session.userId!, req.session.isAdmin ?? false, req.session.userRole === "external"))
@@ -161,6 +173,7 @@ router.get("/purchase-quotations", async (req, res): Promise<void> => {
 
 router.post("/purchase-quotations", async (req, res): Promise<void> => {
   if (!requireAuth(req, res) || !requireCompany(req, res)) return;
+  await ensureManpowerDetails();
   const { vendorName, vendorAddress, vendorContact, vendorContactEmail, deliveryAddress, issueDate,
     deliveryDate, paymentTerms, notes, items, currency, isPrivate, status } = req.body;
   if (!vendorName || !Array.isArray(items)) {
@@ -172,6 +185,7 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
     await ensureCompanyDocumentTables(pool);
     const totals = calculate(req.body);
     const pqNumber = await nextDocNumber("pq", req.session.companyId!);
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.purchaseQuotation);
     const [doc] = await withDocumentSchemaRetry(() =>
       db.insert(purchaseQuotationsTable).values({
         pqNumber,
@@ -193,6 +207,8 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
         tax: totals.tax.toFixed(2),
         totalAmount: totals.totalAmount.toFixed(2),
         status: status || "draft",
+        manpowerDetails: req.body.manpowerDetails && typeof req.body.manpowerDetails === "object" ? req.body.manpowerDetails : null,
+        ...attachment,
         createdBy: req.session.userId!,
       }).returning(),
     );
@@ -204,7 +220,7 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
+router.get("/purchase-quotations/:id/attachment", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
@@ -212,6 +228,22 @@ router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
     return;
   }
   const [doc] = await db.select().from(purchaseQuotationsTable).where(eq(purchaseQuotationsTable.id, id));
+  if (!doc || (req.session.companyId && doc.companyId !== req.session.companyId)) {
+    res.status(404).json({ error: "Purchase quotation not found" });
+    return;
+  }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.purchaseQuotation, doc.attachmentName);
+});
+
+router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    res.status(400).json({ error: "Invalid ID" });
+    return;
+  }
+  const [doc] = await db.select().from(purchaseQuotationsTable).where(and(eq(purchaseQuotationsTable.id, id), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`));
   if (!doc || (req.session.companyId && doc.companyId !== req.session.companyId)) {
     res.status(404).json({ error: "Purchase quotation not found" });
     return;
@@ -225,6 +257,7 @@ router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
 
 router.put("/purchase-quotations/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res) || !requireCompany(req, res)) return;
+  await ensureManpowerDetails();
   const id = Number(req.params.id);
   const [existing] = await db.select().from(purchaseQuotationsTable).where(and(
     eq(purchaseQuotationsTable.id, id),
@@ -258,6 +291,10 @@ router.put("/purchase-quotations/:id", async (req, res): Promise<void> => {
   if (req.body.currency !== undefined) data.currency = req.body.currency;
   if (req.body.isPrivate !== undefined) data.isPrivate = req.body.isPrivate === true;
   if (req.body.status) data.status = req.body.status;
+  data.manpowerDetails = req.body.manpowerDetails !== undefined
+    ? (req.body.manpowerDetails && typeof req.body.manpowerDetails === "object" ? req.body.manpowerDetails : null)
+    : existing.manpowerDetails ?? null;
+  Object.assign(data, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.purchaseQuotation, existing.attachmentPath));
   const [updated] = await db.update(purchaseQuotationsTable).set(data)
     .where(eq(purchaseQuotationsTable.id, id)).returning();
   await upsertVendor(req.session.companyId!, data.vendorName, data.vendorAddress, data.vendorContact, data.vendorContactEmail);
@@ -355,6 +392,14 @@ router.post("/purchase-quotations/:id/convert-to-po", async (req, res): Promise<
     currency: quotation.currency,
     status: "draft",
     isPrivate: quotation.isPrivate,
+    manpowerDetails: quotation.manpowerDetails && typeof quotation.manpowerDetails === "object"
+      ? {
+          ...quotation.manpowerDetails,
+          workLocation: (quotation.manpowerDetails as any).workLocation || "",
+          poStartDate: (quotation.manpowerDetails as any).poStartDate || (quotation.manpowerDetails as any).serviceStartDate || "",
+          poEndDate: (quotation.manpowerDetails as any).poEndDate || (quotation.manpowerDetails as any).serviceEndDate || "",
+        }
+      : null,
     createdBy: req.session.userId!,
   }).returning();
   await db.update(purchaseQuotationsTable).set({
@@ -414,6 +459,9 @@ router.post("/purchase-quotations/:id/convert-to-vendor-invoice", async (req, re
       gstAmount: tax.toFixed(2),
       gstInclusive: false,
       exchangeRate: "1.000000",
+      manpowerDetails: quotation.manpowerDetails && typeof quotation.manpowerDetails === "object"
+        ? { workLocation: (quotation.manpowerDetails as any).workLocation || "" }
+        : null,
       createdBy: req.session.userId!,
     }).returning();
 
@@ -455,15 +503,22 @@ router.delete("/purchase-quotations/:id", async (req, res): Promise<void> => {
     return;
   }
   const id = Number(req.params.id);
-  const [deleted] = await db.delete(purchaseQuotationsTable).where(and(
+  const companyId = req.session.companyId!;
+  const [existing] = await db.select().from(purchaseQuotationsTable).where(and(
     eq(purchaseQuotationsTable.id, id),
-    eq(purchaseQuotationsTable.companyId, req.session.companyId!),
-  )).returning();
-  if (!deleted) {
+    eq(purchaseQuotationsTable.companyId, companyId),
+    sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`,
+  ));
+  if (!existing) {
     res.status(404).json({ error: "Purchase quotation not found" });
     return;
   }
-  logAudit({ req, action: "delete", entityType: "purchase_quotation", entityId: id, entityLabel: deleted.pqNumber });
+  const ok = await softDeleteById(pool, "purchase_quotations", { id, companyId });
+  if (!ok) {
+    res.status(404).json({ error: "Purchase quotation not found" });
+    return;
+  }
+  logAudit({ req, action: "delete", entityType: "purchase_quotation", entityId: id, entityLabel: existing.pqNumber });
   res.json({ success: true });
 });
 

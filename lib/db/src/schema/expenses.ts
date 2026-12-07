@@ -1,4 +1,4 @@
-import { pgTable, serial, text, integer, decimal, boolean, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, decimal, boolean, timestamp, smallint } from "drizzle-orm/pg-core";
 import { companiesTable } from "./companies";
 
 export const EXPENSE_CATEGORIES = [
@@ -29,6 +29,8 @@ export const expensesTable = pgTable("expenses", {
   category: text("category").notNull(),
   accountId: integer("account_id"),
   amount: decimal("amount", { precision: 15, scale: 2 }).notNull(),
+  // gstTreatment: 'standard_rated' | 'zero_rated' | 'exempt' | 'out_of_scope'
+  gstTreatment: text("gst_treatment").notNull().default("standard_rated"),
   gstAmount: decimal("gst_amount", { precision: 15, scale: 2 }).notNull().default("0"),
   gstClaimable: boolean("gst_claimable").notNull().default(false),
   isDeductible: boolean("is_deductible").notNull().default(true),
@@ -44,6 +46,9 @@ export const expensesTable = pgTable("expenses", {
   status: text("status").notNull().default("draft"),
   notes: text("notes"),
   createdBy: integer("created_by").notNull(),
+  /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
+  isDeleted: smallint("is_deleted").notNull().default(0),
+
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

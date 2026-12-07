@@ -15,7 +15,6 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import archiver from "archiver";
 import extractZip from "extract-zip";
 import pg from "pg";
 import { getUploadsRoot } from "./ensure-uploads.js";
@@ -1240,6 +1239,8 @@ export async function getCompanyBackupDashboardData(companyId: number): Promise<
   company: { id: number; name: string; databaseName: string };
   backups: any[];
   schedule: any;
+  localHistory?: any[];
+  agentStatus?: any;
   summary: {
     totalBackups: number;
     lastSuccessfulBackup: any | null;

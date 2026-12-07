@@ -227,7 +227,7 @@ export default function DeliveryOrderEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
                           type="customer"
@@ -426,7 +426,7 @@ export default function DeliveryOrderEdit() {
                 </FormItem>
               )} />
               
-              <DocumentAdditionalInfoFields control={form.control} />
+              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
             </CardContent>
           </Card>
 

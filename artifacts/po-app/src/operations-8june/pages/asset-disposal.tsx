@@ -7,16 +7,22 @@ import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter,
+} from "@/components/ui/table";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
 import { DatePicker } from "@/operations-8june/components/ui/date-picker";
 import {
-  Package, TrendingDown, TrendingUp, X, Loader2,
-  Pencil, List, Save, Calculator, Clock,
+  Trash2, Package, FileText, TrendingDown, TrendingUp, CheckCircle2, X, Info, Loader2,
+  Pencil, List, Save, Calculator, Clock, Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ManagementPageHeader } from "@/operations-8june/components/layout/ManagementPageUI";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
 import {
   buildDepreciationSchedule,
@@ -72,6 +78,7 @@ export default function AssetDisposalPage() {
   const [disposalType, setDisposalType] = useState("sale");
   const [saleAmount, setSaleAmount] = useState("");
   const [remarks, setRemarks] = useState("");
+  const [reportOpen, setReportOpen] = useState(false);
   const [saleEdited, setSaleEdited] = useState(false);
 
   const { data: assets = [], isLoading } = useQuery<Asset[]>({
@@ -84,6 +91,14 @@ export default function AssetDisposalPage() {
     return list.filter((a) => {
       const s = String(a.status || "").toLowerCase();
       return s !== "retired" && s !== "disposed";
+    });
+  }, [assets]);
+
+  const disposedAssets = useMemo(() => {
+    const list = Array.isArray(assets) ? assets : [];
+    return list.filter((a) => {
+      const s = String(a.status || "").toLowerCase();
+      return s === "retired" || s === "disposed";
     });
   }, [assets]);
 
@@ -181,58 +196,36 @@ export default function AssetDisposalPage() {
   const postMutation = useMutation({
     mutationFn: async () => {
       if (!selected) throw new Error("Select an asset to dispose.");
-      if (!disposalDate || Number.isNaN(disposalDate.getTime())) {
-        throw new Error("Disposal date is required.");
-      }
+      if (!disposalDate) throw new Error("Disposal date is required.");
       if (!disposalType) throw new Error("Disposal type is required.");
       if (disposalType === "sale" && sale <= 0) throw new Error("Sale amount is required for a sale.");
 
-      const purchaseRaw = selected.purchaseDate || (selected as any).purchase_date;
-      const startRaw =
-        selected.depreciationStartDate || (selected as any).depreciation_start_date;
-      const disposalIso = toIsoDate(disposalDate);
-      const disposalTs = new Date(`${disposalIso}T00:00:00`).getTime();
+      const noteParts = [
+        `Disposed on ${toIsoDate(disposalDate)}`,
+        `Type: ${DISPOSAL_TYPES.find((t) => t.value === disposalType)?.label || disposalType}`,
+        sale > 0 ? `Sale amount: ${money(sale)}` : null,
+        `NBV: ${money(nbv)}`,
+        `Acc. Dep: ${money(accDep)}`,
+        `${isGain ? "Gain" : "Loss"}: ${money(gainLossAbs)}`,
+        remarks.trim() ? `Remarks: ${remarks.trim()}` : null,
+      ].filter(Boolean);
 
-      for (const check of [
-        { label: "Purchase Date", value: purchaseRaw },
-        { label: "Available-for-use Date", value: startRaw },
-      ]) {
-        if (!check.value) continue;
-        const baseIso = String(check.value).slice(0, 10);
-        const baseTs = new Date(`${baseIso}T00:00:00`).getTime();
-        if (!Number.isNaN(baseTs) && disposalTs <= baseTs) {
-          throw new Error(`Disposal Date must be after the ${check.label} (${baseIso}).`);
-        }
-      }
-      if (!purchaseRaw && !startRaw) {
-        throw new Error(
-          "Asset is missing Purchase Date / Available-for-use Date. Update the asset before disposing.",
-        );
-      }
-
-      const res = await apiRequest("POST", `/api/assets/${selected.id}/dispose`, {
-        disposalDate: disposalIso,
-        disposalType,
-        saleAmount: sale,
-        remarks: remarks.trim() || undefined,
+      const res = await apiRequest("PUT", `/api/assets/${selected.id}`, {
+        status: "retired",
+        description: noteParts.join(" · "),
       });
       const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || "Failed to post disposal");
       return parseApiResponse(json);
     },
     onSuccess: () => {
       toast({
-        title: "Disposal saved",
-        description:
-          `${selected?.type || "Asset"} status set to Disposed. Balance Sheet updated; depreciation stopped from next period.`,
+        title: "Disposal posted",
+        description: `${selected?.type || "Asset"} has been removed from the Fixed Asset Register.`,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/assets"] });
-      queryClient.invalidateQueries({ queryKey: ["journal-entries"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/journal-entries"] });
-      queryClient.invalidateQueries({ queryKey: ["balance-sheet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/balance-sheet"] });
       setSaleAmount("");
       setRemarks("");
-      setSaleEdited(false);
       setAssetId(null);
     },
     onError: (err: Error) => {
@@ -240,66 +233,57 @@ export default function AssetDisposalPage() {
     },
   });
 
-  function selectAsset(v: string) {
-    setAssetId(Number(v));
-    setSaleEdited(false);
-    setLocation(`/assets/disposal?assetId=${v}`);
-  }
-
   return (
-    <div className="space-y-4 animate-in fade-in duration-300 pb-16 bg-[#F8FAFC] -mx-1 px-1 rounded-lg">
-      <ManagementPageHeader
-        title="Fixed Asset Disposal"
-        action={
-          <Select
-            value={selected ? String(selected.id) : undefined}
-            onValueChange={selectAsset}
-          >
-            <SelectTrigger className="h-9 w-full sm:w-[320px] border-[#E2E8F0] bg-white text-[#334155] shadow-sm">
-              <SelectValue placeholder={isLoading ? "Loading..." : "Select asset to dispose"} />
-            </SelectTrigger>
-            <SelectContent>
-              {activeAssets.map((a) => (
-                <SelectItem key={a.id} value={String(a.id)}>
-                  {a.type} – {formatAssetRegisterId(a)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        }
-      />
+    <div className="space-y-5 animate-in fade-in duration-300 pb-16">
+      {/* Page header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 py-1">
+        <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
+          Fixed Asset Disposal
+        </h1>
+        <Select
+          value={selected ? String(selected.id) : undefined}
+          onValueChange={(v) => {
+            setAssetId(Number(v));
+            setSaleEdited(false);
+            setLocation(`/assets/disposal?assetId=${v}`);
+          }}
+        >
+          <SelectTrigger className="w-[260px] h-10 rounded-[12px] bg-white border-[#E2E8F0] shadow-sm text-sm text-[#0F172A] font-medium">
+            <SelectValue placeholder="Select asset to dispose" />
+          </SelectTrigger>
+          <SelectContent>
+            {activeAssets.map((a) => (
+              <SelectItem key={a.id} value={String(a.id)}>
+                {a.type} – {formatAssetRegisterId(a)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
 
       {/* Asset Details — exact 5-column card */}
-      <section className="overflow-hidden rounded-[10px] border border-[#BFDBFE] bg-white shadow-sm">
-        <div className="flex items-center gap-2 bg-[#E8F1FF] px-4 py-2.5 border-b border-[#BFDBFE]">
-          <Package className="h-4 w-4 text-[#1E3A8A]" />
-          <h2 className="text-sm font-bold text-[#1E3A8A]">Asset Details</h2>
+      <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm">
+        <div className="flex items-center gap-2 bg-[#EEF4FE] px-5 py-3 border-b border-[#E2E8F0]">
+          <Package className="h-4 w-4 text-[#2563EB]" />
+          <h2 className="text-sm font-bold text-[#2563EB]">Asset Details</h2>
         </div>
 
         {!selected ? (
-          <div className="px-5 py-8 text-sm text-[#94A3B8] text-center">
-            Select an asset from the dropdown above to dispose.
+          <div className="p-8 text-center text-sm text-[#64748B]">
+            Please select an asset to dispose from the dropdown above.
           </div>
         ) : (
           <div className="grid grid-cols-1 divide-y divide-[#E5E7EB] lg:grid-cols-[1.4fr_repeat(4,minmax(0,1fr))] lg:divide-y-0 lg:divide-x">
             {/* Col 1 — identity */}
-            <div className="flex items-center gap-3.5 px-5 py-4 min-w-0">
-              {imageSrc ? (
-                <img
-                  src={imageSrc}
-                  alt={selected.type}
-                  className="h-14 w-14 rounded-md border border-[#E5E7EB] object-cover shrink-0"
-                />
-              ) : (
-                <div className="flex h-14 w-14 items-center justify-center rounded-md border border-[#DBEAFE] bg-[#EFF6FF] shrink-0">
-                  <Package className="h-6 w-6 text-[#2563EB]" />
-                </div>
-              )}
+            <div className="flex items-center gap-3.5 px-6 py-5 min-w-0">
+              <div className="flex h-12 w-12 items-center justify-center rounded-[12px] bg-[#EEF4FE] border border-[#DCE6FA] text-[#2563EB] shrink-0">
+                <Package className="h-6 w-6 text-[#2563EB]" />
+              </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[16px] font-bold text-[#0F172A] truncate">
+                <span className="text-[16px] font-bold text-[#0F172A] truncate block">
                   {selected.type} – {formatAssetRegisterId(selected)}
-                </p>
-                <p className="mt-0.5 text-xs text-[#64748B] truncate">{selected.category || "—"}</p>
+                </span>
+                <p className="mt-0.5 text-xs text-[#64748B] truncate">{selected.category || "Office Equipment"}</p>
                 <div className="mt-1.5">
                   <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E] whitespace-nowrap">
                     Active Asset
@@ -309,223 +293,219 @@ export default function AssetDisposalPage() {
             </div>
 
             {/* Cols 2–5 — metrics */}
-            {[
-              { label: "Purchase Cost", value: money(cost) },
-              { label: "Useful Life", value: usefulLifeLabel },
-              { label: "Residual Value", value: money(books?.residual || 0) },
-              { label: "Depreciation Method", value: methodLabel },
-            ].map((item) => (
-              <div key={item.label} className="flex flex-col justify-center px-6 py-4">
-                <p className="text-[13px] text-[#64748B] leading-none">{item.label}</p>
-                <p className="mt-2 text-[16px] font-bold text-[#0F172A] leading-none">{item.value}</p>
-              </div>
-            ))}
+            <div className="flex flex-col justify-center px-6 py-5">
+              <p className="text-xs text-[#64748B]">Purchase Cost</p>
+              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{money(cost)}</p>
+            </div>
+            <div className="flex flex-col justify-center px-6 py-5">
+              <p className="text-xs text-[#64748B]">Useful Life</p>
+              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{usefulLifeLabel}</p>
+            </div>
+            <div className="flex flex-col justify-center px-6 py-5">
+              <p className="text-xs text-[#64748B]">Residual Value</p>
+              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{money(books?.residual || 0)}</p>
+            </div>
+            <div className="flex flex-col justify-center px-6 py-5">
+              <p className="text-xs text-[#64748B]">Depreciation Method</p>
+              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{methodLabel}</p>
+            </div>
           </div>
         )}
       </section>
 
       {/* Main 2-column layout */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {/* Left Column: Disposal Information */}
-        <div className="space-y-4">
-          {/* Disposal Information Card */}
-          <section className="overflow-hidden rounded-lg border border-[#DCE7F6] bg-white shadow-sm">
-            <div className="flex items-center gap-2 border-b border-[#DCE7F6] bg-[#EEF4FF] px-4 py-2.5">
-              <Pencil className="h-4 w-4 text-[#2563EB]" />
-              <h2 className="text-sm font-bold text-[#1E40AF]">Disposal Information</h2>
-            </div>
-            <div className="p-4 space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <Label className="text-sm font-medium text-[#334155]">
-                    Disposal Date <span className="text-[#EF4444]">*</span>
-                  </Label>
-                  <DatePicker
-                    date={disposalDate}
-                    setDate={(d) => setDisposalDate(d || undefined)}
-                    className="bg-white border-[#D1D5DB]"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-sm font-medium text-[#334155]">
-                    Disposal Type <span className="text-[#EF4444]">*</span>
-                  </Label>
-                  <Select value={disposalType} onValueChange={setDisposalType}>
-                    <SelectTrigger className="bg-white border-[#D1D5DB]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DISPOSAL_TYPES.map((t) => (
-                        <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Disposal Information Card */}
+        <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col">
+          <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
+            <Pencil className="h-4 w-4 text-[#2563EB]" />
+            <h2 className="text-sm font-bold text-[#2563EB]">Disposal Information</h2>
+          </div>
+          <div className="p-5 space-y-4 flex-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label className="text-sm font-semibold text-[#0F172A] flex items-center gap-1">
+                  Disposal Date <span className="text-red-500">*</span>
+                </Label>
+                <DatePicker
+                  date={disposalDate}
+                  setDate={(d) => setDisposalDate(d || undefined)}
+                  className="h-11 rounded-[12px] border-[#DCE4F2] bg-[#F4F7FC] text-sm text-[#111827] shadow-none hover:bg-[#F4F7FC] w-full"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <Label className="text-sm font-medium text-[#334155]">
-                    Sale Amount (S$) {disposalType === "sale" && <span className="text-[#EF4444]">*</span>}
-                  </Label>
-                  <Input
-                    inputMode="decimal"
-                    className="bg-white border-[#D1D5DB]"
-                    value={saleAmount}
-                    onChange={(e) => {
-                      setSaleEdited(true);
-                      setSaleAmount(e.target.value.replace(/[^0-9.]/g, ""));
-                    }}
-                    placeholder="0"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-sm font-medium text-[#334155]">
-                    Remarks <span className="text-[#94A3B8] font-normal">(Optional)</span>
-                  </Label>
-                  <Input
-                    className="bg-white border-[#D1D5DB]"
-                    value={remarks}
-                    onChange={(e) => setRemarks(e.target.value)}
-                    placeholder="e.g. Sold to ABC Trading Co."
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <Label className="text-sm font-semibold text-[#0F172A] flex items-center gap-1">
+                  Disposal Type <span className="text-red-500">*</span>
+                </Label>
+                <Select value={disposalType} onValueChange={setDisposalType}>
+                  <SelectTrigger className="h-11 rounded-[12px] border-[#DCE4F2] bg-[#F4F7FC] text-sm text-[#111827]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DISPOSAL_TYPES.map((t) => (
+                      <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
-          </section>
-        </div>
 
-        {/* Right Column: Journal Entries Preview */}
-        <div className="space-y-4">
-          <section className="overflow-hidden rounded-lg border border-[#DCE7F6] bg-white shadow-sm">
-            <div className="flex items-center gap-2 border-b border-[#DCE7F6] bg-[#EEF4FF] px-4 py-2.5">
-              <List className="h-4 w-4 text-[#2563EB]" />
-              <h2 className="text-sm font-bold text-[#1E40AF]">Journal Entries Preview</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label className="text-sm font-semibold text-[#0F172A] flex items-center gap-1">
+                  Sale Amount (S$) <span className="text-red-500">*</span>
+                </Label>
+                <Input
+                  inputMode="decimal"
+                  className="h-11 rounded-[12px] border-[#DCE4F2] bg-[#F4F7FC] text-sm text-[#111827] placeholder:!text-[#8598B2]"
+                  value={saleAmount}
+                  onChange={(e) => {
+                    setSaleEdited(true);
+                    setSaleAmount(e.target.value.replace(/[^0-9.]/g, ""));
+                  }}
+                  placeholder="0.00"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-sm font-semibold text-[#0F172A]">
+                  Remarks <span className="text-[#8598B2] font-normal">(Optional)</span>
+                </Label>
+                <Input
+                  className="h-11 rounded-[12px] border-[#DCE4F2] bg-[#F4F7FC] text-sm text-[#111827] placeholder:!text-[#8598B2]"
+                  value={remarks}
+                  onChange={(e) => setRemarks(e.target.value)}
+                  placeholder="e.g. Sold to ABC Trading Co."
+                />
+              </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-white">
-                    <th className="px-4 py-3 text-left font-bold text-[#0F172A]">Account</th>
-                    <th className="px-4 py-3 text-right font-bold text-[#0F172A]">Debit (S$)</th>
-                    <th className="px-4 py-3 text-right font-bold text-[#0F172A]">Credit (S$)</th>
+          </div>
+        </section>
+
+        {/* Journal Entries Preview */}
+        <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col">
+          <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
+            <List className="h-4 w-4 text-[#2563EB]" />
+            <h2 className="text-sm font-bold text-[#2563EB]">Journal Entries Preview</h2>
+          </div>
+          <div className="overflow-x-auto flex-1">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-white">
+                  <th className="px-5 py-3 text-left font-bold text-[#0F172A]">Account</th>
+                  <th className="px-5 py-3 text-right font-bold text-[#0F172A]">Debit (S$)</th>
+                  <th className="px-5 py-3 text-right font-bold text-[#0F172A]">Credit (S$)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {journalLines.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-8 text-center text-[#94A3B8]">
+                      Select an asset to preview journal entries.
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {journalLines.length === 0 ? (
-                    <tr>
-                      <td colSpan={3} className="px-4 py-10 text-center text-[#94A3B8]">
-                        Select an asset to preview journal entries.
+                ) : (
+                  journalLines.map((line) => (
+                    <tr key={line.account} className="border-b border-[#F1F5F9]">
+                      <td className="px-5 py-3 font-medium text-[#0F172A]">{line.account}</td>
+                      <td className="px-5 py-3 text-right tabular-nums text-[#0F172A]">
+                        {line.debit > 0 ? formatSgd(line.debit).replace(/^S\$\s*/, "") : "—"}
+                      </td>
+                      <td className="px-5 py-3 text-right tabular-nums text-[#0F172A]">
+                        {line.credit > 0 ? formatSgd(line.credit).replace(/^S\$\s*/, "") : "—"}
                       </td>
                     </tr>
-                  ) : (
-                    journalLines.map((line) => (
-                      <tr key={line.account} className="border-b border-[#F1F5F9]">
-                        <td className="px-4 py-2.5 font-medium text-[#0F172A]">{line.account}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-[#0F172A]">
-                          {line.debit > 0 ? formatSgd(line.debit).replace(/\.00$/, "") : "—"}
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-[#0F172A]">
-                          {line.credit > 0 ? formatSgd(line.credit).replace(/\.00$/, "") : "—"}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                {journalLines.length > 0 && (
-                  <tfoot>
-                    <tr className="border-t border-[#E2E8F0] bg-white font-bold">
-                      <td className="px-4 py-2.5 font-bold text-[#0F172A]">Total</td>
-                      <td className="px-4 py-2.5 text-right font-bold tabular-nums text-[#0F172A]">
-                        {formatSgd(journalTotals.debit).replace(/\.00$/, "")}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-bold tabular-nums text-[#0F172A]">
-                        {formatSgd(journalTotals.credit).replace(/\.00$/, "")}
-                      </td>
-                    </tr>
-                  </tfoot>
+                  ))
                 )}
-              </table>
-            </div>
-          </section>
-        </div>
+              </tbody>
+              {journalLines.length > 0 && (
+                <tfoot>
+                  <tr className="border-t border-[#E2E8F0] bg-white font-bold">
+                    <td className="px-5 py-3 font-bold text-[#0F172A]">Total</td>
+                    <td className="px-5 py-3 text-right font-bold tabular-nums text-[#0F172A]">
+                      {formatSgd(journalTotals.debit).replace(/^S\$\s*/, "")}
+                    </td>
+                    <td className="px-5 py-3 text-right font-bold tabular-nums text-[#0F172A]">
+                      {formatSgd(journalTotals.credit).replace(/^S\$\s*/, "")}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
       </div>
 
-      {/* Calculation Summary + Depreciation History — side by side */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 mt-4">
-        <section className="overflow-hidden rounded-lg border border-[#DCE7F6] bg-white shadow-sm">
-          <div className="flex items-center gap-2 border-b border-[#DCE7F6] bg-[#EEF4FF] px-4 py-2.5">
+      {/* Bottom 2-column layout: Calculation Summary + Depreciation History */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Calculation Summary Card */}
+        <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col">
+          <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
             <Calculator className="h-4 w-4 text-[#2563EB]" />
-            <h2 className="text-sm font-bold text-[#1E40AF]">Calculation Summary</h2>
+            <h2 className="text-sm font-bold text-[#2563EB]">Calculation Summary</h2>
           </div>
-          <div className="p-4 space-y-2.5">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#475569]">Accumulated Depreciation (till date)</span>
-              <span className="font-bold tabular-nums text-[#0F172A]">{money(accDep)}</span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#475569]">Net Book Value</span>
-              <span className="font-bold tabular-nums text-[#0F172A]">{money(nbv)}</span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#475569]">Sale Amount</span>
-              <span className="font-bold tabular-nums text-[#0F172A]">{money(sale)}</span>
+          <div className="p-5 space-y-3.5 flex-1 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-[#64748B]">Accumulated Depreciation (till date)</span>
+                <span className="font-bold tabular-nums text-[#0F172A]">{money(accDep)}</span>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-[#64748B]">Net Book Value</span>
+                <span className="font-bold tabular-nums text-[#0F172A]">{money(nbv)}</span>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-[#64748B]">Sale Amount</span>
+                <span className="font-bold tabular-nums text-[#0F172A]">{money(sale)}</span>
+              </div>
             </div>
 
+            {/* Loss / Gain / Break Even Banner */}
             <div
               className={cn(
-                "flex items-center justify-between rounded-md px-3.5 py-2.5 mt-2",
-                gainLoss < 0
-                  ? "bg-[#FEE2E2] text-[#DC2626]"
-                  : gainLoss > 0
+                "flex items-center justify-between rounded-[12px] p-4 mt-2 w-full",
+                gainLoss > 0
                   ? "bg-[#DCFCE7] text-[#16A34A]"
-                  : "bg-[#F1F5F9] text-[#475569]"
+                  : "bg-[#FEE4E2] text-[#DC2626]"
               )}
             >
-              <div className="flex items-center gap-2">
-                {gainLoss < 0 ? (
-                  <TrendingDown className="h-4 w-4 text-[#DC2626]" />
-                ) : gainLoss > 0 ? (
-                  <TrendingUp className="h-4 w-4 text-[#16A34A]" />
-                ) : null}
-                <span className="text-sm font-bold">
-                  {gainLoss < 0 ? "Loss on Disposal" : gainLoss > 0 ? "Gain on Disposal" : "Break Even"}
-                </span>
-              </div>
-              <span className="text-sm font-bold tabular-nums">
-                {money(gainLossAbs)}
+              <span className="text-sm font-bold">
+                {gainLoss > 0 ? "Gain on Disposal" : "Loss on Disposal"}
+              </span>
+              <span className="text-base font-bold tabular-nums">
+                {money(gainLossAbs || 0)}
               </span>
             </div>
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-lg border border-[#DCE7F6] bg-white shadow-sm">
-          <div className="flex items-center gap-2 border-b border-[#DCE7F6] bg-[#EEF4FF] px-4 py-2.5">
+        {/* Depreciation History (for reference) */}
+        <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col">
+          <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
             <Clock className="h-4 w-4 text-[#2563EB]" />
-            <h2 className="text-sm font-bold text-[#0F172A]">Depreciation History (for reference)</h2>
+            <h2 className="text-sm font-bold text-[#2563EB]">Depreciation History (for reference)</h2>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto flex-1 max-h-[220px]">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#F8FAFC]">
-                  <th className="px-4 py-2 text-left font-semibold text-[#475569]">Year</th>
-                  <th className="px-4 py-2 text-right font-semibold text-[#475569]">Depreciation</th>
-                  <th className="px-4 py-2 text-right font-semibold text-[#475569]">Book Value</th>
+                <tr className="border-b border-[#E5E7EB] bg-white">
+                  <th className="px-5 py-2.5 text-left font-semibold text-[#64748B]">Year</th>
+                  <th className="px-5 py-2.5 text-center font-semibold text-[#64748B]">Depreciation</th>
+                  <th className="px-5 py-2.5 text-right font-semibold text-[#64748B]">Book Value</th>
                 </tr>
               </thead>
               <tbody>
                 {yearHistory.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="px-4 py-6 text-center text-[#94A3B8]">
+                    <td colSpan={3} className="px-5 py-6 text-center text-[#94A3B8]">
                       No depreciation history yet.
                     </td>
                   </tr>
                 ) : (
                   yearHistory.map((row) => (
                     <tr key={row.year} className="border-b border-[#F1F5F9]">
-                      <td className="px-4 py-2.5 font-medium text-[#0F172A]">{row.label}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{money(row.depreciation)}</td>
-                      <td className="px-4 py-2.5 text-right tabular-nums">{money(row.bookValue)}</td>
+                      <td className="px-5 py-2 text-[#0F172A] font-medium">{row.label}</td>
+                      <td className="px-5 py-2 text-center tabular-nums text-[#0F172A]">{money(row.depreciation)}</td>
+                      <td className="px-5 py-2 text-right tabular-nums text-[#0F172A]">{money(row.bookValue)}</td>
                     </tr>
                   ))
                 )}
@@ -535,33 +515,30 @@ export default function AssetDisposalPage() {
         </section>
       </div>
 
-      {/* Save / Cancel — bottom right */}
-      <div className="flex items-center justify-end gap-3 pt-4 pb-2">
+      {/* Action Buttons */}
+      <div className="flex items-center justify-end gap-3 pt-2">
         <Button
           type="button"
           variant="outline"
-          className="h-10 gap-2 border-[#D1D5DB] bg-white text-[#334155] hover:bg-[#F8FAFC] font-medium px-5 rounded-lg shadow-sm"
-          onClick={() => setLocation("/assets/register")}
+          className="rounded-[12px] border border-[#DCE4F2] bg-white text-[#334155] hover:bg-[#F8FAFC] h-11 px-6 font-semibold shadow-none flex items-center gap-2"
+          onClick={() => setLocation("/assets")}
         >
           <X className="h-4 w-4" />
           Cancel
         </Button>
         <Button
           type="button"
-          className="h-10 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium px-5 rounded-lg gap-2 shadow-sm"
+          className="rounded-[12px] bg-[#1E56C9] hover:bg-[#1A4BB0] text-white h-11 px-6 font-semibold shadow-md flex items-center justify-center min-w-[100px]"
           disabled={!selected || postMutation.isPending}
           onClick={() => postMutation.mutate()}
         >
           {postMutation.isPending ? (
             <>
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin mr-2" />
               Saving...
             </>
           ) : (
-            <>
-              <Save className="h-4 w-4" />
-              Save
-            </>
+            "Save"
           )}
         </Button>
       </div>

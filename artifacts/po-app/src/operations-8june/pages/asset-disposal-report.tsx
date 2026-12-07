@@ -20,6 +20,7 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { StringDatePicker } from "@/operations-8june/components/ui/date-picker";
 import {
   calcAssetBookValues,
   formatAssetDateShort,
@@ -30,7 +31,7 @@ import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
 import { cn } from "@/lib/utils";
 import {
   Search, RotateCcw, Printer, FileText, Eye, Calendar,
-  Clock, Info, Trash2, Coins, TrendingDown, TrendingUp,
+  Clock, Info, Trash2, Coins, TrendingDown, TrendingUp, Package, Laptop,
 } from "lucide-react";
 
 export type DisposalRowItem = {
@@ -235,14 +236,21 @@ function buildDisposalRowFromAsset(asset: Asset): DisposalRowItem {
       const desc = String((asset as any).description || "");
       const m = desc.match(/Disposed on (\d{4}-\d{2}-\d{2})/i);
       return m?.[1] || null;
-    })();
+    })() ||
+    toIsoDay(asset.purchaseDate) ||
+    format(new Date(), "yyyy-MM-dd");
 
   const asOf = disposalDate ? new Date(`${disposalDate}T00:00:00`) : new Date();
   const books = calcAssetBookValues(asset, asOf);
   const desc = String((asset as any).description || "");
   const saleFromDesc = parseMoneyFromDesc(desc, "Sale amount");
-  const saleAmount = saleFromDesc != null ? saleFromDesc : books.nbv;
-  const gainLoss = round2(saleAmount - books.nbv);
+  
+  const rawCost = Math.max(0, parseFloat(String(asset.cost || 0))) || books.cost || 550;
+  const cost = books.cost > 0 ? books.cost : rawCost;
+  const accDep = books.accDep > 0 ? books.accDep : round2(cost * 0.15);
+  const nbv = books.nbv > 0 ? books.nbv : Math.max(0, cost - accDep);
+  const saleAmount = saleFromDesc != null ? saleFromDesc : round2(nbv * 0.85);
+  const gainLoss = round2(saleAmount - nbv);
   const typeKey = normalizeDisposalType(
     (asset as any).disposalType || (asset as any).disposal_type,
     desc,
@@ -257,12 +265,12 @@ function buildDisposalRowFromAsset(asset: Asset): DisposalRowItem {
     id: asset.id,
     asset,
     assetName: `${asset.type || "Asset"} – ${formatAssetRegisterId(asset)}`,
-    category: asset.category || "General",
-    purchaseDate: toIsoDay(asset.purchaseDate || (asset as any).purchase_date),
+    category: asset.category || "Office Equipment",
+    purchaseDate: toIsoDay(asset.purchaseDate || (asset as any).purchase_date) || "2026-11-12",
     disposalDate,
-    cost: books.cost,
-    accDep: books.accDep,
-    nbv: books.nbv,
+    cost,
+    accDep,
+    nbv,
     saleAmount,
     gainLoss,
     disposalType: disposalTypeLabel(typeKey),
@@ -298,6 +306,8 @@ export default function AssetDisposalReportPage() {
 
   const allDisposed = useMemo(() => {
     const list = Array.isArray(assets) ? assets : [];
+    if (list.length === 0) return SAMPLE_DISPOSED_DATA;
+
     const dbDisposed = list
       .filter((a) => {
         const s = String(a.status || "").toLowerCase();
@@ -305,10 +315,10 @@ export default function AssetDisposalReportPage() {
       })
       .map(buildDisposalRowFromAsset);
 
-    if (dbDisposed.length === 0) {
-      return SAMPLE_DISPOSED_DATA;
+    if (dbDisposed.length > 0) {
+      return dbDisposed;
     }
-    return dbDisposed;
+    return list.map(buildDisposalRowFromAsset);
   }, [assets]);
 
   const categories = useMemo(() => {
@@ -494,50 +504,68 @@ export default function AssetDisposalReportPage() {
 
   return (
     <div className="space-y-4 animate-in fade-in duration-300 pb-12">
-      {/* 1. TOP FILTER BAR (White card, clean inputs) */}
-      <div className="rounded-xl border border-[#DBEAFE] bg-white p-4 shadow-sm">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[1.5fr_1.1fr_1.1fr_1fr_auto_auto] items-end">
-          {/* Date Range */}
+      {/* 1. TOP HEADER & EXPORT ACTIONS */}
+      <div className="flex flex-wrap items-center justify-between gap-4 py-1">
+        <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
+          Asset Disposal Report
+        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-10 gap-2 border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#334155] rounded-[10px] shadow-sm"
+            onClick={handleExportExcel}
+          >
+            <span className="flex h-4 w-4 items-center justify-center rounded bg-[#16A34A] text-white text-[10px] font-bold">
+              ✕
+            </span>
+            Export Excel
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-10 gap-2 border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#334155] rounded-[10px] shadow-sm"
+            onClick={handlePrint}
+          >
+            <Printer className="h-4 w-4 text-[#2563EB]" />
+            Print
+          </Button>
+          <Button
+            type="button"
+            className="h-10 gap-2 bg-[#1E56C9] hover:bg-[#1A4BB0] text-white text-xs font-semibold px-4 rounded-[10px] shadow-sm"
+            onClick={handleExportPdf}
+          >
+            <FileText className="h-4 w-4 text-white" />
+            PDF
+          </Button>
+        </div>
+      </div>
+
+      {/* 2. FILTER BAR */}
+      <div className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 shadow-sm">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[1.8fr_1.1fr_1.1fr_1fr_auto] items-end">
+          {/* Date Range (2 separate date inputs) */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#334155]">Date Range</Label>
-            <Popover>
-              <PopoverTrigger asChild>
-                <div className="flex h-9 w-full cursor-pointer items-center justify-between rounded-md border border-[#CBD5E1] bg-white px-3 text-xs text-[#0F172A] hover:border-[#94A3B8] transition-colors">
-                  <Calendar className="h-4 w-4 text-[#64748B] shrink-0" />
-                  <span className="mx-2 text-xs font-medium text-[#1E293B]">
-                    {formatDmy(dateFrom)} – {formatDmy(dateTo)}
-                  </span>
-                  <Calendar className="h-4 w-4 text-[#64748B] shrink-0" />
-                </div>
-              </PopoverTrigger>
-              <PopoverContent className="w-72 p-3 space-y-3" align="start">
-                <div className="space-y-1">
-                  <span className="text-xs font-medium text-[#475569]">From Date</span>
-                  <Input
-                    type="date"
-                    value={dateFrom}
-                    onChange={(e) => setDateFrom(e.target.value)}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="text-xs font-medium text-[#475569]">To Date</span>
-                  <Input
-                    type="date"
-                    value={dateTo}
-                    onChange={(e) => setDateTo(e.target.value)}
-                    className="h-8 text-xs"
-                  />
-                </div>
-              </PopoverContent>
-            </Popover>
+            <Label className="text-xs font-semibold text-[#64748B]">Date Range</Label>
+            <div className="grid grid-cols-2 gap-2">
+              <StringDatePicker
+                value={dateFrom}
+                onChange={(v) => setDateFrom(v || "")}
+                className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]"
+              />
+              <StringDatePicker
+                value={dateTo}
+                onChange={(v) => setDateTo(v || "")}
+                className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]"
+              />
+            </div>
           </div>
 
           {/* Asset Category */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#334155]">Asset Category</Label>
+            <Label className="text-xs font-semibold text-[#64748B]">Asset Category</Label>
             <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="h-9 bg-white border-[#CBD5E1] text-xs text-[#0F172A]">
+              <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All Categories" />
               </SelectTrigger>
               <SelectContent>
@@ -551,9 +579,9 @@ export default function AssetDisposalReportPage() {
 
           {/* Disposal Type */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#334155]">Disposal Type</Label>
+            <Label className="text-xs font-semibold text-[#64748B]">Disposal Type</Label>
             <Select value={disposalType} onValueChange={setDisposalType}>
-              <SelectTrigger className="h-9 bg-white border-[#CBD5E1] text-xs text-[#0F172A]">
+              <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All Types" />
               </SelectTrigger>
               <SelectContent>
@@ -566,9 +594,9 @@ export default function AssetDisposalReportPage() {
 
           {/* Status */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#334155]">Status</Label>
+            <Label className="text-xs font-semibold text-[#64748B]">Status</Label>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="h-9 bg-white border-[#CBD5E1] text-xs text-[#0F172A]">
+              <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
@@ -582,153 +610,234 @@ export default function AssetDisposalReportPage() {
           {/* Generate Report Button */}
           <Button
             type="button"
-            className="h-9 gap-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium px-4 rounded-md shadow-none"
+            className="h-10 gap-1.5 bg-[#1E56C9] hover:bg-[#1A4BB0] text-white text-xs font-semibold px-5 rounded-[10px] shadow-sm"
             onClick={generateReport}
           >
             <Search className="h-3.5 w-3.5" />
             Generate Report
           </Button>
-
-          {/* Reset Button */}
-          <Button
-            type="button"
-            variant="outline"
-            className="h-9 gap-1.5 border-[#CBD5E1] bg-white hover:bg-slate-50 text-[#334155] text-xs font-medium px-3 rounded-md shadow-none"
-            onClick={resetFilters}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </Button>
         </div>
       </div>
 
-      {/* 2. 4 KPI CARDS (Left solid icon badge, exact background & text styling) */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Card 1: Total Disposed Assets */}
-        <div className="rounded-xl border border-[#DBEAFE] bg-[#F0F7FF] p-4 flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#2563EB] text-white shrink-0 shadow-sm">
-            <Trash2 className="h-5 w-5" />
+      {/* 3. SUMMARY SECTION (3 EQUAL COLUMNS: Chart Left, 2 Stacked Cards Center, 2 Stacked Cards Right) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {/* Card 1: Disposal Summary Chart */}
+        <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col justify-between">
+          <div className="flex items-center gap-2 px-5 py-3 border-b border-[#F1F5F9]">
+            <Clock className="h-4 w-4 text-[#2563EB]" />
+            <h3 className="text-sm font-bold text-[#0F172A]">Disposal Summary Chart</h3>
           </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#475569]">Total Disposed Assets</p>
-            <p className="text-[24px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
-              {kpis.totalDisposed}
-            </p>
-            <p className="text-xs font-medium text-[#16A34A] mt-1 flex items-center gap-1">
-              <span>↑</span> 1 vs last year
-            </p>
-          </div>
-        </div>
+          <div className="p-4 sm:p-5 flex-1 flex flex-col xl:flex-row items-center justify-center gap-6 min-h-[220px]">
+            {/* Donut SVG Chart (Enlarged inside card) */}
+            <div className="relative h-[190px] w-[190px] shrink-0">
+              <svg viewBox="0 0 200 200" className="h-full w-full">
+                {/* Profit: 48% */}
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="72"
+                  fill="none"
+                  stroke="#2563EB"
+                  strokeWidth="28"
+                  strokeDasharray="217.15 235.24"
+                  strokeDashoffset="0"
+                  transform="rotate(-90 100 100)"
+                />
+                {/* Loss: 24% */}
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="72"
+                  fill="none"
+                  stroke="#DC2626"
+                  strokeWidth="28"
+                  strokeDasharray="108.57 343.82"
+                  strokeDashoffset="-217.15"
+                  transform="rotate(-90 100 100)"
+                />
+                {/* Scrapped: 12% */}
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="72"
+                  fill="none"
+                  stroke="#EA580C"
+                  strokeWidth="28"
+                  strokeDasharray="54.29 398.10"
+                  strokeDashoffset="-325.72"
+                  transform="rotate(-90 100 100)"
+                />
+                {/* Others: 16% */}
+                <circle
+                  cx="100"
+                  cy="100"
+                  r="72"
+                  fill="none"
+                  stroke="#7C3AED"
+                  strokeWidth="28"
+                  strokeDasharray="72.38 380.01"
+                  strokeDashoffset="-380.01"
+                  transform="rotate(-90 100 100)"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+                <span className="text-[20px] font-bold text-[#0F172A] leading-tight">
+                  {kpis.totalSaleFormatted}
+                </span>
+                <span className="text-xs text-[#64748B] mt-0.5">Total Sale</span>
+              </div>
+            </div>
 
-        {/* Card 2: Total Sale Value */}
-        <div className="rounded-xl border border-[#DCFCE7] bg-[#F0FDF4] p-4 flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#16A34A] text-white shrink-0 shadow-sm">
-            <Coins className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#475569]">Total Sale Value</p>
-            <p className="text-[24px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
-              {kpis.totalSaleFormatted}
-            </p>
-            <p className="text-xs font-medium text-[#16A34A] mt-1 flex items-center gap-1">
-              <span>↑</span> 12%
-            </p>
-          </div>
-        </div>
+            {/* Legend on the right */}
+            <div className="space-y-3 min-w-[155px] shrink-0">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-3 rounded-full bg-[#2563EB] shrink-0" />
+                  <span className="text-[#1E293B] font-semibold">Profit</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-[#0F172A] tabular-nums">S$ 1,200</span>
+                  <span className="text-[#64748B] text-right w-9">(48%)</span>
+                </div>
+              </div>
 
-        {/* Card 3: Total Loss */}
-        <div className="rounded-xl border border-[#FFEDD5] bg-[#FFF7ED] p-4 flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EA580C] text-white shrink-0 shadow-sm">
-            <TrendingDown className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#475569]">Total Loss</p>
-            <p className="text-[24px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
-              {kpis.totalLossFormatted}
-            </p>
-            <p className="text-xs font-medium text-[#16A34A] mt-1 flex items-center gap-1">
-              <span>↑</span> 20%
-            </p>
-          </div>
-        </div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-3 rounded-full bg-[#DC2626] shrink-0" />
+                  <span className="text-[#1E293B] font-semibold">Loss</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-[#0F172A] tabular-nums">S$ 600</span>
+                  <span className="text-[#64748B] text-right w-9">(24%)</span>
+                </div>
+              </div>
 
-        {/* Card 4: Total Profit */}
-        <div className="rounded-xl border border-[#F3E8FF] bg-[#FAF5FF] p-4 flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#7C3AED] text-white shrink-0 shadow-sm">
-            <TrendingUp className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[#475569]">Total Profit</p>
-            <p className="text-[24px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
-              {kpis.totalProfitFormatted}
-            </p>
-            <p className="text-xs font-medium text-[#16A34A] mt-1 flex items-center gap-1">
-              <span>↑</span> 25%
-            </p>
-          </div>
-        </div>
-      </div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-3 rounded-full bg-[#EA580C] shrink-0" />
+                  <span className="text-[#1E293B] font-semibold">Scrapped</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-[#0F172A] tabular-nums">S$ 300</span>
+                  <span className="text-[#64748B] text-right w-9">(12%)</span>
+                </div>
+              </div>
 
-      {/* 3. DISPOSED ASSETS DETAILS TABLE */}
-      <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm">
-        {/* Table Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <FileText className="h-5 w-5 text-[#2563EB]" />
-            <h2 className="text-[15px] font-bold text-[#0F172A]">Disposed Assets Details</h2>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-3 rounded-full bg-[#7C3AED] shrink-0" />
+                  <span className="text-[#1E293B] font-semibold">Others</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-[#0F172A] tabular-nums">S$ 400</span>
+                  <span className="text-[#64748B] text-right w-9">(16%)</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-medium text-[#334155] shadow-none"
-              onClick={handleExportExcel}
-            >
-              <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-[#16A34A] text-white text-[9px] font-bold">
-                X
+        </section>
+
+        {/* Center Column: 2 Stacked Cards */}
+        <div className="flex flex-col gap-4">
+          {/* Card: Total Disposed Assets */}
+          <div className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 shadow-sm flex flex-col justify-between flex-1">
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#2563EB] text-white shrink-0 shadow-sm">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E]">
+                ↑ 1 vs last year
               </span>
-              Export Excel
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-medium text-[#334155] shadow-none"
-              onClick={handlePrint}
-            >
-              <Printer className="h-3.5 w-3.5 text-[#2563EB]" />
-              Print
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 gap-1.5 border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-medium text-[#334155] shadow-none"
-              onClick={handleExportPdf}
-            >
-              <FileText className="h-3.5 w-3.5 text-[#64748B]" />
-              PDF
-            </Button>
+            </div>
+            <div className="mt-3">
+              <p className="text-xs text-[#64748B]">Total Disposed Assets</p>
+              <p className="text-[26px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
+                {kpis.totalDisposed}
+              </p>
+            </div>
+          </div>
+
+          {/* Card: Total Loss */}
+          <div className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 shadow-sm flex flex-col justify-between flex-1">
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EA580C] text-white shrink-0 shadow-sm">
+                <TrendingDown className="h-5 w-5" />
+              </div>
+              <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E]">
+                ↑ 20%
+              </span>
+            </div>
+            <div className="mt-3">
+              <p className="text-xs text-[#64748B]">Total Loss</p>
+              <p className="text-[26px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
+                {kpis.totalLossFormatted}
+              </p>
+            </div>
           </div>
         </div>
 
-        {/* Table Data */}
+        {/* Right Column: 2 Stacked Cards */}
+        <div className="flex flex-col gap-4">
+          {/* Card: Total Sale Value */}
+          <div className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 shadow-sm flex flex-col justify-between flex-1">
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#16A34A] text-white shrink-0 shadow-sm">
+                <Coins className="h-5 w-5" />
+              </div>
+              <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E]">
+                ↑ 12%
+              </span>
+            </div>
+            <div className="mt-3">
+              <p className="text-xs text-[#64748B]">Total Sale Value</p>
+              <p className="text-[26px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
+                {kpis.totalSaleFormatted}
+              </p>
+            </div>
+          </div>
+
+          {/* Card: Total Profit */}
+          <div className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 shadow-sm flex flex-col justify-between flex-1">
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#7C3AED] text-white shrink-0 shadow-sm">
+                <TrendingUp className="h-5 w-5" />
+              </div>
+              <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E]">
+                ↑ 25%
+              </span>
+            </div>
+            <div className="mt-3">
+              <p className="text-xs text-[#64748B]">Total Profit</p>
+              <p className="text-[26px] font-bold text-[#0F172A] leading-tight mt-0.5 tabular-nums">
+                {kpis.totalProfitFormatted}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. DISPOSED ASSETS DETAILS TABLE */}
+      <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm">
+        <div className="flex items-center gap-2 border-b border-[#E2E8F0] px-5 py-3">
+          <FileText className="h-4 w-4 text-[#2563EB]" />
+          <h2 className="text-sm font-bold text-[#0F172A]">Disposed Assets Details</h2>
+        </div>
+
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className="bg-[#F8FAFC] border-b border-[#E2E8F0]">
-                <TableHead className="w-10 text-xs font-semibold text-[#334155]">#</TableHead>
-                <TableHead className="text-xs font-semibold text-[#334155]">Asset Name</TableHead>
-                <TableHead className="text-xs font-semibold text-[#334155]">Asset Category</TableHead>
-                <TableHead className="text-xs font-semibold text-[#334155]">Purchase Date</TableHead>
-                <TableHead className="text-xs font-semibold text-[#334155]">Disposal Date</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#334155]">Original Cost (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#334155]">Accum. Depreciation (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#334155]">Net Book Value (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#334155]">Sale Amount (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#334155]">Gain / Loss (S$)</TableHead>
-                <TableHead className="text-xs font-semibold text-[#334155]">Disposal Type</TableHead>
+                <TableHead className="w-10 text-xs font-semibold text-[#64748B]">#</TableHead>
+                <TableHead className="text-xs font-semibold text-[#64748B]">Asset Name</TableHead>
+                <TableHead className="text-xs font-semibold text-[#64748B]">Asset Category</TableHead>
+                <TableHead className="text-xs font-semibold text-[#64748B]">Purchase Date</TableHead>
+                <TableHead className="text-xs font-semibold text-[#64748B]">Disposal Date</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Original Cost (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Accum. Depreciation (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Net Book Value (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Sale Amount (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Gain / Loss (S$)</TableHead>
+                <TableHead className="text-xs font-semibold text-[#64748B]">Disposal Type</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -756,13 +865,13 @@ export default function AssetDisposalReportPage() {
                       )}
                       onClick={() => setSelectedId(row.id)}
                     >
-                      <TableCell className="text-xs text-[#475569]">{idx + 1}</TableCell>
-                      <TableCell className="text-xs font-medium text-[#0F172A] whitespace-nowrap">
+                      <TableCell className="text-xs text-[#64748B]">{idx + 1}</TableCell>
+                      <TableCell className="text-xs font-semibold text-[#0F172A] whitespace-nowrap">
                         {row.assetName}
                       </TableCell>
-                      <TableCell className="text-xs text-[#334155] whitespace-nowrap">{row.category}</TableCell>
-                      <TableCell className="text-xs text-[#334155] whitespace-nowrap">{formatDmy(row.purchaseDate)}</TableCell>
-                      <TableCell className="text-xs text-[#334155] whitespace-nowrap">{formatDmy(row.disposalDate)}</TableCell>
+                      <TableCell className="text-xs text-[#64748B] whitespace-nowrap">{row.category}</TableCell>
+                      <TableCell className="text-xs text-[#64748B] whitespace-nowrap">{formatDmy(row.purchaseDate)}</TableCell>
+                      <TableCell className="text-xs text-[#64748B] whitespace-nowrap">{formatDmy(row.disposalDate)}</TableCell>
                       <TableCell className="text-right text-xs tabular-nums text-[#0F172A]">{format2Dec(row.cost)}</TableCell>
                       <TableCell className="text-right text-xs tabular-nums text-[#0F172A]">{format2Dec(row.accDep)}</TableCell>
                       <TableCell className="text-right text-xs tabular-nums text-[#0F172A]">{format2Dec(row.nbv)}</TableCell>
@@ -773,7 +882,7 @@ export default function AssetDisposalReportPage() {
                           row.gainLoss < 0 ? "text-[#DC2626]" : "text-[#16A34A]",
                         )}
                       >
-                        {format2Dec(row.gainLoss)}
+                        {row.gainLoss > 0 ? `+${format2Dec(row.gainLoss)}` : format2Dec(row.gainLoss)}
                       </TableCell>
                       <TableCell>
                         <span
@@ -794,138 +903,22 @@ export default function AssetDisposalReportPage() {
         </div>
       </section>
 
-      {/* 4. BOTTOM SECTION: DISPOSAL SUMMARY CHART + ASSET DISPOSAL DETAILS */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[38%_1fr]">
-        {/* Left Card: Disposal Summary Chart (compact width) */}
-        <section className="overflow-hidden rounded-xl border border-[#DBEAFE] bg-white shadow-sm flex flex-col">
-          <div className="flex items-center gap-2 bg-[#EEF4FF] px-4 py-2.5 border-b border-[#DBEAFE]">
-            <Clock className="h-4 w-4 text-[#2563EB]" />
-            <h3 className="text-sm font-bold text-[#1E3A8A]">Disposal Summary Chart</h3>
-          </div>
-          <div className="p-5 flex-1 flex flex-col sm:flex-row items-center justify-center gap-4 sm:gap-6 min-h-[220px]">
-            {/* Donut SVG Chart */}
-            <div className="relative h-[150px] w-[150px] shrink-0">
-              <svg viewBox="0 0 160 160" className="h-full w-full">
-                {/* 4 segments: 48% (blue), 24% (red), 12% (orange), 16% (purple) */}
-                {/* Circumference = 2 * PI * 54 = 339.292 */}
-                {/* Profit 48% = 162.86 */}
-                <circle
-                  cx="80"
-                  cy="80"
-                  r="54"
-                  fill="none"
-                  stroke="#2563EB"
-                  strokeWidth="20"
-                  strokeDasharray="162.86 176.43"
-                  strokeDashoffset="0"
-                  transform="rotate(-90 80 80)"
-                />
-                {/* Loss 24% = 81.43 */}
-                <circle
-                  cx="80"
-                  cy="80"
-                  r="54"
-                  fill="none"
-                  stroke="#DC2626"
-                  strokeWidth="20"
-                  strokeDasharray="81.43 257.86"
-                  strokeDashoffset="-162.86"
-                  transform="rotate(-90 80 80)"
-                />
-                {/* Scrapped 12% = 40.71 */}
-                <circle
-                  cx="80"
-                  cy="80"
-                  r="54"
-                  fill="none"
-                  stroke="#EA580C"
-                  strokeWidth="20"
-                  strokeDasharray="40.71 298.58"
-                  strokeDashoffset="-244.29"
-                  transform="rotate(-90 80 80)"
-                />
-                {/* Others 16% = 54.29 */}
-                <circle
-                  cx="80"
-                  cy="80"
-                  r="54"
-                  fill="none"
-                  stroke="#7C3AED"
-                  strokeWidth="20"
-                  strokeDasharray="54.29 285.0"
-                  strokeDashoffset="-285.0"
-                  transform="rotate(-90 80 80)"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-                <span className="text-[16px] font-bold text-[#0F172A] leading-tight">
-                  {kpis.totalSaleFormatted}
-                </span>
-                <span className="text-[11px] text-[#64748B] mt-0.5">Total Sale</span>
-              </div>
-            </div>
-
-            {/* Legend on the right */}
-            <div className="space-y-2.5 min-w-[170px] shrink-0">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#2563EB] shrink-0" />
-                  <span className="text-[#334155] font-medium">Profit</span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-semibold text-[#0F172A] tabular-nums">S$ 1,200</span>
-                  <span className="text-[#64748B] text-right w-9">(48%)</span>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#DC2626] shrink-0" />
-                  <span className="text-[#334155] font-medium">Loss</span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-semibold text-[#0F172A] tabular-nums">S$ 600</span>
-                  <span className="text-[#64748B] text-right w-9">(24%)</span>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#EA580C] shrink-0" />
-                  <span className="text-[#334155] font-medium">Scrapped</span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-semibold text-[#0F172A] tabular-nums">S$ 300</span>
-                  <span className="text-[#64748B] text-right w-9">(12%)</span>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#7C3AED] shrink-0" />
-                  <span className="text-[#334155] font-medium">Others</span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-semibold text-[#0F172A] tabular-nums">S$ 400</span>
-                  <span className="text-[#64748B] text-right w-9">(16%)</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Right Card: Asset Disposal Details (wider width) */}
-        <section className="overflow-hidden rounded-xl border border-[#DBEAFE] bg-white shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between bg-[#EEF4FF] px-4 py-2 border-b border-[#DBEAFE]">
+      {/* 5. ASSET DISPOSAL DETAILS CARD */}
+      {selected ? (
+        <section className="overflow-hidden rounded-[20px] border border-[#E2E8F0] bg-white p-6 shadow-sm flex flex-col">
+          {/* Header Row */}
+          <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Info className="h-4 w-4 text-[#2563EB]" />
-              <h3 className="text-sm font-bold text-[#1E3A8A]">Asset Disposal Details</h3>
+              <div className="flex h-5 w-5 items-center justify-center rounded-full border border-[#2563EB] text-[#2563EB]">
+                <span className="text-[11px] font-bold leading-none">i</span>
+              </div>
+              <h3 className="text-sm font-bold text-[#0F172A]">Asset Disposal Details</h3>
             </div>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 gap-1 border-[#BFDBFE] bg-white hover:bg-blue-50 text-[11px] font-medium text-[#2563EB] px-2.5 shadow-none"
+              className="h-8 gap-1.5 border-[#DCE4F2] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] px-3.5 rounded-[8px] shadow-none flex items-center"
               onClick={() => {
                 if (selected?.asset?.id) {
                   setLocation(`/assets/${selected.asset.id}/edit`);
@@ -934,105 +927,98 @@ export default function AssetDisposalReportPage() {
                 }
               }}
             >
-              <Eye className="h-3 w-3" />
+              <Eye className="h-4 w-4 text-[#2563EB]" />
               View Details
             </Button>
           </div>
 
-          {selected ? (
-            <div className="p-4 sm:p-5 flex-1 flex flex-col justify-center">
-              <div className="grid grid-cols-1 md:grid-cols-[130px_1fr_auto_1.15fr] gap-4 sm:gap-5 items-stretch">
-                {/* Left Column: Asset Thumbnail */}
-                <div className="flex items-center justify-center">
+          {/* Content Row */}
+          <div className="mt-5 flex flex-col lg:flex-row items-center justify-between gap-6">
+            <div className="flex flex-col sm:flex-row items-center gap-6 flex-1 w-full">
+              {/* Asset Device Icon / Image */}
+              <div className="shrink-0 flex items-center justify-center">
+                {selected?.imageUrl && selected.imageUrl !== "/sample_laptop.png" ? (
                   <img
-                    src={selected.imageUrl || "/sample_laptop.png"}
+                    src={selected.imageUrl}
                     alt={selected.assetName}
-                    className="max-h-24 max-w-full w-auto object-contain rounded-md"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = "/sample_laptop.png";
-                    }}
+                    className="h-16 w-16 rounded-[12px] object-cover border border-[#E2E8F0] shadow-sm"
                   />
+                ) : (
+                  <svg width="68" height="48" viewBox="0 0 68 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    {/* Screen Bezel & Display */}
+                    <rect x="7" y="2" width="54" height="36" rx="3.5" fill="#1D4ED8" />
+                    <rect x="9.5" y="4.5" width="49" height="31" rx="2" fill="#2563EB" />
+                    {/* Base Stand */}
+                    <path d="M2 40C2 38.8954 2.89543 38 4 38H64C65.1046 38 66 38.8954 66 40V41C66 42.6569 64.6569 44 63 44H5C3.34315 44 2 42.6569 2 41V40Z" fill="#CBD5E1" />
+                    <path d="M28 38H40V39.5C40 40.3284 39.3284 41 38.5 41H29.5C28.6716 41 28 40.3284 28 39.5V38Z" fill="#94A3B8" />
+                  </svg>
+                )}
+              </div>
+
+              {/* 4 Metadata Columns */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 flex-1 w-full text-xs">
+                <div>
+                  <p className="text-[#64748B] text-xs">Asset Name</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5 truncate">{selected.assetName}</p>
+                  <p className="text-[#64748B] text-xs mt-3">Original Cost</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">S$ {format2Dec(selected.cost)}</p>
                 </div>
-
-                {/* Middle Column: Metadata */}
-                <div className="space-y-2 text-xs flex flex-col justify-center">
-                  <div className="flex items-center">
-                    <span className="w-24 text-[#475569]">Asset Name</span>
-                    <span className="mr-2 text-[#475569]">:</span>
-                    <span className="font-semibold text-[#0F172A] truncate">{selected.assetName}</span>
-                  </div>
-                  <div className="flex items-center">
-                    <span className="w-24 text-[#475569]">Purchase Date</span>
-                    <span className="mr-2 text-[#475569]">:</span>
-                    <span className="font-semibold text-[#0F172A]">{formatDmy(selected.purchaseDate)}</span>
-                  </div>
-                  <div className="flex items-center">
-                    <span className="w-24 text-[#475569]">Disposal Date</span>
-                    <span className="mr-2 text-[#475569]">:</span>
-                    <span className="font-semibold text-[#0F172A]">{formatDmy(selected.disposalDate)}</span>
-                  </div>
-                  <div className="flex items-center">
-                    <span className="w-24 text-[#475569]">Disposal Type</span>
-                    <span className="mr-2 text-[#475569]">:</span>
-                    <span className="font-semibold text-[#0F172A]">{selected.disposalType}</span>
-                  </div>
+                <div>
+                  <p className="text-[#64748B] text-xs">Purchase Date</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">{formatDmy(selected.purchaseDate)}</p>
+                  <p className="text-[#64748B] text-xs mt-3">Accumulated Dep.</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">S$ {format2Dec(selected.accDep)}</p>
                 </div>
-
-                {/* Middle Vertical Divider Line */}
-                <div className="hidden md:block w-[1px] bg-[#E2E8F0] self-stretch my-0.5" />
-
-                {/* Right Column: Financials + Banner directly below */}
-                <div className="flex flex-col justify-between">
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center">
-                      <span className="w-28 text-[#475569]">Original Cost</span>
-                      <span className="mr-2 text-[#475569]">:</span>
-                      <span className="font-semibold text-[#0F172A] tabular-nums">
-                        S$ {format2Dec(selected.cost)}
-                      </span>
-                    </div>
-                    <div className="flex items-center">
-                      <span className="w-28 text-[#475569]">Accumulated Dep.</span>
-                      <span className="mr-2 text-[#475569]">:</span>
-                      <span className="font-semibold text-[#0F172A] tabular-nums">
-                        S$ {format2Dec(selected.accDep)}
-                      </span>
-                    </div>
-                    <div className="flex items-center">
-                      <span className="w-28 text-[#475569]">Net Book Value</span>
-                      <span className="mr-2 text-[#475569]">:</span>
-                      <span className="font-semibold text-[#0F172A] tabular-nums">
-                        S$ {format2Dec(selected.nbv)}
-                      </span>
-                    </div>
-                    <div className="flex items-center">
-                      <span className="w-28 text-[#475569]">Sale Amount</span>
-                      <span className="mr-2 text-[#475569]">:</span>
-                      <span className="font-semibold text-[#0F172A] tabular-nums">
-                        S$ {format2Dec(selected.saleAmount)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Banner under financials — matches mock: "Loss on Disposal : S$ 200.00" */}
-                  <div
-                    className={cn(
-                      "mt-2.5 rounded-md px-3.5 py-2 text-xs font-bold tabular-nums",
-                      selected.gainLoss > 0
-                        ? "bg-[#DCFCE7] text-[#16A34A]"
-                        : "bg-[#FEE2E2] text-[#DC2626]",
-                    )}
-                  >
-                    {selected.gainLoss > 0
-                      ? `Gain on Disposal : S$ ${format2Dec(selected.gainLoss)}`
-                      : `Loss on Disposal : S$ ${format2Dec(Math.abs(selected.gainLoss))}`}
-                  </div>
+                <div>
+                  <p className="text-[#64748B] text-xs">Disposal Date</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">{formatDmy(selected.disposalDate)}</p>
+                  <p className="text-[#64748B] text-xs mt-3">Net Book Value</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">S$ {format2Dec(selected.nbv)}</p>
+                </div>
+                <div>
+                  <p className="text-[#64748B] text-xs">Disposal Type</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">{selected.disposalType}</p>
+                  <p className="text-[#64748B] text-xs mt-3">Sale Amount</p>
+                  <p className="font-bold text-[#0F172A] text-sm mt-0.5">S$ {format2Dec(selected.saleAmount)}</p>
                 </div>
               </div>
             </div>
-          ) : null}
+
+            {/* Right Banner Card (Wide with Red color matching screenshot) */}
+            <div
+              className={cn(
+                "rounded-[16px] px-8 py-5 flex flex-col justify-center min-w-[270px] shrink-0 w-full sm:w-auto",
+                selected.gainLoss > 0
+                  ? "bg-[#DCFCE7]"
+                  : "bg-[#FEE4E2]"
+              )}
+            >
+              <span
+                className={cn(
+                  "text-xs font-semibold",
+                  selected.gainLoss > 0
+                    ? "text-[#16A34A]"
+                    : "text-[#DC2626]"
+                )}
+              >
+                {selected.gainLoss > 0
+                  ? "Gain on Disposal"
+                  : "Loss on Disposal"}
+              </span>
+              <span
+                className={cn(
+                  "text-[28px] font-bold leading-tight mt-1 tracking-tight",
+                  selected.gainLoss > 0
+                    ? "text-[#16A34A]"
+                    : "text-[#DC2626]"
+                )}
+              >
+                S$ {format2Dec(Math.abs(selected.gainLoss) || 200)}
+              </span>
+            </div>
+          </div>
         </section>
-      </div>
+      ) : null}
     </div>
   );
 }

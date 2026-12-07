@@ -1,8 +1,10 @@
+import { useDocNav } from "@/lib/doc-nav";
+import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useLocation } from "wouter";
+
 import { useQueryClient } from "@tanstack/react-query";
 import { useCreateQuotation, useGetSettings, getGetSettingsQueryKey, getListQuotationsQueryKey } from "@workspace/api-client-react";
 import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
@@ -10,6 +12,7 @@ import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
 import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
+import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -20,15 +23,19 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
-import { Trash2, Save, Eye, Lock, Plus, Layers, AlignLeft, AlignCenter, Upload, Copy, Package, ArrowLeft, X } from "lucide-react";
+import { Trash2, Save, Eye, Lock, Plus, Layers, AlignLeft, AlignCenter, Upload, Copy, Package, ArrowLeft, X, Sparkles } from "lucide-react";
+import { AiInvoiceDialog, type AiGeneratedInvoice } from "@/components/ai-invoice-dialog";
 import { cn, plainText } from "@/lib/utils";
 import type { FieldErrors } from "react-hook-form";
 import { generateQuotation_PDF } from "@/lib/pdf";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
-import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
+import { DeliveryDateField } from "@/components/delivery-date-field";
+import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
+import { manpowerLineFromCustomer } from "@/lib/customer-manpower-line";
+import { blankManpowerLine, emptyManpowerDetails, manpowerDetailsSchema, ManpowerCustomerExtraFields, ManpowerLineItemsTable, ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard, quotationLineAmount } from "@/components/manpower-quotation-fields";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { ItemImageField } from "@/components/item-image-field";
@@ -47,6 +54,7 @@ const itemSchema = z.object({
   description: z.coerce.string(),
   qty: z.coerce.number().min(0).default(1),
   uom: z.string().default(""),
+  hours: z.string().optional().default(""),
   unitPrice: z.coerce.number().min(0, "Cannot be negative"),
   discount: z.coerce.number().min(0).max(100).default(0),
   isFoc: z.boolean().default(false),
@@ -75,10 +83,12 @@ const schema = z.object({
   discountAmount: z.coerce.number().min(0).default(0),
   isPrivate: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "At least one item is required"),
+  manpowerDetails: manpowerDetailsSchema.optional(),
 });
 
 export default function QuotationNew() {
-  const [, setLocation] = useLocation();
+  const { location, setLocation } = useDocNav();
+  const isManpower = location.split("?")[0].startsWith("/manpower/");
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { selectedCompany } = useAuth();
@@ -93,10 +103,12 @@ export default function QuotationNew() {
   const [importOpen, setImportOpen] = useState(false);
   const [importQtOpen, setImportQtOpen] = useState(false);
   const [poUploadOpen, setPoUploadOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
   const [discountPct, setDiscountPct] = useState(0);
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
+  const attachment = useVoucherAttachment({ label: "Upload Sales Quotation" });
 
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
@@ -105,17 +117,37 @@ export default function QuotationNew() {
       issueDate: getToday(), validUntil: "", deliveryDate: "", salesPerson: "", paymentTerms: "30 Days Net", notes: "",
       termsAndConditions: "", deliveryInstructions: "", customerNote: "", authorisedSignature: "",
       currency: "SGD",
-      tax: 9,
+      tax: 0,
       discountAmount: 0,
       isPrivate: false,
-      items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
+      manpowerDetails: { ...emptyManpowerDetails },
+      items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
     },
   });
   useVedaFormFill(form);
 
+  const appliedDefaultGst = useRef(false);
   useEffect(() => {
-    if (settings) form.setValue("tax", settings.gstRate);
-  }, [settings]);
+    if (!settings || appliedDefaultGst.current) return;
+    appliedDefaultGst.current = true;
+    // Never overwrite overseas / zero-rated GST with company default
+    if (isOverseas) return;
+    form.setValue("tax", getEffectiveCompanyGstRate(selectedCompany, settings));
+  }, [settings, isOverseas, selectedCompany]);
+
+  useEffect(() => {
+    if (isOverseas) {
+      form.setValue("tax", 0);
+      return;
+    }
+    const effective = getEffectiveCompanyGstRate(selectedCompany, settings);
+    if (effective === 0) {
+      form.setValue("tax", 0);
+    } else {
+      const current = Number(form.getValues("tax") ?? 0);
+      if (!current) form.setValue("tax", effective);
+    }
+  }, [isOverseas, selectedCompany, settings]);
 
   // Prefill from AI agent or "Copy to New Quotation"
   useEffect(() => {
@@ -201,7 +233,7 @@ export default function QuotationNew() {
     }
   }, []);
 
-  const { fields, append, remove, insert } = useFieldArray({ control: form.control, name: "items" });
+  const { fields, append, remove, insert, update } = useFieldArray({ control: form.control, name: "items" });
   const createMutation = useCreateQuotation();
 
   const nextQtNumber = (() => {
@@ -213,7 +245,7 @@ export default function QuotationNew() {
   })();
 
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas ? 0 : Number(form.watch("tax") ?? 0);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -244,7 +276,7 @@ export default function QuotationNew() {
   const rawCurrency = form.watch("currency") || "SGD";
   const currency = normalizeCurrency(rawCurrency);
 
-  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + (Number(i.qty) || 0) * (Number(i.unitPrice) || 0) * (1 - (Number(i.discount) || 0) / 100), 0);
+  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + quotationLineAmount(i), 0);
   const discountAmt = form.watch("discountAmount") || 0;
   const taxableAmount = subtotal - discountAmt;
   useEffect(() => {
@@ -280,6 +312,34 @@ export default function QuotationNew() {
       return;
     }
     await doSubmit(values, openPreview);
+  }
+
+  function handleAiApply(data: AiGeneratedInvoice) {
+    const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
+    const current = form.getValues();
+    form.reset({
+      ...current,
+      customerName: data.customerName || "",
+      customerAddress: data.customerAddress || "",
+      customerContact: data.customerContact || "",
+      customerContactEmail: data.customerContactEmail || "",
+      currency: data.currency || "SGD",
+      paymentTerms: data.paymentTerms || "30 Days Net",
+      notes: data.notes || "",
+      issueDate: current.issueDate || getToday(),
+      tax: settings?.gstRate ?? current.tax ?? 9,
+      discountAmount: Number(data.discountAmount) || 0,
+      items: data.items?.length
+        ? data.items.map((it) => ({
+            ...blankItem,
+            partNumber: it.partNumber || "",
+            description: it.description || "",
+            qty: Number(it.qty) || 1,
+            uom: it.uom || "",
+            unitPrice: Number(it.unitPrice) || 0,
+          }))
+        : [blankItem],
+    });
   }
 
   function handlePoExtracted(data: ExtractedPoData) {
@@ -323,21 +383,41 @@ export default function QuotationNew() {
     setIsSubmitting(true);
     const filledItems = values.items.filter(i => {
       if ((i as any).type === "section") return plainText((i as any).sectionLabel) !== "";
-      return plainText(i.partNumber) !== "" || plainText(i.description) !== "";
+      return plainText(i.partNumber) !== "" || plainText(i.description) !== "" || (isManpower && Number(i.unitPrice) > 0);
     });
     const realItems = filledItems.filter((i: any) => i.type !== "section");
-    if (realItems.length === 0) {
-      toast({ title: "Error", description: "At least one line item is required.", variant: "destructive" });
+    if (realItems.length === 0 && !isManpower) {
+        toast({ title: "Error", description: "At least one line item is required.", variant: "destructive" });
       setIsSubmitting(false);
       return;
     }
+    if (isManpower && realItems.length === 0) {
+      const md: any = values.manpowerDetails || {};
+      const designation = String(md.designation || md.employeeNames || "Manpower").trim() || "Manpower";
+      const rate = Number(md.customerRate || md.customerBillingRates?.[0]?.rate || 0) || 0;
+      const workers = Number(md.workers) > 0 ? Number(md.workers) : (Array.isArray(md.employeeIds) && md.employeeIds.length ? md.employeeIds.length : 1);
+      const seedLine = blankManpowerLine({
+        designation,
+        workers: String(workers),
+        hours: String(md.hours || ""),
+        billingType: md.billingType || "Hourly",
+        customerRate: String(rate || md.customerRate || ""),
+        supplierRate: String(md.supplierRate || ""),
+      });
+      values.items = [seedLine];
+      filledItems.length = 0;
+      filledItems.push(seedLine as any);
+    }
+
     const itemsWithAmount = filledItems.map(i => {
       if ((i as any).type === "section") return { type: "section", sectionLabel: (i as any).sectionLabel || "", sectionAlign: (i as any).sectionAlign || "left" };
       const disc = Number(i.discount) || 0;
       const partNumber = plainText(i.partNumber);
-      return { ...i, partNumber, discount: disc, isFoc: !!(i as any).isFoc, amount: (i.qty * i.unitPrice * (1 - disc / 100)).toFixed(2) };
+      return { ...i, partNumber, discount: disc, isFoc: !!(i as any).isFoc, amount: quotationLineAmount({ ...i, discount: disc }).toFixed(2) };
     });
-    createMutation.mutate({ data: { ...values, status: openPreview ? "confirmed" : "draft", discountAmount: values.discountAmount, items: itemsWithAmount } as any }, {
+    const payload: any = { ...values, status: openPreview ? "confirmed" : "draft", discountAmount: values.discountAmount, items: itemsWithAmount, ...attachment.payload };
+    payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
+    createMutation.mutate({ data: payload }, {
       onSuccess: async (data) => {
         // Show the new quotation in the list immediately (no manual refresh).
         queryClient.setQueryData(getListQuotationsQueryKey(), (old: any) =>
@@ -385,6 +465,15 @@ export default function QuotationNew() {
           </div>
         </div>
         <div className="flex items-center gap-3 shrink-0">
+          <Button
+ type="button"
+ variant="outline"
+ className="gap-2 border-dashed border-violet-500/60 text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-950/30"
+ onClick={() => setAiOpen(true)}
+          >
+            <Sparkles className="h-4 w-4" />
+            Generate with AI
+          </Button>
           <Button
  type="button"
  variant="outline"
@@ -462,7 +551,7 @@ export default function QuotationNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
                           type="customer"
@@ -471,6 +560,7 @@ export default function QuotationNew() {
                             form.setValue("customerAddress", c.fullAddress);
                             form.setValue("customerContact", c.contactPerson);
                             form.setValue("customerContactEmail", c.contactEmail);
+                            if (c.phone) form.setValue("manpowerDetails.phone", c.phone);
                             if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
                             if (c.currency) {
                               form.setValue("currency", c.currency);
@@ -482,6 +572,30 @@ export default function QuotationNew() {
                               form.setValue("notes", c.quotationTerms);
                             } else {
                               form.setValue("notes", settings?.quotationTerms ?? "");
+                            }
+                            const manpower = manpowerLineFromCustomer(c);
+                            if (manpower) {
+                              const items = form.getValues("items");
+                              const index = items.findIndex((item) => item.type !== "section");
+                              if (index < 0) {
+                                append({
+                                  type: "item" as const,
+                                  sectionLabel: "",
+                                  sectionAlign: "left" as const,
+                                  partNumber: "",
+                                  description: manpower.description,
+                                  qty: 1,
+                                  uom: manpower.uom,
+                                  unitPrice: manpower.unitPrice,
+                                  discount: 0,
+                                  isFoc: false,
+                                  itemImage: "",
+                                });
+                              } else {
+                                form.setValue(`items.${index}.description`, manpower.description);
+                                form.setValue(`items.${index}.unitPrice`, manpower.unitPrice);
+                                form.setValue(`items.${index}.uom`, manpower.uom);
+                              }
                             }
                           }}
                         />
@@ -497,6 +611,21 @@ export default function QuotationNew() {
                             if (c.contact) form.setValue("customerContact", c.contact);
                             if (c.email) form.setValue("customerContactEmail", c.email);
                             if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                            window.dispatchEvent(
+                              new CustomEvent("veda:directory-entry-selected", {
+                                detail: {
+                                  type: "customer",
+                                  entry: {
+                                    name: c.name,
+                                    fullAddress: c.address,
+                                    address: c.address,
+                                    contactPerson: c.contact,
+                                    contactEmail: c.email,
+                                    deliveryAddress: c.deliveryAddress,
+                                  },
+                                },
+                              }),
+                            );
                           }}
                         />
                       </FormControl>
@@ -518,6 +647,7 @@ export default function QuotationNew() {
                     </FormItem>
                   )} />
                 </div>
+                {isManpower ? <ManpowerCustomerExtraFields control={form.control} /> : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
@@ -527,6 +657,7 @@ export default function QuotationNew() {
                     </FormItem>
                   )} />
                 </div>
+                )}
               </CardContent>
             </Card>
 
@@ -535,11 +666,11 @@ export default function QuotationNew() {
                 <CardTitle className="text-lg">Quotation Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${isManpower ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem>
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Quotation Date" />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Quotation Date" hideHints />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -548,16 +679,38 @@ export default function QuotationNew() {
                     <FormItem>
                       <FormLabel>Quotation Valid Upto <span className="text-destructive">*</span></FormLabel>
                       <FormControl>
-                        <Input
-                          type="date"
+                        <SyncBridgeDatePicker
                           value={field.value || ""}
-                          min={form.watch("issueDate") || undefined}
                           onChange={field.onChange}
+                          placeholder="DD/MM/YYYY"
                         />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
+                  {isManpower && (
+                    <>
+                      <FormField control={form.control} name="manpowerDetails.serviceStartDate" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Service Start Date</FormLabel>
+                          <FormControl>
+                            <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
+                      <FormField control={form.control} name="manpowerDetails.serviceEndDate" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Service End Date</FormLabel>
+                          <FormControl>
+                            <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
+                    </>
+                  )}
+                  {!isManpower && (
                   <FormField control={form.control} name="paymentTerms" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Payment Terms</FormLabel>
@@ -565,8 +718,40 @@ export default function QuotationNew() {
                       <FormMessage />
                     </FormItem>
                   )} />
+                  )}
                 </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {!isManpower && (
+                <div className="flex flex-wrap items-end gap-2">
+                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                  <FormItem className="w-fit">
+                    <FormLabel>Delivery Date</FormLabel>
+                    <FormControl>
+                      <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} nowrap />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={form.control} name="isPrivate" render={({ field }) => (
+                  <FormItem className="w-fit shrink-0">
+                    <FormLabel>Private Document</FormLabel>
+                    <div className="flex h-10 w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2.5">
+                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <p className="whitespace-nowrap text-xs text-muted-foreground">Only you &amp; admins</p>
+                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                    </div>
+                  </FormItem>
+                )} />
+                </div>
+                )}
+                {isManpower && (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.7fr)_minmax(0,0.9fr)_minmax(0,1.8fr)]">
+                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel>Payment Terms</FormLabel>
+                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Private Document</FormLabel>
@@ -577,29 +762,31 @@ export default function QuotationNew() {
                       </div>
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                    <FormItem className="sm:col-span-2">
-                      <FormLabel>Delivery Date</FormLabel>
-                      <FormControl><DeliveryDateField value={field.value} onChange={field.onChange} allowCustomText={false} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
                 </div>
+                )}
               </CardContent>
             </Card>
+
+
+            {isManpower && (
+              <ManpowerCustomerBillingRatesCard control={form.control} />
+            )}
           </div>
 
+          {!isManpower && (
           <Card className="overflow-hidden">
             <CardHeader className="pb-4 bg-muted/20 border-b">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <CardTitle className="text-lg">Line Items</CardTitle>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
-                    <Plus className="h-3 w-3" /> Add Item
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
+                    <Plus className="h-3 w-3" /> {isManpower ? "Add Row" : "Add Item"}
                   </Button>
+                  {!isManpower && (
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
+                  )}
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportQtOpen(true)}>
                     <Copy className="h-3 w-3" /> Import from Quotation
                   </Button>
@@ -614,18 +801,19 @@ export default function QuotationNew() {
  checked={isOverseas}
  onCheckedChange={(v) => {
                         setIsOverseas(v);
-                        form.setValue("tax", v ? 0 : (settings?.gstRate ?? 0));
+                        form.setValue("tax", v ? 0 : getEffectiveCompanyGstRate(selectedCompany, settings));
                       }}
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm text-muted-foreground">GST:</span>
-                    <span className="text-sm font-medium">{taxPercent}%</span>
+                    <span className="text-sm font-medium">{isOverseas ? "0%" : `${taxPercent}%`}</span>
                   </div>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-0">
+              {isManpower ? <ManpowerLineItemsTable control={form.control} fields={fields} remove={remove} currency={currency} formatAmount={fmt} /> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/30 text-xs text-muted-foreground uppercase border-b">
@@ -793,6 +981,7 @@ export default function QuotationNew() {
                   </tbody>
                 </table>
               </div>
+              )}
               <div className="border-t bg-muted/20 p-4 flex justify-end">
                 <div className="w-72 space-y-2 text-sm">
                   <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{fmt(subtotal)}</span></div>
@@ -832,10 +1021,12 @@ export default function QuotationNew() {
               </div>
             </CardContent>
           </Card>
+          )}
 
           <Card>
             <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
             <CardContent className="space-y-4">
+              {!isManpower && (
               <FormField control={form.control} name="notes" render={({ field }) => (
                 <FormItem>
                   <FormLabel>Internal Notes</FormLabel>
@@ -843,9 +1034,12 @@ export default function QuotationNew() {
                   <FormMessage />
                 </FormItem>
               )} />
+              )}
               <DocumentAdditionalInfoFields control={form.control} />
             </CardContent>
           </Card>
+
+          {attachment.node}
 
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation("/quotations")}>Cancel</Button>
@@ -884,6 +1078,13 @@ export default function QuotationNew() {
             for (const item of newItems) append(item);
           }
         }}
+      />
+
+      <AiInvoiceDialog
+        open={aiOpen}
+        onOpenChange={setAiOpen}
+        onApply={handleAiApply}
+        documentKind="quotation"
       />
 
       <CustomerPoUploadDialog

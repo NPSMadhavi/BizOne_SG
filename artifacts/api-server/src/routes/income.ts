@@ -1,12 +1,13 @@
 import { Router, type IRouter } from "express";
 import { db, companyDbContext, pool, incomeRecordsTable, incomeAttachmentsTable, companiesTable, accountsTable } from "@workspace/db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { logAudit } from "../lib/audit.js";
 import { postIncomeJE, reverseIncomeJE } from "../lib/income-auto-post.js";
 import { isSingaporeCountry } from "../lib/singapore.js";
 import { assertPeriodWritable } from "../lib/financial-year.js";
 import { sanitizeErrorMessage, logServerError } from "../lib/safe-error.js";
 import { logger } from "../lib/logger.js";
+import { softDeleteById } from "../lib/soft-delete.js";
 
 const router: IRouter = Router();
 
@@ -107,7 +108,7 @@ router.get("/income", async (req, res): Promise<void> => {
     const companyId = req.session.companyId!;
     const records = await db.select()
       .from(incomeRecordsTable)
-      .where(eq(incomeRecordsTable.companyId, companyId))
+      .where(and(eq(incomeRecordsTable.companyId, companyId), sql`COALESCE(${incomeRecordsTable.isDeleted}, 0) = 0`))
       .orderBy(desc(incomeRecordsTable.incomeDate), desc(incomeRecordsTable.createdAt));
 
     res.json(records);
@@ -130,7 +131,11 @@ router.get("/income/:id", async (req, res): Promise<void> => {
 
     const [record] = await db.select()
       .from(incomeRecordsTable)
-      .where(and(eq(incomeRecordsTable.id, id), eq(incomeRecordsTable.companyId, req.session.companyId!)))
+      .where(and(
+        eq(incomeRecordsTable.id, id),
+        eq(incomeRecordsTable.companyId, req.session.companyId!),
+        sql`COALESCE(${incomeRecordsTable.isDeleted}, 0) = 0`,
+      ))
       .limit(1);
     if (!record) { res.status(404).json({ error: "Income record not found" }); return; }
 
@@ -223,6 +228,8 @@ router.put("/income/:id", async (req, res): Promise<void> => {
     .where(and(eq(incomeRecordsTable.id, id), eq(incomeRecordsTable.companyId, req.session.companyId!)))
     .limit(1);
   if (!existing) { res.status(404).json({ error: "Income record not found" }); return; }
+  const existingPeriod = await assertPeriodWritable(existing.companyId, String(existing.incomeDate || "").slice(0, 10));
+  if (!existingPeriod.ok) { res.status(existingPeriod.status).json({ error: existingPeriod.error }); return; }
   if (existing.status === "confirmed" && !req.session.isAdmin && req.session.userRole !== "accountant") {
     res.status(403).json({ error: "Only admins and accountants can edit confirmed income records." }); return;
   }
@@ -236,6 +243,11 @@ router.put("/income/:id", async (req, res): Promise<void> => {
     currency, exchangeRate,
     paymentMethod, accountId, reference, notes, status,
   } = req.body;
+
+  if (incomeDate) {
+    const nextPeriod = await assertPeriodWritable(existing.companyId, String(incomeDate).slice(0, 10));
+    if (!nextPeriod.ok) { res.status(nextPeriod.status).json({ error: nextPeriod.error }); return; }
+  }
 
   const updateData: any = { updatedAt: new Date() };
   if (incomeDate !== undefined)     updateData.incomeDate    = incomeDate;
@@ -273,15 +285,26 @@ router.delete("/income/:id", async (req, res): Promise<void> => {
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
   const [existing] = await db.select().from(incomeRecordsTable)
-    .where(and(eq(incomeRecordsTable.id, id), eq(incomeRecordsTable.companyId, req.session.companyId!)))
+    .where(and(
+      eq(incomeRecordsTable.id, id),
+      eq(incomeRecordsTable.companyId, req.session.companyId!),
+      sql`COALESCE(${incomeRecordsTable.isDeleted}, 0) = 0`,
+    ))
     .limit(1);
   if (!existing) { res.status(404).json({ error: "Income record not found" }); return; }
+  const deletePeriod = await assertPeriodWritable(existing.companyId, String(existing.incomeDate || "").slice(0, 10));
+  if (!deletePeriod.ok) { res.status(deletePeriod.status).json({ error: deletePeriod.error }); return; }
 
   if (!req.session.isAdmin && req.session.userRole !== "accountant") {
     res.status(403).json({ error: "Only admins and accountants can delete income records." }); return;
   }
 
-  await db.delete(incomeRecordsTable).where(eq(incomeRecordsTable.id, id));
+  if (existing.status === "confirmed") {
+    await reverseIncomeJE(id, existing.companyId, existing.payerName, req.session.userId!).catch(() => undefined);
+  }
+
+  const ok = await softDeleteById(pool, "income_records", { id, companyId: existing.companyId });
+  if (!ok) { res.status(404).json({ error: "Income record not found" }); return; }
   logAudit({ req, action: "delete", entityType: "income_record", entityId: id, entityLabel: existing.payerName });
   res.json({ success: true });
 });
@@ -317,6 +340,8 @@ router.post("/income/:id/confirm", async (req, res): Promise<void> => {
       gstAmount:    updated.gstAmount,
       gstTreatment: updated.gstTreatment,
       accountId:    updated.accountId,
+      currency:     updated.currency,
+      exchangeRate: (updated as any).exchangeRate,
     },
     req.session.userId!,
     req.log,

@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { Trash2, Save, Eye, Lock, Package, Plus, Layers, AlignLeft, AlignCenter, FileInput, ArrowLeft, Upload, X } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
@@ -32,6 +33,7 @@ import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { useAuth } from "@/contexts/auth-context";
+import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CURRENCIES, normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
 
@@ -110,10 +112,20 @@ export default function ProformaInvoiceNew() {
       items: [blankPiItem],
     },
   });
+  // Veda: let the assistant fill this form like a user would.
+  useVedaFormFill(form);
+
+  const appliedDefaultGst = useRef(false);
+  useEffect(() => {
+    if (!settings || appliedDefaultGst.current) return;
+    appliedDefaultGst.current = true;
+    if (isOverseas || form.getValues("tax") === 0) return;
+    form.setValue("tax", settings.gstRate ?? 9);
+  }, [settings, isOverseas]);
 
   useEffect(() => {
-    if (settings) form.setValue("tax", settings.gstRate);
-  }, [settings]);
+    if (isOverseas) form.setValue("tax", 0);
+  }, [isOverseas]);
 
   useEffect(() => {
     if (!sourceQt) return;
@@ -140,7 +152,7 @@ export default function ProformaInvoiceNew() {
         const taxAmt = Number((sourceQt as any).tax) || 0;
         const taxable = sub - disc;
         if (taxable > 0 && taxAmt > 0) return Math.round((taxAmt / taxable) * 1000) / 10;
-        return Number(settings?.gstRate ?? 9);
+        return getEffectiveCompanyGstRate(selectedCompany, settings);
       })(),
       discountAmount: Number((sourceQt as any).discountAmount ?? 0),
       isPrivate: false,
@@ -186,7 +198,7 @@ export default function ProformaInvoiceNew() {
   })();
 
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas ? 0 : Number(form.watch("tax") ?? 0);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -392,7 +404,7 @@ export default function ProformaInvoiceNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="customerName" render={({ field }) => (
                   <FormItem>
-                    <div className="flex h-5 items-center justify-between gap-1.5">
+                    <div className="flex min-h-9 items-center justify-between gap-2">
                       <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                       <DirectoryPickerButton
                         type="customer"
@@ -571,7 +583,7 @@ export default function ProformaInvoiceNew() {
  checked={isOverseas}
  onCheckedChange={(v) => {
                         setIsOverseas(v);
-                        form.setValue("tax", v ? 0 : (settings?.gstRate ?? 0));
+                        form.setValue("tax", v ? 0 : getEffectiveCompanyGstRate(selectedCompany, settings));
                       }}
                     />
                   </div>
@@ -814,7 +826,7 @@ export default function ProformaInvoiceNew() {
                 </FormItem>
               )} />
               
-              <DocumentAdditionalInfoFields control={form.control} signatureHint="Appears at the bottom of the invoice PDF above the sign-off line." />
+              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
             </CardContent>
           </Card>
 

@@ -2,6 +2,7 @@ import React from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
 import { type AppModule, MODULE_GROUPS } from "@/contexts/auth-modules";
+import { LicensePaywall } from "@/components/license-paywall";
 import {
   LayoutDashboard,
   FileText,
@@ -37,8 +38,8 @@ import {
   BookMarked,
   Banknote,
   Archive,
-  ChevronDown,
   ListFilter,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FolderKanban,
@@ -90,9 +91,11 @@ import bizoneLogo from "@assets/bizone_logo_optimized.webp";
 import bizoneSgLogo from "@assets/bizone_sg_optimized.webp";
 import bizoneIndiaLogo from "@assets/bizone_india_optimized.webp";
 import { AgentPanel } from "@/components/agent-panel";
+import { LocalBackupScheduler } from "@/components/local-backup-scheduler";
 import { cn } from "@/lib/utils";
+import { useTxnMode } from "@/contexts/txn-mode-context";
 import { GlobalSearch } from "@/components/global-search";
-import { ClosedPeriodWriteGuard } from "@/components/financial-year-controls";
+import { ClosedPeriodWriteGuard, FinancialYearSwitcher } from "@/components/financial-year-controls";
 import { StickyHeaderSlotContext } from "@/components/sticky-page-header";
 
 // ── Sidebar collapse context ──────────────────────────────────────────────────
@@ -101,10 +104,8 @@ const SidebarCtx = React.createContext(false);
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function getGroupForRoute(loc: string): string | null {
-  if (loc.startsWith("/accounting/bank-reconciliation")) return null;
-  if (loc.startsWith("/assets")) return null;
-  if (
+function isGeneralTransaction(loc: string) {
+  return (
     loc.startsWith("/purchase-quotations") ||
     loc.startsWith("/purchase-orders") ||
     loc.startsWith("/vendor-invoices") ||
@@ -114,13 +115,17 @@ function getGroupForRoute(loc: string): string | null {
     loc.startsWith("/invoices") ||
     loc.startsWith("/delivery-orders") ||
     loc.startsWith("/multi-price-level") ||
-    loc.startsWith("/grn")
-  ) return "documents";
-  if (
+    loc.startsWith("/grn") ||
     loc.startsWith("/credit-notes") ||
     loc.startsWith("/debit-notes") ||
     loc.startsWith("/proforma-invoices")
-  ) return "documents";
+  );
+}
+
+function getGroupForRoute(loc: string): string | null {
+  if (loc.startsWith("/accounting/bank-reconciliation")) return null;
+  if (loc.startsWith("/assets") || loc.startsWith("/licenses")) return "fixed_assets";
+  if (isGeneralTransaction(loc) || loc.startsWith("/manpower")) return "documents";
   if (loc.startsWith("/projects")) return "projects";
   if (
     loc.startsWith("/employees") ||
@@ -133,8 +138,28 @@ function getGroupForRoute(loc: string): string | null {
     loc.startsWith("/customers") ||
     loc.startsWith("/sales-persons") ||
     loc.startsWith("/address-book")
-  ) return "directory";
-  if (loc.startsWith("/accounting")) return "accounting";
+  ) return "business_entities";
+  if (
+    loc.startsWith("/accounting/income-expenses") ||
+    loc === "/accounting/income" ||
+    loc.startsWith("/accounting/income/") ||
+    loc.startsWith("/accounting/expenses")
+  ) return "income_expenses";
+  if (
+    loc.startsWith("/accounting/balance-sheet") ||
+    loc.startsWith("/accounting/profit-loss") ||
+    loc.startsWith("/accounting/cash-flow")
+  ) return "financial_statements";
+  if (
+    loc.startsWith("/accounting/gst-f5") ||
+    loc.startsWith("/accounting/gst-f7") ||
+    loc.startsWith("/accounting/gst-io") ||
+    loc.startsWith("/accounting/wht") ||
+    loc.startsWith("/accounting/eci") ||
+    loc.startsWith("/accounting/form-cs") ||
+    loc.startsWith("/accounting/iaf")
+  ) return "taxations";
+  if (loc.startsWith("/accounting")) return "core_accounting";
   if (
     loc.startsWith("/admin") ||
     loc.startsWith("/audit-log") ||
@@ -154,8 +179,39 @@ interface NavItemProps {
   inGroup?: boolean;
 }
 
+function scrollSidebarNavIntoView(el: HTMLElement) {
+  let scroller: HTMLElement | null = el.parentElement;
+  while (scroller) {
+    const style = window.getComputedStyle(scroller);
+    const canScrollY =
+      (style.overflowY === "auto" || style.overflowY === "scroll") &&
+      scroller.scrollHeight > scroller.clientHeight + 1;
+    if (canScrollY) break;
+    scroller = scroller.parentElement;
+  }
+  if (!scroller) {
+    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    return;
+  }
+  const elRect = el.getBoundingClientRect();
+  const scRect = scroller.getBoundingClientRect();
+  const nextTop =
+    scroller.scrollTop + (elRect.top - scRect.top) - scRect.height / 2 + elRect.height / 2;
+  scroller.scrollTo({ top: Math.max(0, nextTop), behavior: "smooth" });
+}
+
 function NavItem({ href, icon: Icon, children, active, inGroup = false }: NavItemProps) {
   const collapsed = React.useContext(SidebarCtx);
+  const itemRef = React.useRef<HTMLDivElement | null>(null);
+
+  // When route changes (e.g. Quick Actions → Tax Invoice / Credit Note), scroll
+  // the active item into view inside the sidebar nav scroller.
+  React.useEffect(() => {
+    if (!active || !itemRef.current) return;
+    const el = itemRef.current;
+    const id = window.setTimeout(() => scrollSidebarNavIntoView(el), 120);
+    return () => window.clearTimeout(id);
+  }, [active, href]);
 
   const activeCls =
     "bg-[#1a73e8] text-white shadow-[0_4px_12px_rgba(26,115,232,0.35)]";
@@ -165,6 +221,8 @@ function NavItem({ href, icon: Icon, children, active, inGroup = false }: NavIte
   const expandedEl = (
     <Link href={href} className="block">
       <div
+        ref={itemRef}
+        data-nav-active={active ? "true" : undefined}
         className={`flex items-center gap-3 rounded-xl text-sm font-medium transition-all ${
           inGroup ? "px-2.5 py-1.5" : "px-3 py-2.5"
         } ${active ? activeCls : idleCls}`}
@@ -182,6 +240,8 @@ function NavItem({ href, icon: Icon, children, active, inGroup = false }: NavIte
       <TooltipTrigger asChild>
         <Link href={href} className="block">
           <div
+            ref={itemRef}
+            data-nav-active={active ? "true" : undefined}
             className={`flex items-center justify-center rounded-xl h-9 w-9 mx-auto transition-all ${
               active ? activeCls : idleCls
             }`}
@@ -276,6 +336,44 @@ function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible =
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function TxnBranch({
+  label,
+  open,
+  onToggle,
+  children,
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onToggle();
+        }}
+        className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm font-semibold transition-all ${
+          open
+            ? "bg-[#f0f4ff] text-[#1a73e8]"
+            : "text-[#64748b] hover:bg-[#f0f4ff] hover:text-[#1a73e8]"
+        }`}
+      >
+        <span className="flex-1 text-left">{label}</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+            open ? "rotate-180 text-[#1a73e8]" : "text-[#64748b]"
+          }`}
+        />
+      </button>
+      {open && <div className="space-y-0.5 py-0.5">{children}</div>}
     </div>
   );
 }
@@ -409,9 +507,11 @@ function UserMenu() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const [location] = useLocation();
+  const { setMode } = useTxnMode();
   const { user, hasModuleAccess, selectedCompany, isAdmin } = useAuth();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [openGroup, setOpenGroup] = React.useState<string | null>(null);
+  const [txnBranch, setTxnBranch] = React.useState({ general: false, manpower: false });
   const [collapsed, setCollapsed] = React.useState(() => {
     try { return localStorage.getItem("sidebar-collapsed") === "true"; } catch { return false; }
   });
@@ -475,11 +575,43 @@ export function Shell({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     const group = getGroupForRoute(location);
     if (group) setOpenGroup(group);
+    const path = location.split("?")[0];
+    if (path.startsWith("/manpower")) {
+      setTxnBranch({ general: false, manpower: true });
+    } else if (isGeneralTransaction(path)) {
+      setTxnBranch({ general: true, manpower: false });
+    }
   }, [location]);
+
+  // After Transactions / Manpower expand, scroll active module (Tax Invoice, Credit Note, …) into view
+  React.useEffect(() => {
+    if (collapsed) return;
+    const id = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>("[data-nav-active='true']");
+      if (el) scrollSidebarNavIntoView(el);
+    }, 180);
+    return () => window.clearTimeout(id);
+  }, [location, openGroup, txnBranch.manpower, txnBranch.general, collapsed]);
 
   React.useEffect(() => {
     setMobileOpen(false);
   }, [location]);
+
+  React.useEffect(() => {
+    const onExpandGroup = (e: Event) => {
+      const detail = (e as CustomEvent<{ groupId?: string; subBranch?: "general" | "manpower" }>).detail;
+      if (!detail?.groupId) return;
+      setOpenGroup(detail.groupId);
+      if (detail.groupId === "documents" && detail.subBranch) {
+        setTxnBranch((prev) => ({
+          ...prev,
+          [detail.subBranch === "manpower" ? "manpower" : "general"]: true,
+        }));
+      }
+    };
+    window.addEventListener("veda:expand-sidebar-group", onExpandGroup);
+    return () => window.removeEventListener("veda:expand-sidebar-group", onExpandGroup);
+  }, []);
 
   const toggleGroup = (id: string) => {
     setOpenGroup(prev => (prev === id ? null : id));
@@ -495,20 +627,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const activeLogo = isSingapore ? bizoneSgLogo : isIndia ? bizoneIndiaLogo : bizoneLogo;
   const accountingGroupModules = MODULE_GROUPS.find(g => g.id === "accounting")?.modules ?? [];
   const hasAnyAccounting = accountingGroupModules.some(m => hasModuleAccess(m as AppModule));
-  const hasDocuments =
-    hasModuleAccess("purchase_quotations") ||
-    hasModuleAccess("purchase_orders") ||
-    hasModuleAccess("vendor_invoices") ||
-    hasModuleAccess("vendor_proforma_invoices") ||
-    hasModuleAccess("quotations") ||
-    hasModuleAccess("sales_orders") ||
-    hasModuleAccess("invoices") ||
-    hasModuleAccess("proforma_invoices") ||
-    hasModuleAccess("credit_notes") ||
-    hasModuleAccess("debit_notes") ||
-    hasModuleAccess("delivery_orders") ||
-    hasModuleAccess("multi_price_level") ||
-    hasModuleAccess("grn");
   const directoryModules = ["vendors", "customers", "address_book"] as const;
   // Directory ONLY for these three — never via PO/Invoice/Documents access
   const hasDirectory = directoryModules.some((m) => hasModuleAccess(m as AppModule));
@@ -522,6 +640,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const hasSystem = systemGroupModules.some(m => hasModuleAccess(m as AppModule));
   const navItems = (
     <div className="space-y-0.5">
+      {/* 1. Dashboard */}
       {(hasModuleAccess("dashboard")) && (
         <NavItem
           href="/dashboard"
@@ -532,6 +651,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </NavItem>
       )}
 
+      <NavItem
+        href="/projects/organizations-sites"
+        icon={FolderKanban}
+        active={location.startsWith("/projects")}
+      >
+        Projects
+      </NavItem>
+
+      {/* 3. Payroll */}
       <NavGroup
         id="payroll"
         label="Payroll"
@@ -560,17 +688,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
             }
             inGroup
           >
-            Payroll
+            Payroll Processing
           </NavItem>
         )}
         {(hasModuleAccess("payroll")) && (
           <NavItem
             href="/payroll/ir8a"
             icon={FileText}
-            active={location === "/payroll/ir8a" || location.startsWith("/payroll/ir8a/ais")}
+            active={location === "/payroll/ir8a" || location.startsWith("/payroll/ir8a/")}
             inGroup
           >
-            IR8A / AIS
+            IR8A
           </NavItem>
         )}
         {(hasModuleAccess("payroll")) && (
@@ -580,7 +708,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
         )}
       </NavGroup>
 
-      {hasModuleAccess("assets") && (
+      {/* 5. Fixed Assets */}
+      {(hasModuleAccess("assets") || hasModuleAccess("licenses")) && (
         <NavGroup
           id="fixed_assets"
           label="Fixed Assets"
@@ -588,200 +717,268 @@ export function Shell({ children }: { children: React.ReactNode }) {
           isOpen={openGroup === "fixed_assets"}
           onToggle={toggleGroup}
           visible
-          hasActive={location.startsWith("/assets")}
+          hasActive={location.startsWith("/assets") || location.startsWith("/licenses")}
         >
-          <NavItem
-            href="/assets"
-            icon={Plus}
-            active={location === "/assets" || location === "/assets/" || location.startsWith("/assets/new") || /\/assets\/\d+\/edit/.test(location)}
-            inGroup
-          >
-            Add Asset
-          </NavItem>
-          <NavItem
-            href="/assets/register"
-            icon={FileText}
-            active={location.startsWith("/assets/register")}
-            inGroup
-          >
-            Asset Register
-          </NavItem>
-          <NavItem
-            href="/assets/depreciation"
-            icon={Banknote}
-            active={location.startsWith("/assets/depreciation")}
-            inGroup
-          >
-            Depreciation Schedule
-          </NavItem>
-          <NavItem
-            href="/assets/disposal"
-            icon={Trash2}
-            active={location === "/assets/disposal" || location.startsWith("/assets/disposal?")}
-            inGroup
-          >
-            Asset Disposal
-          </NavItem>
-          <NavItem
-            href="/assets/disposal-report"
-            icon={BarChart3}
-            active={location.startsWith("/assets/disposal-report")}
-            inGroup
-          >
-            Asset Disposal Report
-          </NavItem>
+          {hasModuleAccess("assets") && (
+            <>
+              <NavItem
+                href="/assets"
+                icon={Plus}
+                active={location === "/assets" || location === "/assets/" || location.startsWith("/assets/new") || /\/assets\/\d+\/edit/.test(location)}
+                inGroup
+              >
+                Add Asset
+              </NavItem>
+              <NavItem
+                href="/assets/register"
+                icon={FileText}
+                active={location.startsWith("/assets/register")}
+                inGroup
+              >
+                Asset Register
+              </NavItem>
+              <NavItem
+                href="/assets/depreciation"
+                icon={Banknote}
+                active={location.startsWith("/assets/depreciation")}
+                inGroup
+              >
+                Depreciation Schedule
+              </NavItem>
+              <NavItem
+                href="/assets/disposal"
+                icon={Trash2}
+                active={location === "/assets/disposal" || location.startsWith("/assets/disposal?")}
+                inGroup
+              >
+                Asset Disposal
+              </NavItem>
+              <NavItem
+                href="/assets/disposal-report"
+                icon={BarChart3}
+                active={location.startsWith("/assets/disposal-report")}
+                inGroup
+              >
+                Asset Disposal Report
+              </NavItem>
+            </>
+          )}
+          {hasModuleAccess("licenses") && (
+            <NavItem
+              href="/licenses"
+              icon={KeyRound}
+              active={location.startsWith("/licenses")}
+              inGroup
+            >
+              Licenses
+            </NavItem>
+          )}
         </NavGroup>
       )}
 
-      {hasModuleAccess("licenses") && (
-        <NavItem
-          href="/licenses"
-          icon={KeyRound}
-          active={location.startsWith("/licenses")}
-        >
-          Licenses
-        </NavItem>
-      )}
+      {/* 6. Business Entities — directly above Transactions */}
+      <NavGroup
+        id="business_entities"
+        label="Business Entities"
+        icon={Building2}
+        isOpen={openGroup === "business_entities"}
+        onToggle={toggleGroup}
+        visible={hasDirectory}
+        hasActive={location.startsWith("/vendors") || location.startsWith("/customers") || location.startsWith("/sales-persons") || location.startsWith("/address-book")}
+      >
+        {hasModuleAccess("vendors") && (
+          <NavItem href="/vendors" icon={Building2} active={location.startsWith("/vendors")} inGroup>
+            Vendors
+          </NavItem>
+        )}
+        {hasModuleAccess("customers") && (
+          <NavItem href="/customers" icon={Users2} active={location.startsWith("/customers")} inGroup>
+            Customers
+          </NavItem>
+        )}
+        {hasModuleAccess("address_book") && (
+          <NavItem href="/address-book" icon={Mail} active={location.startsWith("/address-book")} inGroup>
+            Address Book
+          </NavItem>
+        )}
+      </NavGroup>
 
-      {/* Projects — hidden from sidebar; routes/functionality kept */}
-      {/* {(hasModuleAccess("projects")) && (
-        <NavItem
-          href="/projects"
-          icon={FolderKanban}
-          active={location.startsWith("/projects")}
-        >
-          Projects
-        </NavItem>
-      )} */}
-
+      {/* 7. Transactions */}
       <NavGroup
         id="documents"
         label="Transactions"
         icon={FileText}
         isOpen={openGroup === "documents"}
         onToggle={toggleGroup}
-        visible={hasDocuments}
-        hasActive={
-          location.startsWith("/purchase-quotations") || location.startsWith("/purchase-orders") || location.startsWith("/vendor-invoices") ||
-          location.startsWith("/vendor-proforma-invoices") ||
-          location.startsWith("/quotations") || location.startsWith("/sales-orders") ||
-          location.startsWith("/invoices") ||
-          location.startsWith("/proforma-invoices") || location.startsWith("/credit-notes") ||
-          location.startsWith("/debit-notes") || location.startsWith("/delivery-orders") ||
-          location.startsWith("/grn")
-          || location.startsWith("/multi-price-level")
-        }
+        visible
+        hasActive={isGeneralTransaction(location) || location.startsWith("/manpower")}
       >
-        {/* ── Purchases ── */}
-        {(hasModuleAccess("purchase_quotations") || hasModuleAccess("purchase_orders") || hasModuleAccess("vendor_invoices") || hasModuleAccess("vendor_proforma_invoices") || hasModuleAccess("grn") || hasModuleAccess("debit_notes")) && (
-          <div className="px-3 pt-2 pb-0.5">
-            <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Purchases</span>
-          </div>
-        )}
-        {hasModuleAccess("purchase_quotations") && (
-          <NavItem href="/purchase-quotations" icon={FileSpreadsheet} active={location.startsWith("/purchase-quotations")} inGroup>
-            Purchase Quotations
-          </NavItem>
-        )}
-        {hasModuleAccess("purchase_orders") && (
-          <NavItem href="/purchase-orders" icon={FileText} active={location.startsWith("/purchase-orders")} inGroup>
-            Purchase Orders
-          </NavItem>
-        )}
-        {hasModuleAccess("vendor_proforma_invoices") && (
-          <NavItem href="/vendor-proforma-invoices" icon={FileMinus} active={location.startsWith("/vendor-proforma-invoices")} inGroup>
-            Vendor Proforma Invoice
-          </NavItem>
-        )}
-        {hasModuleAccess("grn") && (
-          <NavItem href="/grn" icon={ClipboardList} active={location.startsWith("/grn")} inGroup>
-            GoodsReceipt Note
-          </NavItem>
-        )}
-        {hasModuleAccess("vendor_invoices") && (
-          <NavItem href="/vendor-invoices" icon={FileInput} active={location.startsWith("/vendor-invoices")} inGroup>
-            Vendor Invoices
-          </NavItem>
-        )}
-        {hasModuleAccess("debit_notes") && (
-          <NavItem href="/debit-notes" icon={FilePlus} active={location.startsWith("/debit-notes")} inGroup>
-            Debit Notes
-          </NavItem>
-        )}
+        <TxnBranch
+          label="General"
+          open={txnBranch.general}
+          onToggle={() => {
+            setTxnBranch((prev) => ({ general: !prev.general, manpower: false }));
+            setMode("general");
+          }}
+        >
+          {(hasModuleAccess("purchase_quotations") || hasModuleAccess("purchase_orders") || hasModuleAccess("vendor_invoices") || hasModuleAccess("vendor_proforma_invoices") || hasModuleAccess("grn") || hasModuleAccess("debit_notes")) && (
+            <div className="px-3 pt-2 pb-0.5">
+              <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Purchases</span>
+            </div>
+          )}
+          {hasModuleAccess("purchase_quotations") && (
+            <NavItem href="/purchase-quotations" icon={FileSpreadsheet} active={location.startsWith("/purchase-quotations")} inGroup>
+              Purchase Quotations
+            </NavItem>
+          )}
+          {hasModuleAccess("purchase_orders") && (
+            <NavItem href="/purchase-orders" icon={FileText} active={location.startsWith("/purchase-orders")} inGroup>
+              Purchase Orders
+            </NavItem>
+          )}
+          {hasModuleAccess("vendor_proforma_invoices") && (
+            <NavItem href="/vendor-proforma-invoices" icon={FileMinus} active={location.startsWith("/vendor-proforma-invoices")} inGroup>
+              Vendor Proforma Invoice
+            </NavItem>
+          )}
+          {hasModuleAccess("grn") && (
+            <NavItem href="/grn" icon={ClipboardList} active={location.startsWith("/grn")} inGroup>
+              GoodsReceipt Note
+            </NavItem>
+          )}
+          {hasModuleAccess("vendor_invoices") && (
+            <NavItem href="/vendor-invoices" icon={FileInput} active={location.startsWith("/vendor-invoices")} inGroup>
+              Vendor Invoices
+            </NavItem>
+          )}
+          {hasModuleAccess("debit_notes") && (
+            <NavItem href="/debit-notes" icon={FilePlus} active={location.startsWith("/debit-notes")} inGroup>
+              Debit Notes
+            </NavItem>
+          )}
 
-        {/* ── Sales ── */}
-        {(hasModuleAccess("quotations") || hasModuleAccess("sales_orders") || hasModuleAccess("invoices") || hasModuleAccess("proforma_invoices") || hasModuleAccess("credit_notes") || hasModuleAccess("delivery_orders") || hasModuleAccess("multi_price_level")) && (
-          <div className="px-3 pt-3 pb-0.5">
-            <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Sales</span>
+          {(hasModuleAccess("quotations") || hasModuleAccess("sales_orders") || hasModuleAccess("invoices") || hasModuleAccess("proforma_invoices") || hasModuleAccess("credit_notes") || hasModuleAccess("delivery_orders") || hasModuleAccess("multi_price_level")) && (
+            <div className="px-3 pt-3 pb-0.5">
+              <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Sales</span>
+            </div>
+          )}
+          {hasModuleAccess("quotations") && (
+            <NavItem href="/quotations" icon={FileSpreadsheet} active={location.startsWith("/quotations")} inGroup>
+              Quotations
+            </NavItem>
+          )}
+          {hasModuleAccess("sales_orders") && (
+            <NavItem href="/sales-orders" icon={ShoppingBag} active={location.startsWith("/sales-orders")} inGroup>
+              Sales Orders
+            </NavItem>
+          )}
+          {hasModuleAccess("proforma_invoices") && (
+            <NavItem href="/proforma-invoices" icon={FileMinus} active={location.startsWith("/proforma-invoices")} inGroup>
+              Proforma Invoices
+            </NavItem>
+          )}
+          {hasModuleAccess("invoices") && (
+            <NavItem href="/invoices" icon={Receipt} active={location.startsWith("/invoices")} inGroup>
+              Tax Invoices
+            </NavItem>
+          )}
+          {hasModuleAccess("delivery_orders") && (
+            <NavItem href="/delivery-orders" icon={Truck} active={location.startsWith("/delivery-orders")} inGroup>
+              Delivery Orders
+            </NavItem>
+          )}
+          {hasModuleAccess("credit_notes") && (
+            <NavItem href="/credit-notes" icon={FileMinus} active={location.startsWith("/credit-notes")} inGroup>
+              Credit Notes
+            </NavItem>
+          )}
+          {false && hasModuleAccess("multi_price_level") && (
+          <NavItem href="/multi-price-level" icon={DollarSign} active={location.startsWith("/multi-price-level")} inGroup>
+            Multiple Price Levels
+          </NavItem>
+          )}
+        </TxnBranch>
+
+        <TxnBranch
+          label="Man power supply"
+          open={txnBranch.manpower}
+          onToggle={() => {
+            setTxnBranch((prev) => ({ manpower: !prev.manpower, general: false }));
+            setMode("manpower");
+          }}
+        >
+          <div className="px-3 pt-2 pb-0.5">
+            <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Vendors</span>
           </div>
-        )}
-        {hasModuleAccess("quotations") && (
-          <NavItem href="/quotations" icon={FileSpreadsheet} active={location.startsWith("/quotations")} inGroup>
-            Quotations
+          <NavItem href="/manpower/suppliers/quotations" icon={FileSpreadsheet} active={location.startsWith("/manpower/suppliers/quotations")} inGroup>
+            Quotation
           </NavItem>
-        )}
-        {hasModuleAccess("sales_orders") && (
-          <NavItem href="/sales-orders" icon={ShoppingBag} active={location.startsWith("/sales-orders")} inGroup>
-            Sales Orders
+          <NavItem href="/manpower/suppliers/purchase-orders" icon={FileText} active={location.startsWith("/manpower/suppliers/purchase-orders")} inGroup>
+            Purchase order
           </NavItem>
-        )}
-        {hasModuleAccess("proforma_invoices") && (
-          <NavItem href="/proforma-invoices" icon={FileMinus} active={location.startsWith("/proforma-invoices")} inGroup>
-            Proforma Invoices
+          <NavItem href="/manpower/suppliers/vendor-invoices" icon={FileInput} active={location.startsWith("/manpower/suppliers/vendor-invoices")} inGroup>
+            Vendor Invoice
           </NavItem>
-        )}
-        {hasModuleAccess("invoices") && (
-          <NavItem href="/invoices" icon={Receipt} active={location.startsWith("/invoices")} inGroup>
-            Tax Invoices
+
+          <div className="px-3 pt-3 pb-0.5">
+            <span className="text-xs font-bold uppercase tracking-wide text-[#334155] select-none">Customer</span>
+          </div>
+          <NavItem href="/manpower/customers/quotations" icon={FileSpreadsheet} active={location.startsWith("/manpower/customers/quotations")} inGroup>
+            Quotation
           </NavItem>
-        )}
-        {hasModuleAccess("delivery_orders") && (
-          <NavItem href="/delivery-orders" icon={Truck} active={location.startsWith("/delivery-orders")} inGroup>
-            Delivery Orders
+          <NavItem href="/manpower/customers/sales-orders" icon={ShoppingBag} active={location.startsWith("/manpower/customers/sales-orders")} inGroup>
+            Sales order
           </NavItem>
-        )}
-        {hasModuleAccess("credit_notes") && (
-          <NavItem href="/credit-notes" icon={FileMinus} active={location.startsWith("/credit-notes")} inGroup>
-            Credit Notes
+          <NavItem href="/manpower/customers/timesheets" icon={Clock} active={location.startsWith("/manpower/customers/timesheets")} inGroup>
+            Time Sheet Management
           </NavItem>
-        )}
-        {/* Hidden from sidebar — keep route/module access intact */}
-        {false && hasModuleAccess("multi_price_level") && (
-        <NavItem href="/multi-price-level" icon={DollarSign} active={location.startsWith("/multi-price-level")} inGroup>
-          Multiple Price Levels
-        </NavItem>
-        )}
+          <NavItem href="/manpower/customers/tax-invoices" icon={Receipt} active={location.startsWith("/manpower/customers/tax-invoices")} inGroup>
+            Tax Invoice
+          </NavItem>
+          {hasModuleAccess("credit_notes") && (
+            <NavItem
+              href="/manpower/customers/credit-notes"
+              icon={FileMinus}
+              active={location.startsWith("/manpower/customers/credit-notes")}
+              inGroup
+            >
+              Credit Note
+            </NavItem>
+          )}
+        </TxnBranch>
       </NavGroup>
 
-<NavGroup
-  id="point_of_sale"
-  label="Point of Sale"
-  icon={Store}
-  isOpen={openGroup === "point_of_sale"}
-  onToggle={toggleGroup}
-  visible
-  hasActive={location.startsWith("/point-of-sale")}
->
-  <NavItem href="/point-of-sale/retail" icon={Store} active={location.startsWith("/point-of-sale/retail")} inGroup>
-    Retail
-  </NavItem>
-  <NavItem href="/point-of-sale/supermarket" icon={ShoppingBag} active={location.startsWith("/point-of-sale/supermarket")} inGroup>
-    Supermarket
-  </NavItem>
-  <NavItem href="/point-of-sale/restaurants" icon={UtensilsCrossed} active={location.startsWith("/point-of-sale/restaurants")} inGroup>
-    Restaurants
-  </NavItem>
-  <NavItem href="/point-of-sale/pharmacy" icon={Pill} active={location.startsWith("/point-of-sale/pharmacy")} inGroup>
-    Pharmacy
-  </NavItem>
-  <NavItem href="/point-of-sale/electronics" icon={Monitor} active={location.startsWith("/point-of-sale/electronics")} inGroup>
-    Electronics
-  </NavItem>
-  <NavItem href="/point-of-sale/reports" icon={BarChart3} active={location.startsWith("/point-of-sale/reports")} inGroup>
-    Reports
-  </NavItem>
-</NavGroup>
-      {hasModuleAccess("bill_of_materials") && (
+      {false && (
+        <NavGroup
+          id="point_of_sale"
+          label="Point of Sale"
+          icon={Store}
+          isOpen={openGroup === "point_of_sale"}
+          onToggle={toggleGroup}
+          visible
+          hasActive={location.startsWith("/point-of-sale")}
+        >
+          <NavItem href="/point-of-sale/retail" icon={Store} active={location.startsWith("/point-of-sale/retail")} inGroup>
+            Retail
+          </NavItem>
+          <NavItem href="/point-of-sale/supermarket" icon={ShoppingBag} active={location.startsWith("/point-of-sale/supermarket")} inGroup>
+            Supermarket
+          </NavItem>
+          <NavItem href="/point-of-sale/restaurants" icon={UtensilsCrossed} active={location.startsWith("/point-of-sale/restaurants")} inGroup>
+            Restaurants
+          </NavItem>
+          <NavItem href="/point-of-sale/pharmacy" icon={Pill} active={location.startsWith("/point-of-sale/pharmacy")} inGroup>
+            Pharmacy
+          </NavItem>
+          <NavItem href="/point-of-sale/electronics" icon={Monitor} active={location.startsWith("/point-of-sale/electronics")} inGroup>
+            Electronics
+          </NavItem>
+          <NavItem href="/point-of-sale/reports" icon={BarChart3} active={location.startsWith("/point-of-sale/reports")} inGroup>
+            Reports
+          </NavItem>
+        </NavGroup>
+      )}
+      {false && hasModuleAccess("bill_of_materials") && (
         <NavItem href="/bill-of-materials" icon={Boxes} active={location.startsWith("/bill-of-materials")}>
           Bill of Materials
         </NavItem>
@@ -834,47 +1031,36 @@ export function Shell({ children }: { children: React.ReactNode }) {
         )}
       </NavGroup>
 
-      <NavGroup
-        id="directory"
-        label="Directory"
-        icon={Building2}
-        isOpen={openGroup === "directory"}
-        onToggle={toggleGroup}
-        visible={hasDirectory}
-        hasActive={location.startsWith("/vendors") || location.startsWith("/customers") || location.startsWith("/sales-persons") || location.startsWith("/address-book")}
-      >
-        {hasModuleAccess("vendors") && (
-          <NavItem href="/vendors" icon={Building2} active={location.startsWith("/vendors")} inGroup>
-            Vendors
-          </NavItem>
-        )}
-        {hasModuleAccess("customers") && (
-          <NavItem href="/customers" icon={Users2} active={location.startsWith("/customers")} inGroup>
-            Customers
-          </NavItem>
-        )}
-        {hasModuleAccess("customers") && businessType !== "non_trading" && (
-          <NavItem href="/sales-persons" icon={UserCheck} active={location.startsWith("/sales-persons")} inGroup>
-            Sales Person
-          </NavItem>
-        )}
-        {hasModuleAccess("address_book") && (
-          <NavItem href="/address-book" icon={Mail} active={location.startsWith("/address-book")} inGroup>
-            Address Book
-          </NavItem>
-        )}
-      </NavGroup>
+      {/* 8. Bank Reconciliation */}
+      {(isSingapore && hasModuleAccess("accounting_bank_recon")) && (
+        <NavItem
+          href="/accounting/bank-reconciliation"
+          icon={Landmark}
+          active={location.startsWith("/accounting/bank-reconciliation")}
+        >
+          Bank Reconciliation
+        </NavItem>
+      )}
 
+      {/* 9. Core Accounting */}
       <NavGroup
-        id="accounting"
-        label="Accounting"
+        id="core_accounting"
+        label="Core Accounting"
         icon={BookOpen}
-        isOpen={openGroup === "accounting"}
+        isOpen={openGroup === "core_accounting"}
         onToggle={toggleGroup}
         visible={isSingapore && hasAnyAccounting}
-        hasActive={location.startsWith("/accounting") && !location.startsWith("/accounting/bank-reconciliation")}
+        hasActive={
+          location.startsWith("/accounting/chart-of-accounts") ||
+          location.startsWith("/accounting/journal-entries") ||
+          location.startsWith("/accounting/general-ledger") ||
+          location.startsWith("/accounting/trial-balance") ||
+          location.startsWith("/accounting/ar") ||
+          location.startsWith("/accounting/customer-statement") ||
+          location.startsWith("/accounting/ap") ||
+          location.startsWith("/accounting/vendor-statement")
+        }
       >
-        <div className="px-3 pt-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-gray-400/80 select-none">Core Books</div>
         {hasModuleAccess("accounting_coa") && (
           <NavItem href="/accounting/chart-of-accounts" icon={BookOpen} active={location.startsWith("/accounting/chart-of-accounts")} inGroup>
             Chart of Accounts
@@ -895,6 +1081,83 @@ export function Shell({ children }: { children: React.ReactNode }) {
             Trial Balance
           </NavItem>
         )}
+        {hasModuleAccess("accounting_ar") && (
+          <NavItem href="/accounting/ar" icon={Wallet} active={location === "/accounting/ar"} inGroup>
+            Accounts Receivable
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_ar_aging") && (
+          <NavItem href="/accounting/ar-aging" icon={Clock} active={location === "/accounting/ar-aging"} inGroup>
+            AR Aging
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_cust_stmt") && (
+          <NavItem href="/accounting/customer-statement" icon={UserCheck} active={location === "/accounting/customer-statement"} inGroup>
+            Customer Statement
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_ap") && (
+          <NavItem href="/accounting/ap" icon={HandCoins} active={location === "/accounting/ap"} inGroup>
+            Accounts Payable
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_ap_aging") && (
+          <NavItem href="/accounting/ap-aging" icon={CreditCard} active={location === "/accounting/ap-aging"} inGroup>
+            AP Aging
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_vendor_stmt") && (
+          <NavItem href="/accounting/vendor-statement" icon={Building} active={location === "/accounting/vendor-statement"} inGroup>
+            Vendor Statement
+          </NavItem>
+        )}
+      </NavGroup>
+
+      {/* 10. Income & Expenses */}
+      <NavGroup
+        id="income_expenses"
+        label="Income & Expenses"
+        icon={ReceiptText}
+        isOpen={openGroup === "income_expenses"}
+        onToggle={toggleGroup}
+        visible={isSingapore && (hasModuleAccess("accounting_pl") || hasModuleAccess("accounting_income") || hasModuleAccess("accounting_expenses"))}
+        hasActive={
+          location.startsWith("/accounting/income-expenses") ||
+          (location.startsWith("/accounting/income") && !location.startsWith("/accounting/income-expenses")) ||
+          location.startsWith("/accounting/expenses")
+        }
+      >
+        {hasModuleAccess("accounting_income") && (
+          <NavItem href="/accounting/income" icon={TrendingUp} active={location.startsWith("/accounting/income") && location !== "/accounting/income-expenses"} inGroup>
+            Income
+          </NavItem>
+        )}
+        {hasModuleAccess("accounting_expenses") && (
+          <NavItem href="/accounting/expenses" icon={ReceiptText} active={location.startsWith("/accounting/expenses")} inGroup>
+            Expenses
+          </NavItem>
+        )}
+        {(hasModuleAccess("accounting_pl") || hasModuleAccess("accounting_income") || hasModuleAccess("accounting_expenses")) && (
+          <NavItem href="/accounting/income-expenses" icon={FileSpreadsheet} active={location === "/accounting/income-expenses"} inGroup>
+            Reports
+          </NavItem>
+        )}
+      </NavGroup>
+
+      {/* 11. Financial Statements */}
+      <NavGroup
+        id="financial_statements"
+        label="Financial Statements"
+        icon={Scale}
+        isOpen={openGroup === "financial_statements"}
+        onToggle={toggleGroup}
+        visible={isSingapore && (hasModuleAccess("accounting_bs") || hasModuleAccess("accounting_pl") || hasModuleAccess("accounting_cf"))}
+        hasActive={
+          location.startsWith("/accounting/balance-sheet") ||
+          location.startsWith("/accounting/profit-loss") ||
+          location.startsWith("/accounting/cash-flow")
+        }
+      >
         {hasModuleAccess("accounting_bs") && (
           <NavItem href="/accounting/balance-sheet" icon={Scale} active={location === "/accounting/balance-sheet"} inGroup>
             Balance Sheet
@@ -910,18 +1173,26 @@ export function Shell({ children }: { children: React.ReactNode }) {
             Cash Flow
           </NavItem>
         )}
-        <div className="px-3 pt-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-gray-400/80 select-none">Income & Expenses</div>
-        {hasModuleAccess("accounting_income") && (
-          <NavItem href="/accounting/income" icon={TrendingUp} active={location.startsWith("/accounting/income")} inGroup>
-            Income
-          </NavItem>
-        )}
-        {hasModuleAccess("accounting_expenses") && (
-          <NavItem href="/accounting/expenses" icon={ReceiptText} active={location.startsWith("/accounting/expenses")} inGroup>
-            Expenses
-          </NavItem>
-        )}
-        <div className="px-3 pt-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-gray-400/80 select-none">Tax & Compliance</div>
+      </NavGroup>
+
+      {/* 12. Taxations */}
+      <NavGroup
+        id="taxations"
+        label="Taxations"
+        icon={Receipt}
+        isOpen={openGroup === "taxations"}
+        onToggle={toggleGroup}
+        visible={isSingapore && (hasModuleAccess("accounting_gst_f5") || hasModuleAccess("accounting_gst_f7") || hasModuleAccess("accounting_gst_io") || hasModuleAccess("accounting_wht") || hasModuleAccess("accounting_eci") || hasModuleAccess("accounting_formcs") || hasModuleAccess("accounting_iaf"))}
+        hasActive={
+          location.startsWith("/accounting/gst-f5") ||
+          location.startsWith("/accounting/gst-f7") ||
+          location.startsWith("/accounting/gst-io") ||
+          location.startsWith("/accounting/wht") ||
+          location.startsWith("/accounting/eci") ||
+          location.startsWith("/accounting/form-cs") ||
+          location.startsWith("/accounting/iaf")
+        }
+      >
         {hasModuleAccess("accounting_gst_f5") && (
           <NavItem href="/accounting/gst-f5" icon={Receipt} active={location === "/accounting/gst-f5"} inGroup>
             GST F5 Return
@@ -957,50 +1228,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             IRAS Audit File
           </NavItem>
         )}
-        <div className="px-3 pt-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-gray-400/80 select-none">Receivables</div>
-        {hasModuleAccess("accounting_ar") && (
-          <NavItem href="/accounting/ar" icon={Wallet} active={location === "/accounting/ar"} inGroup>
-            AR Collections
-          </NavItem>
-        )}
-        {hasModuleAccess("accounting_ar_aging") && (
-          <NavItem href="/accounting/ar-aging" icon={Clock} active={location === "/accounting/ar-aging"} inGroup>
-            AR Aging
-          </NavItem>
-        )}
-        {hasModuleAccess("accounting_cust_stmt") && (
-          <NavItem href="/accounting/customer-statement" icon={UserCheck} active={location === "/accounting/customer-statement"} inGroup>
-            Customer Statement
-          </NavItem>
-        )}
-        <div className="px-3 pt-3 pb-0.5 text-[10px] font-bold uppercase tracking-widest text-gray-400/80 select-none">Payables</div>
-        {hasModuleAccess("accounting_ap") && (
-          <NavItem href="/accounting/ap" icon={HandCoins} active={location === "/accounting/ap"} inGroup>
-            AP Payments
-          </NavItem>
-        )}
-        {hasModuleAccess("accounting_ap_aging") && (
-          <NavItem href="/accounting/ap-aging" icon={CreditCard} active={location === "/accounting/ap-aging"} inGroup>
-            AP Aging
-          </NavItem>
-        )}
-        {hasModuleAccess("accounting_vendor_stmt") && (
-          <NavItem href="/accounting/vendor-statement" icon={Building} active={location === "/accounting/vendor-statement"} inGroup>
-            Vendor Statement
-          </NavItem>
-        )}
       </NavGroup>
 
-      {(isSingapore && hasModuleAccess("accounting_bank_recon")) && (
-        <NavItem
-          href="/accounting/bank-reconciliation"
-          icon={Landmark}
-          active={location.startsWith("/accounting/bank-reconciliation")}
-        >
-          Bank Reconciliation
-        </NavItem>
-      )}
-
+      {/* 13. System */}
       <NavGroup
         id="system"
         label="System"
@@ -1092,11 +1322,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div
-      className="h-[100dvh] max-h-[100dvh] flex flex-col md:flex-row bg-muted/20 overflow-hidden"
+      className="h-[100dvh] max-h-[100dvh] flex flex-col md:flex-row bg-[#EDF2FB] overflow-hidden"
       style={{ ["--app-sidebar-width" as string]: sidebarHidden ? "0px" : collapsed ? "3.5rem" : "16rem" }}
     >
       {/* ── Mobile header ────────────────────────────────────── */}
-      <header className="md:hidden flex items-center justify-between px-4 h-14 border-b bg-card">
+      <header data-veda-ignore="true" className="md:hidden flex items-center justify-between px-4 h-14 border-b bg-card">
         <div className="flex items-center gap-2">
           <img src={activeLogo} alt="BizOne" className="h-6" />
         </div>
@@ -1142,6 +1372,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
       {/* ── Desktop sidebar (fixed height; nav scrolls inside) ── */}
       <aside
+        data-veda-ignore="true"
         className={`${sidebarHidden ? "hidden" : "hidden md:flex"} flex-col border-r bg-card h-full min-h-0 max-h-full overflow-hidden shrink-0 transition-all duration-300 ${
           collapsed ? "w-14" : "w-64"
         }`}
@@ -1152,18 +1383,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
       {/* ── Main content: fixed top chrome + scrollable body ─── */}
       <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <StickyHeaderSlotContext.Provider value={stickyHeaderSlot}>
-          <div className="shrink-0 z-40 relative bg-background px-4 md:px-6 xl:px-8 pt-4 md:pt-6 xl:pt-8 border-b border-border/40">
-            <GlobalSearch />
+          <div className="shrink-0 z-40 relative bg-[#EDF2FB] px-4 md:px-6 xl:px-8 pt-4 md:pt-6 xl:pt-8 border-b border-[#dce5f5]/70">
+            <div className="flex flex-wrap items-start justify-between gap-3 bg-transparent">
+              <div className="min-w-[240px] max-w-lg w-full sm:w-auto sm:flex-1">
+                <GlobalSearch />
+              </div>
+              <FinancialYearSwitcher />
+            </div>
             <div ref={setStickyHeaderSlot} />
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 md:px-6 xl:px-8 py-4 md:py-6">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#EDF2FB] px-4 md:px-6 xl:px-8 py-4 md:py-6">
             <ClosedPeriodWriteGuard>
               {children}
             </ClosedPeriodWriteGuard>
           </div>
         </StickyHeaderSlotContext.Provider>
       </main>
+      <LocalBackupScheduler />
       <AgentPanel />
+      <LicensePaywall />
     </div>
   );
 }

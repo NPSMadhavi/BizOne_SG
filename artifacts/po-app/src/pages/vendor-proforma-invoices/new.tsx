@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { Trash2, Save, Eye, Lock, Package, Plus, Layers, AlignLeft, AlignCenter, FileInput, ArrowLeft, Upload, X } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
@@ -103,10 +104,20 @@ export default function VendorProformaInvoiceNew() {
       items: [blankVpiItem],
     },
   });
+  // Veda: let the assistant fill this form like a user would.
+  useVedaFormFill(form);
+
+  const appliedDefaultGst = useRef(false);
+  useEffect(() => {
+    if (!settings || appliedDefaultGst.current) return;
+    appliedDefaultGst.current = true;
+    if (isOverseas || form.getValues("tax") === 0) return;
+    form.setValue("tax", settings.gstRate ?? 9);
+  }, [settings, isOverseas]);
 
   useEffect(() => {
-    if (settings) form.setValue("tax", settings.gstRate);
-  }, [settings]);
+    if (isOverseas) form.setValue("tax", 0);
+  }, [isOverseas]);
 
   const { fields, append, remove, insert } = useFieldArray({ control: form.control, name: "items" });
 
@@ -131,7 +142,7 @@ export default function VendorProformaInvoiceNew() {
   })();
 
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = isOverseas ? 0 : Number(form.watch("tax") ?? 0);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -337,7 +348,7 @@ export default function VendorProformaInvoiceNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="vendorName" render={({ field }) => (
                   <FormItem>
-                    <div className="flex h-5 items-center justify-between gap-1.5">
+                    <div className="flex min-h-9 items-center justify-between gap-2">
                       <FormLabel className="leading-none">Vendor Name <span className="text-destructive">*</span></FormLabel>
                       <DirectoryPickerButton
                         type="vendor"
@@ -759,7 +770,7 @@ export default function VendorProformaInvoiceNew() {
                 </FormItem>
               )} />
               
-              <DocumentAdditionalInfoFields control={form.control} signatureHint="Appears at the bottom of the invoice PDF above the sign-off line." />
+              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
             </CardContent>
           </Card>
 

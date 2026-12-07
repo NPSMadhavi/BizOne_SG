@@ -2,8 +2,10 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useParams, useLocation } from "wouter";
+import { useParams } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDocNav } from "@/lib/doc-nav";
+import { applyManpowerScopeToPayload, isManpowerPath } from "@/lib/doc-manpower";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
@@ -12,6 +14,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
+import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { useAuth } from "@/contexts/auth-context";
 import { Trash2, Save, Eye, Lock, Plus, Layers, ArrowLeft, FileInput, Package, Pencil } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
@@ -45,6 +49,9 @@ const itemSchema = z.object({
   unitPrice: z.coerce.number().min(0).default(0),
   discount: z.coerce.number().min(0).max(100).default(0),
   amount: z.coerce.number().default(0),
+  stockItemId: z.number().positive().optional(),
+  warehouseId: z.number().positive().optional(),
+  isStockItem: z.boolean().default(false),
 });
 
 const schema = z.object({
@@ -90,11 +97,14 @@ function mapInvoiceItemsToCn(items: any[]): FormValues["items"] {
         unitPrice: 0,
         discount: 0,
         amount: 0,
+        isStockItem: false,
       };
     }
     const qty = Number(it.qty) || 0;
     const unitPrice = Number(it.unitPrice) || 0;
     const discount = Number(it.discount) || 0;
+    const stockItemId = Number(it.stockItemId);
+    const warehouseId = Number(it.warehouseId);
     return {
       type: "item" as const,
       sectionLabel: "",
@@ -104,16 +114,20 @@ function mapInvoiceItemsToCn(items: any[]): FormValues["items"] {
       unitPrice,
       discount,
       amount: calcAmount(qty, unitPrice, discount),
+      isStockItem: !!it.isStockItem || (Number.isFinite(stockItemId) && stockItemId > 0),
+      stockItemId: Number.isFinite(stockItemId) && stockItemId > 0 ? stockItemId : undefined,
+      warehouseId: Number.isFinite(warehouseId) && warehouseId > 0 ? warehouseId : undefined,
     };
   });
   return mapped.length > 0
     ? mapped
-    : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }];
+    : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0, isStockItem: false }];
 }
 
 export default function CreditNoteEdit() {
   const { id } = useParams<{ id: string }>();
-  const [, setLocation] = useLocation();
+  const { location, setLocation, href } = useDocNav();
+  const isManpower = isManpowerPath(location);
   const { toast } = useToast();
   const { selectedCompany } = useAuth();
   const qc = useQueryClient();
@@ -147,21 +161,31 @@ export default function CreditNoteEdit() {
       items: [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }],
     },
   });
+  // Veda: let the assistant fill this form and press Save like a user would.
+  useVedaFormFill(form);
+  useVedaFormActions({ onSave: () => { void doSubmit(doc?.status === "confirmed" ? "confirmed" : "draft"); } });
 
   const { fields, append, remove, replace } = useFieldArray({ control: form.control, name: "items" });
 
   useEffect(() => {
     if (!doc) return;
-    const items = (doc.items ?? []).map((i: any) => ({
-      type: i.type ?? "item",
-      sectionLabel: i.sectionLabel ?? "",
-      partNumber: i.partNumber ?? "",
-      description: i.description ?? "",
-      qty: i.qty ?? 1,
-      unitPrice: i.unitPrice ?? 0,
-      discount: i.discount ?? 0,
-      amount: i.amount ?? 0,
-    }));
+    const items = (doc.items ?? []).map((i: any) => {
+      const stockItemId = Number(i.stockItemId);
+      const warehouseId = Number(i.warehouseId);
+      return {
+        type: i.type ?? "item",
+        sectionLabel: i.sectionLabel ?? "",
+        partNumber: i.partNumber ?? "",
+        description: i.description ?? "",
+        qty: i.qty ?? 1,
+        unitPrice: i.unitPrice ?? 0,
+        discount: i.discount ?? 0,
+        amount: i.amount ?? 0,
+        isStockItem: !!i.isStockItem || (Number.isFinite(stockItemId) && stockItemId > 0),
+        stockItemId: Number.isFinite(stockItemId) && stockItemId > 0 ? stockItemId : undefined,
+        warehouseId: Number.isFinite(warehouseId) && warehouseId > 0 ? warehouseId : undefined,
+      };
+    });
     form.reset({
       customerName: doc.customerName ?? "",
       customerAddress: doc.customerAddress ?? "",
@@ -176,7 +200,7 @@ export default function CreditNoteEdit() {
       paymentTerms: doc.paymentTerms ?? "",
       notes: doc.notes ?? "",
       isPrivate: doc.isPrivate ?? false,
-      items: items.length > 0 ? items : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }],
+      items: items.length > 0 ? items : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0, isStockItem: false }],
     });
     lastLoadedRef.current = doc.refInvNumber ?? "";
     setReady(true);
@@ -277,16 +301,17 @@ export default function CreditNoteEdit() {
     const values = form.getValues();
     setSubmitting(true);
     try {
+      const payload = applyManpowerScopeToPayload({
+        ...values,
+        items: values.items.map((item) => ({
+          ...item,
+          amount: item.type === "section" ? 0 : calcAmount(item.qty, item.unitPrice, item.discount),
+        })),
+        subtotal, tax, totalAmount: total, status,
+      }, isManpower);
       const r = await fetch(`/api/credit-notes/${id}`, {
         method: "PUT", headers: { "Content-Type": "application/json" }, credentials: "include",
-        body: JSON.stringify({
-          ...values,
-          items: values.items.map((item) => ({
-            ...item,
-            amount: item.type === "section" ? 0 : calcAmount(item.qty, item.unitPrice, item.discount),
-          })),
-          subtotal, tax, totalAmount: total, status,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
       const updated = await r.json();
@@ -296,6 +321,7 @@ export default function CreditNoteEdit() {
         Array.isArray(old) ? old.map((d: any) => (d.id === updated.id ? { ...d, ...updated } : d)) : old,
       );
       await invalidateDocumentList(qc, "credit-notes");
+await invalidateDocumentList(qc, "invoices");
       toast({ title: status === "confirmed" ? "Credit note confirmed" : "Draft saved" });
       setShowPreview(true);
     } catch (err: any) {
@@ -313,6 +339,7 @@ export default function CreditNoteEdit() {
         throw new Error(e.error || "Failed to delete credit note");
       }
       await invalidateDocumentList(qc, "credit-notes");
+await invalidateDocumentList(qc, "invoices");
       toast({ title: "Deleted", description: `${doc?.cnNumber || "Credit note"} deleted.` });
       setLocation("/credit-notes");
     } catch (err: any) {
@@ -329,7 +356,7 @@ export default function CreditNoteEdit() {
   if (doc?.status === "void") return (
     <div className="text-center py-16">
       <p className="text-red-500">This credit note has been voided and cannot be edited.</p>
-      <Link href={`/credit-notes/${id}`}><Button variant="outline" className="mt-4">View Credit Note</Button></Link>
+      <Link href={href(`/credit-notes/${id}`)}><Button variant="outline" className="mt-4">View Credit Note</Button></Link>
     </div>
   );
 
@@ -361,7 +388,7 @@ export default function CreditNoteEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton type="customer" onSelect={v => {
                           form.setValue("customerName", v.name);
@@ -682,11 +709,14 @@ export default function CreditNoteEdit() {
  open={stockPickerIndex !== null}
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
  mode="receive"
- onSelect={({ item, qty }: StockItemSelection) => {
+ onSelect={({ item, qty, warehouseId }: StockItemSelection) => {
           if (stockPickerIndex === null) return;
           form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
           form.setValue(`items.${stockPickerIndex}.description`, item.name);
           form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+          form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
+          form.setValue(`items.${stockPickerIndex}.isStockItem`, true);
+          if (warehouseId) form.setValue(`items.${stockPickerIndex}.warehouseId`, warehouseId);
           if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
           updateItemAmount(stockPickerIndex);
           setStockPickerIndex(null);
@@ -696,7 +726,7 @@ export default function CreditNoteEdit() {
         <PdfPreviewModal
  open={showPreview}
  onOpenChange={(open) => { if (!open) { setShowPreview(false); setLocation(`/credit-notes`); } }}
- title={(savedDoc ?? doc).cnNumber}
+ title={`Credit Note ${(savedDoc ?? doc).cnNumber}`}
  generatePdf={(opts) => generateCreditNote_PDF(savedDoc ?? doc, selectedCompany, opts)}
  pdfFilename={`${(savedDoc ?? doc).cnNumber}.pdf`}
  defaultEmailTo={(savedDoc ?? doc as any).contactEmail || ""}

@@ -12,6 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
+import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { useAuth } from "@/contexts/auth-context";
 import { Trash2, Save, Eye, Lock, Plus, Layers, ArrowLeft, FileInput, Package } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
@@ -153,6 +155,9 @@ export default function DebitNoteEdit() {
       items: [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }],
     },
   });
+  // Veda: let the assistant fill this form and press Save like a user would.
+  useVedaFormFill(form);
+  useVedaFormActions({ onSave: () => { void doSubmit(doc?.status === "confirmed" ? "confirmed" : "draft"); } });
 
   const { fields, append, remove, replace } = useFieldArray({ control: form.control, name: "items" });
 
@@ -398,7 +403,7 @@ export default function DebitNoteEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Vendor Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton type="vendor" onSelect={v => {
                           form.setValue("customerName", v.name);

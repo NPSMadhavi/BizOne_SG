@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { lazy, Suspense, useEffect } from "react";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
 import { DateRangeProvider } from "@/contexts/date-range-context";
+import { TxnModeProvider } from "@/contexts/txn-mode-context";
 import { hasPosChannelAccess, POS_CHANNEL_MODULES, type AppModule } from "@/contexts/auth-modules";
 import { Shell } from "@/components/layout/shell";
 import { MaintenanceGuard } from "@/components/maintenance-guard";
@@ -20,6 +21,7 @@ import SelectCompany from "@/pages/select-company/index";
 // ── Route-level lazy bundles ───────────────────────────────────────────────
 const SuperAdminPage = lazy(() => import("@/pages/superadmin"));
 const Dashboard = lazy(() => import("@/pages/dashboard"));
+const VedaPreviewPage = lazy(() => import("@/pages/veda-preview"));
 
 const PurchaseOrderList = lazy(() => import("@/pages/purchase-orders/list"));
 const PurchaseOrderNew  = lazy(() => import("@/pages/purchase-orders/new"));
@@ -53,6 +55,7 @@ const ProjectEdit    = lazy(() => import("@/pages/projects/edit"));
 const VoucherNew     = lazy(() => import("@/pages/projects/vouchers/new"));
 const VoucherView    = lazy(() => import("@/pages/projects/vouchers/view"));
 const VoucherEdit    = lazy(() => import("@/pages/projects/vouchers/edit"));
+const OrganizationsSitesPage = lazy(() => import("@/pages/projects/organizations-sites"));
 
 const ProformaInvoiceList = lazy(() => import("@/pages/proforma-invoices/list"));
 const ProformaInvoiceNew  = lazy(() => import("@/pages/proforma-invoices/new"));
@@ -119,6 +122,7 @@ const JournalEntriesList = lazy(() => import("@/pages/accounting/journal-entries
 const JournalEntryNew    = lazy(() => import("@/pages/accounting/journal-entry-new"));
 const JournalEntryView   = lazy(() => import("@/pages/accounting/journal-entry-view"));
 const ProfitLoss         = lazy(() => import("@/pages/accounting/profit-loss"));
+const IncomeExpenses     = lazy(() => import("@/pages/accounting/income-expenses"));
 const GstF5              = lazy(() => import("@/pages/accounting/gst-f5"));
 const ArAging            = lazy(() => import("@/pages/accounting/ar-aging"));
 const ApAging            = lazy(() => import("@/pages/accounting/ap-aging"));
@@ -170,10 +174,34 @@ const AisSubmissionPage  = lazy(() => import("@/operations-8june/pages/ais-submi
 const PayrollConfigNewPage = lazy(() => import("@/operations-8june/pages/payroll-config-new"));
 const PayrollConfigEditPage = lazy(() => import("@/operations-8june/pages/payroll-config-edit"));
 const PayrollProcessPage = lazy(() => import("@/operations-8june/pages/payroll-process"));
+const CustomerTimesheetList = lazy(() => import("@/pages/manpower/timesheet-list").then((m) => ({ default: m.CustomerTimesheetList })));
+const SupplierTimesheetList = lazy(() => import("@/pages/manpower/timesheet-list").then((m) => ({ default: m.SupplierTimesheetList })));
+const CustomerTimesheetForm = lazy(() => import("@/pages/manpower/timesheet-form").then((m) => ({ default: m.CustomerTimesheetForm })));
+const SupplierTimesheetForm = lazy(() => import("@/pages/manpower/timesheet-form").then((m) => ({ default: m.SupplierTimesheetForm })));
+const CustomerTimesheetReport = lazy(() => import("@/pages/manpower/timesheet-report").then((m) => ({ default: m.CustomerTimesheetReport })));
+const SupplierTimesheetReport = lazy(() => import("@/pages/manpower/timesheet-report").then((m) => ({ default: m.SupplierTimesheetReport })));
+const CustomerDeploymentList = lazy(() => import("@/pages/manpower/employee-deployment-list").then((m) => ({ default: m.CustomerDeploymentList })));
+const SupplierDeploymentList = lazy(() => import("@/pages/manpower/employee-deployment-list").then((m) => ({ default: m.SupplierDeploymentList })));
+const CustomerDeploymentForm = lazy(() => import("@/pages/manpower/employee-deployment-form").then((m) => ({ default: m.CustomerDeploymentForm })));
+const SupplierDeploymentForm = lazy(() => import("@/pages/manpower/employee-deployment-form").then((m) => ({ default: m.SupplierDeploymentForm })));
 
 // ── Route title map ────────────────────────────────────────────────────────
 const ROUTE_TITLES: Record<string, string> = {
   "/dashboard": "Dashboard",
+  "/manpower/suppliers/quotations": "Supplier Quotation",
+  "/manpower/suppliers/purchase-orders": "Supplier Purchase Order",
+  "/manpower/suppliers/timesheets/new": "New Timesheet",
+  "/manpower/customers/timesheets/new": "New Timesheet",
+  "/manpower/suppliers/timesheets/report": "Timesheet Report",
+  "/manpower/customers/timesheets/report": "Timesheet Report",
+  "/manpower/suppliers/timesheets": "Time Sheet Management",
+  "/manpower/suppliers/vendor-invoices": "Vendor Invoice",
+  "/manpower/customers/quotations": "Customer Quotation",
+  "/manpower/customers/sales-orders": "Sales Order",
+  "/manpower/customers/timesheets": "Time Sheet Management",
+  "/manpower/customers/tax-invoices": "Tax Invoice",
+  "/manpower/customers/credit-notes/new": "New Credit Note",
+  "/manpower/customers/credit-notes": "Credit Note",
   "/purchase-quotations": "Purchase Quotations",
   "/purchase-orders": "Purchase Orders",
   "/quotations": "Quotations",
@@ -208,6 +236,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/vendor-invoices/new": "New Vendor Invoice",
   "/vendor-invoices/:id/edit": "Edit Vendor Invoice",
   "/projects": "Projects",
+  "/projects/organizations-sites": "Organizations & Sites",
   "/vendors": "Vendors",
   "/customers": "Customers",
   "/sales-persons": "Sales Persons",
@@ -225,17 +254,21 @@ const ROUTE_TITLES: Record<string, string> = {
   "/employees": "Employees",
   "/employees/new": "Create Employee",
   "/payroll": "Payroll",
-  "/payroll/ir8a": "IR8A / AIS",
+  "/payroll/ir8a": "IR8A",
   "/payroll/ir8a/ais": "AIS Submission",
   "/payroll/ir8a/employers": "Employer's (IR8A)",
   "/payroll/config/new": "Add Payroll Configuration",
   "/payroll/process": "Process Payroll",
-  "/accounting/chart-of-accounts": "Chart of Accounts",
+"/accounting/chart-of-accounts": "Chart of Accounts",
   "/accounting/bank-reconciliation": "Bank Reconciliation",
   "/accounting/journal-entries": "Journal Entries",
   "/accounting/profit-loss": "Profit & Loss",
+  "/accounting/income-expenses": "Income & Expenses",
   "/accounting/cash-flow": "Cash Flow Statement",
   "/accounting/iaf": "IRAS Audit File (IAF)",
+  "/accounting/gst-io": "GST IO Listing",
+  "/accounting/wht": "Withholding Tax",
+  "/accounting/eci": "ECI",
   "/accounting/gst-f5": "GST F5 Return",
   "/accounting/ar": "AR Collections",
   "/accounting/ar-aging": "AR Aging Report",
@@ -347,8 +380,8 @@ function ProtectedRoute({ component: Component, adminOnly = false, module, anyOf
 
   if (adminOnly && !isAdmin) return <Redirect to={getFirstAccessiblePath(hasModuleAccess)} />;
 
-  // Veda can unlock modules for the session so "go to invoices" etc. actually open
-  const vedaUnlock = typeof window !== "undefined" && (
+  // DEV-only bypass — never unlock modules in production builds
+  const vedaUnlock = import.meta.env.DEV && typeof window !== "undefined" && (
     (window as any).__vedaModuleUnlock === true
     || (() => { try { return sessionStorage.getItem("veda_module_unlock") === "1"; } catch { return false; } })()
   );
@@ -394,6 +427,7 @@ function Router() {
           <Route path="/">{() => <SmartHomeRedirect />}</Route>
 
           <Route path="/dashboard">{() => <ProtectedRoute component={Dashboard} module="dashboard" />}</Route>
+          <Route path="/veda-preview">{() => <ProtectedRoute component={VedaPreviewPage} />}</Route>
 
           {/* Operations */}
           <Route path="/assets/new">{() => <ProtectedRoute component={AssetNewPage} module="assets" />}</Route>
@@ -415,12 +449,13 @@ function Router() {
           <Route path="/payroll/config/new">{() => <ProtectedRoute component={PayrollConfigNewPage} module="payroll" />}</Route>
           <Route path="/payroll/config/:id/edit">{() => <ProtectedRoute component={PayrollConfigEditPage} module="payroll" />}</Route>
           <Route path="/payroll/process">{() => <ProtectedRoute component={PayrollProcessPage} module="payroll" />}</Route>
-          <Route path="/payroll/ir8a/employers">{() => <ProtectedRoute component={Ir8aEmployersPage} module="payroll" />}</Route>
+<Route path="/payroll/ir8a/employers">{() => <ProtectedRoute component={Ir8aEmployersPage} module="payroll" />}</Route>
           <Route path="/payroll/ir8a/ais">{() => <ProtectedRoute component={AisSubmissionPage} module="payroll" />}</Route>
           <Route path="/payroll/ir8a">{() => <ProtectedRoute component={Ir8aPage} module="payroll" />}</Route>
           <Route path="/payroll">{() => <ProtectedRoute component={PayrollPage} module="payroll" />}</Route>
 
           {/* Projects & Vouchers */}
+          <Route path="/projects/organizations-sites">{() => <ProtectedRoute component={OrganizationsSitesPage} />}</Route>
           <Route path="/projects">{() => <ProtectedRoute component={ProjectList} module="projects" />}</Route>
           <Route path="/projects/new">{() => <ProtectedRoute component={ProjectNew} module="projects" />}</Route>
           <Route path="/projects/:id/edit">{() => <ProtectedRoute component={ProjectEdit} module="projects" />}</Route>
@@ -483,6 +518,51 @@ function Router() {
           <Route path="/delivery-orders/:id/edit">{() => <ProtectedRoute component={DeliveryOrderEdit} module="delivery_orders" />}</Route>
           <Route path="/delivery-orders/:id">{() => <ProtectedRoute component={DeliveryOrderView} module="delivery_orders" />}</Route>
 
+          <Route path="/manpower/suppliers/quotations/new">{() => <ProtectedRoute component={PurchaseQuotationNew} module="purchase_quotations" />}</Route>
+          <Route path="/manpower/suppliers/quotations/:id/edit">{() => <ProtectedRoute component={PurchaseQuotationEdit} module="purchase_quotations" />}</Route>
+          <Route path="/manpower/suppliers/quotations/:id">{() => <ProtectedRoute component={PurchaseQuotationView} module="purchase_quotations" />}</Route>
+          <Route path="/manpower/suppliers/quotations">{() => <ProtectedRoute component={PurchaseQuotationList} module="purchase_quotations" />}</Route>
+          <Route path="/manpower/suppliers/purchase-orders/new">{() => <ProtectedRoute component={PurchaseOrderNew} module="purchase_orders" />}</Route>
+          <Route path="/manpower/suppliers/purchase-orders/:id/edit">{() => <ProtectedRoute component={PurchaseOrderEdit} module="purchase_orders" />}</Route>
+          <Route path="/manpower/suppliers/purchase-orders/:id">{() => <ProtectedRoute component={PurchaseOrderView} module="purchase_orders" />}</Route>
+          <Route path="/manpower/suppliers/purchase-orders">{() => <ProtectedRoute component={PurchaseOrderList} module="purchase_orders" />}</Route>
+          <Route path="/manpower/suppliers/employee-deployment/:id/edit">{() => <ProtectedRoute component={SupplierDeploymentForm} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/employee-deployment/:id">{() => <ProtectedRoute component={SupplierDeploymentForm} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/employee-deployment">{() => <ProtectedRoute component={SupplierDeploymentList} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/timesheets/new">{() => <ProtectedRoute component={SupplierTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/timesheets/report">{() => <ProtectedRoute component={SupplierTimesheetReport} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/timesheets/:id/edit">{() => <ProtectedRoute component={SupplierTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/timesheets/:id">{() => <ProtectedRoute component={SupplierTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/timesheets">{() => <ProtectedRoute component={SupplierTimesheetList} module="employees" />}</Route>
+          <Route path="/manpower/suppliers/vendor-invoices/new">{() => <ProtectedRoute component={VendorInvoiceNew} module="vendor_invoices" />}</Route>
+          <Route path="/manpower/suppliers/vendor-invoices/:id/edit">{() => <ProtectedRoute component={VendorInvoiceEdit} module="vendor_invoices" />}</Route>
+          <Route path="/manpower/suppliers/vendor-invoices/:id">{() => <ProtectedRoute component={VendorInvoiceView} module="vendor_invoices" />}</Route>
+          <Route path="/manpower/suppliers/vendor-invoices">{() => <ProtectedRoute component={VendorInvoiceList} module="vendor_invoices" />}</Route>
+          <Route path="/manpower/customers/quotations/new">{() => <ProtectedRoute component={QuotationNew} module="quotations" />}</Route>
+          <Route path="/manpower/customers/quotations/:id/edit">{() => <ProtectedRoute component={QuotationEdit} module="quotations" />}</Route>
+          <Route path="/manpower/customers/quotations/:id">{() => <ProtectedRoute component={QuotationView} module="quotations" />}</Route>
+          <Route path="/manpower/customers/quotations">{() => <ProtectedRoute component={QuotationList} module="quotations" />}</Route>
+          <Route path="/manpower/customers/sales-orders/new">{() => <ProtectedRoute component={SalesOrderNew} module="sales_orders" />}</Route>
+          <Route path="/manpower/customers/sales-orders/:id/edit">{() => <ProtectedRoute component={SalesOrderEdit} module="sales_orders" />}</Route>
+          <Route path="/manpower/customers/sales-orders/:id">{() => <ProtectedRoute component={SalesOrderView} module="sales_orders" />}</Route>
+          <Route path="/manpower/customers/sales-orders">{() => <ProtectedRoute component={SalesOrderList} module="sales_orders" />}</Route>
+          <Route path="/manpower/customers/employee-deployment/:id/edit">{() => <ProtectedRoute component={CustomerDeploymentForm} module="employees" />}</Route>
+          <Route path="/manpower/customers/employee-deployment/:id">{() => <ProtectedRoute component={CustomerDeploymentForm} module="employees" />}</Route>
+          <Route path="/manpower/customers/employee-deployment">{() => <ProtectedRoute component={CustomerDeploymentList} module="employees" />}</Route>
+          <Route path="/manpower/customers/timesheets/new">{() => <ProtectedRoute component={CustomerTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/customers/timesheets/report">{() => <ProtectedRoute component={CustomerTimesheetReport} module="employees" />}</Route>
+          <Route path="/manpower/customers/timesheets/:id/edit">{() => <ProtectedRoute component={CustomerTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/customers/timesheets/:id">{() => <ProtectedRoute component={CustomerTimesheetForm} module="employees" />}</Route>
+          <Route path="/manpower/customers/timesheets">{() => <ProtectedRoute component={CustomerTimesheetList} module="employees" />}</Route>
+          <Route path="/manpower/customers/tax-invoices/new">{() => <ProtectedRoute component={InvoiceNew} module="invoices" />}</Route>
+          <Route path="/manpower/customers/tax-invoices/:id/edit">{() => <ProtectedRoute component={InvoiceEdit} module="invoices" />}</Route>
+          <Route path="/manpower/customers/tax-invoices/:id">{() => <ProtectedRoute component={InvoiceView} module="invoices" />}</Route>
+          <Route path="/manpower/customers/tax-invoices">{() => <ProtectedRoute component={InvoiceList} module="invoices" />}</Route>
+          <Route path="/manpower/customers/credit-notes/new">{() => <ProtectedRoute component={CreditNoteNew} module="credit_notes" />}</Route>
+          <Route path="/manpower/customers/credit-notes/:id/edit">{() => <ProtectedRoute component={CreditNoteEdit} module="credit_notes" />}</Route>
+          <Route path="/manpower/customers/credit-notes/:id">{() => <ProtectedRoute component={CreditNoteView} module="credit_notes" />}</Route>
+          <Route path="/manpower/customers/credit-notes">{() => <ProtectedRoute component={CreditNoteList} module="credit_notes" />}</Route>
+
           {/* Point of Sale */}
           <Route path="/point-of-sale/reports/closing">{() => <ProtectedRoute component={PosSalesReportPage} />}</Route>
           <Route path="/point-of-sale/reports/collections">{() => <ProtectedRoute component={PosSalesReportPage} />}</Route>
@@ -535,6 +615,7 @@ function Router() {
           <Route path="/accounting/journal-entries/:id">{() => <ProtectedRoute component={JournalEntryView} />}</Route>
           <Route path="/accounting/journal-entries">{() => <ProtectedRoute component={JournalEntriesList} />}</Route>
           <Route path="/accounting/profit-loss">{() => <ProtectedRoute component={ProfitLoss} />}</Route>
+          <Route path="/accounting/income-expenses">{() => <ProtectedRoute component={IncomeExpenses} anyOf={["accounting_pl", "accounting_income", "accounting_expenses"]} />}</Route>
           <Route path="/accounting/cash-flow">{() => <ProtectedRoute component={CashFlowStatement} />}</Route>
           <Route path="/accounting/iaf">{() => <ProtectedRoute component={IafPage} />}</Route>
           <Route path="/accounting/gst-io">{() => <ProtectedRoute component={GstIoListing} />}</Route>
@@ -679,9 +760,11 @@ function App() {
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
           <AuthProvider>
             <DateRangeProvider>
-              <MaintenanceGuard>
-                <Router />
-              </MaintenanceGuard>
+              <TxnModeProvider>
+                <MaintenanceGuard>
+                  <Router />
+                </MaintenanceGuard>
+              </TxnModeProvider>
             </DateRangeProvider>
           </AuthProvider>
         </WouterRouter>

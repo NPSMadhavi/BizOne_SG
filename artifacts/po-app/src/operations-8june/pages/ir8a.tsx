@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { recordVisibleInWorkingYear } from "@/lib/date-range";
+import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -37,7 +39,6 @@ import {
   Search,
   Download,
   CheckCircle2,
-  Send,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/auth-context";
@@ -64,20 +65,42 @@ type PayrollConfigRow = Ir8aPayrollConfigRow;
 function formDataFor(
   line: Ir8aLine,
   year: number,
-  company: { name?: string | null; registrationNo?: string | null; address?: string | null } | null,
-  employer?: { employerName?: string | null; uen?: string | null; address?: string | null; signatoryName?: string | null; designation?: string | null; declarationDate?: string | null; signature?: string | null } | null,
+  company: {
+    name?: string | null;
+    registrationNo?: string | null;
+    address?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  } | null,
+  employer?: {
+    employerName?: string | null;
+    uen?: string | null;
+    address?: string | null;
+    signatoryName?: string | null;
+    designation?: string | null;
+    declarationDate?: string | null;
+    signature?: string | null;
+  } | null,
 ): Ir8aOfficialFormData {
+  const emp = line.employee;
+  const bank =
+    [emp.bankName, emp.bankAccount].map((v) => String(v || "").trim()).filter(Boolean).join(" — ") || "";
+  const employerContact = [company?.phone?.trim(), company?.email?.trim()].filter(Boolean).join(" / ");
   return {
     year,
-    employerName: employer?.employerName?.trim() || company?.name?.trim() || "—",
-    employerUen: employer?.uen?.trim() || company?.registrationNo?.trim() || "—",
-    employerAddress: employer?.address?.trim() || company?.address?.trim() || "—",
-    employeeName: line.employee.name?.trim() || "—",
-    nric: line.employee.nricNumber?.trim() || "—",
-    designation: line.employee.designation?.trim() || "—",
-    commencement: line.employee.joinDate || null,
+    employerName: employer?.employerName?.trim() || company?.name?.trim() || "",
+    employerUen: employer?.uen?.trim() || company?.registrationNo?.trim() || "",
+    employerAddress: employer?.address?.trim() || company?.address?.trim() || "",
+    employerContact,
+    employeeName: emp.name?.trim() || "",
+    nric: emp.nricNumber?.trim() || emp.passportNumber?.trim() || "",
+    dateOfBirth: emp.dateOfBirth || null,
+    gender: emp.gender?.trim() || "",
+    residentialAddress: emp.address?.trim() || "",
+    designation: emp.designation?.trim() || "",
+    commencement: emp.joinDate || null,
     cessation: null,
-    bank: "—",
+    bank,
     grossSalary: line.grossSalary,
     bonus: line.bonus,
     directorsFees: line.directorsFees,
@@ -91,8 +114,9 @@ function formDataFor(
     shareOption: line.shareOption,
     retirementBenefits: line.retirementBenefits,
     incomeTaxBorne: line.incomeTaxBorneByEmployee,
-    signatoryName: employer?.signatoryName?.trim() || "—",
-    signatoryDesignation: employer?.designation?.trim() || "—",
+    incomeTaxBorneByEmployer: false,
+    signatoryName: employer?.signatoryName?.trim() || "",
+    signatoryDesignation: employer?.designation?.trim() || "",
     declarationDate: employer?.declarationDate || "",
     signature: employer?.signature || "",
   };
@@ -101,9 +125,22 @@ function formDataFor(
 export default function Ir8aPage() {
   const { selectedCompany } = useAuth();
   const [, setLocation] = useLocation();
+  const workingYear = useWorkingYearBounds();
   const [year, setYear] = useState(String(new Date().getFullYear()));
+  useEffect(() => {
+    if (workingYear.active) setYear(String(workingYear.year));
+  }, [workingYear.active, workingYear.year]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [selectedCard, setSelectedCard] = useState<"employees" | "gross" | "cpf" | "status">("employees");
+  const [hoveredCard, setHoveredCard] = useState<"employees" | "gross" | "cpf" | "status" | null>(null);
+
+  const isCardHighlighted = (key: "employees" | "gross" | "cpf" | "status") =>
+    hoveredCard ? hoveredCard === key : selectedCard === key;
+
+  const cardHighlightStyle = {
+    background: "linear-gradient(135deg, #2F4FC4 0%, #2B7BE8 100%)",
+  };
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [submittedIds, setSubmittedIds] = useState<number[]>([]);
   const [generateOpen, setGenerateOpen] = useState(false);
@@ -136,14 +173,18 @@ export default function Ir8aPage() {
   });
 
   const assessmentYear = Number(year);
+  const visibleEmployees = useMemo(
+    () => employees.filter((employee) => recordVisibleInWorkingYear(employee.joinDate || employee.createdAt, workingYear)),
+    [employees, workingYear],
+  );
   const lines = useMemo(
-    () => employees.map((employee) => {
+    () => visibleEmployees.map((employee) => {
       const config = payrollConfigs.find(
         (item) => Number(item.employeeId) === Number(employee.id) && item.isActive !== false,
       ) || payrollConfigs.find((item) => Number(item.employeeId) === Number(employee.id));
       return buildIr8aLine(employee, payrollRecords, config, assessmentYear, submittedIds.includes(employee.id));
     }),
-    [employees, payrollRecords, payrollConfigs, assessmentYear, submittedIds],
+    [visibleEmployees, payrollRecords, payrollConfigs, assessmentYear, submittedIds],
   );
   const linesRef = useRef(lines);
   linesRef.current = lines;
@@ -222,15 +263,15 @@ export default function Ir8aPage() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-start justify-between gap-4">
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">IR8A – Employment Income Declaration</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#1E40AF]">IR8A – Employment Income Declaration</h1>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-sm text-[#6B7280]">Year of Assessment</span>
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="text-sm font-normal text-slate-500">Year of Assessment</span>
           <Select value={year} onValueChange={setYear}>
-            <SelectTrigger className="h-10 w-[110px]">
+            <SelectTrigger className="h-10 w-[110px] rounded-xl border border-slate-200 bg-white font-medium text-slate-800 shadow-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -242,36 +283,184 @@ export default function Ir8aPage() {
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi icon={Users} iconClass="bg-blue-50 text-[#2563EB]" label="Total Employees" value={String(employees.length)} hint={`${activeCount} Active employees`} />
-        <Kpi icon={DollarSign} iconClass="bg-emerald-50 text-emerald-600" label="Total Gross Employment Income" value={`SGD ${money(totalGross)}`} hint="(Annual)" />
-        <Kpi icon={Shield} iconClass="bg-sky-50 text-sky-600" label="Total CPF Contribution" value={`SGD ${money(totalCpf)}`} hint="(Annual)" />
-        <Kpi icon={FileText} iconClass="bg-orange-50 text-orange-600" label="IR8A Status" value={`${readyCount} Ready / ${pendingCount} Pending`} hint="" bar />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {/* Card 1: Total Employees */}
+        {(() => {
+          const highlighted = isCardHighlighted("employees");
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedCard("employees")}
+              onMouseEnter={() => setHoveredCard("employees")}
+              onMouseLeave={() => setHoveredCard(null)}
+              onFocus={() => setHoveredCard("employees")}
+              onBlur={() => setHoveredCard(null)}
+              className={cn(
+                "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
+                highlighted
+                  ? "border border-transparent text-white shadow-[0_4px_16px_rgba(47,79,196,0.18)]"
+                  : "border border-slate-100 bg-white text-[#0F172A] shadow-sm hover:shadow-[0_4px_16px_rgba(47,79,196,0.08)]"
+              )}
+              style={highlighted ? cardHighlightStyle : undefined}
+            >
+              <div className="flex items-start justify-between">
+                <span className={cn("text-xs font-medium", highlighted ? "text-white/90" : "text-[#64748B]")}>
+                  Total Employees
+                </span>
+                <div className={cn("flex h-9 w-9 items-center justify-center rounded-full transition-colors", highlighted ? "bg-white/20 text-white" : "bg-[#EFF6FF] text-[#2563EB]")}>
+                  <Users className="h-4.5 w-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <p className={cn("text-3xl font-bold tracking-tight", highlighted ? "text-white" : "text-[#0F172A]")}>
+                  {lines.length || employees.length}
+                </p>
+                <p className={cn("mt-1 text-xs", highlighted ? "text-white/80" : "text-slate-400")}>
+                  {activeCount} Active employees
+                </p>
+              </div>
+            </button>
+          );
+        })()}
+
+        {/* Card 2: Total Gross Employment Income */}
+        {(() => {
+          const highlighted = isCardHighlighted("gross");
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedCard("gross")}
+              onMouseEnter={() => setHoveredCard("gross")}
+              onMouseLeave={() => setHoveredCard(null)}
+              onFocus={() => setHoveredCard("gross")}
+              onBlur={() => setHoveredCard(null)}
+              className={cn(
+                "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
+                highlighted
+                  ? "border border-transparent text-white shadow-[0_4px_16px_rgba(47,79,196,0.18)]"
+                  : "border border-slate-100 bg-white text-[#0F172A] shadow-sm hover:shadow-[0_4px_16px_rgba(47,79,196,0.08)]"
+              )}
+              style={highlighted ? cardHighlightStyle : undefined}
+            >
+              <div className="flex items-start justify-between">
+                <span className={cn("text-xs font-medium", highlighted ? "text-white/90" : "text-[#64748B]")}>
+                  Total Gross Employment Income
+                </span>
+                <div className={cn("flex h-9 w-9 items-center justify-center rounded-full transition-colors", highlighted ? "bg-white/20 text-white" : "bg-[#ECFDF5] text-[#10B981]")}>
+                  <DollarSign className="h-4.5 w-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <p className={cn("text-2xl font-bold tracking-tight", highlighted ? "text-white" : "text-[#0F172A]")}>
+                  SGD {money(totalGross)}
+                </p>
+                <p className={cn("mt-1 text-xs", highlighted ? "text-white/80" : "text-slate-400")}>
+                  (Annual)
+                </p>
+              </div>
+            </button>
+          );
+        })()}
+
+        {/* Card 3: Total CPF Contribution */}
+        {(() => {
+          const highlighted = isCardHighlighted("cpf");
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedCard("cpf")}
+              onMouseEnter={() => setHoveredCard("cpf")}
+              onMouseLeave={() => setHoveredCard(null)}
+              onFocus={() => setHoveredCard("cpf")}
+              onBlur={() => setHoveredCard(null)}
+              className={cn(
+                "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
+                highlighted
+                  ? "border border-transparent text-white shadow-[0_4px_16px_rgba(47,79,196,0.18)]"
+                  : "border border-slate-100 bg-white text-[#0F172A] shadow-sm hover:shadow-[0_4px_16px_rgba(47,79,196,0.08)]"
+              )}
+              style={highlighted ? cardHighlightStyle : undefined}
+            >
+              <div className="flex items-start justify-between">
+                <span className={cn("text-xs font-medium", highlighted ? "text-white/90" : "text-[#64748B]")}>
+                  Total CPF Contribution
+                </span>
+                <div className={cn("flex h-9 w-9 items-center justify-center rounded-full transition-colors", highlighted ? "bg-white/20 text-white" : "bg-[#EFF6FF] text-[#3B82F6]")}>
+                  <Shield className="h-4.5 w-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <p className={cn("text-2xl font-bold tracking-tight", highlighted ? "text-white" : "text-[#0F172A]")}>
+                  SGD {money(totalCpf)}
+                </p>
+                <p className={cn("mt-1 text-xs", highlighted ? "text-white/80" : "text-slate-400")}>
+                  (Annual)
+                </p>
+              </div>
+            </button>
+          );
+        })()}
+
+        {/* Card 4: IR8A Status */}
+        {(() => {
+          const highlighted = isCardHighlighted("status");
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedCard("status")}
+              onMouseEnter={() => setHoveredCard("status")}
+              onMouseLeave={() => setHoveredCard(null)}
+              onFocus={() => setHoveredCard("status")}
+              onBlur={() => setHoveredCard(null)}
+              className={cn(
+                "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
+                highlighted
+                  ? "border border-transparent text-white shadow-[0_4px_16px_rgba(47,79,196,0.18)]"
+                  : "border border-slate-100 bg-white text-[#0F172A] shadow-sm hover:shadow-[0_4px_16px_rgba(47,79,196,0.08)]"
+              )}
+              style={highlighted ? cardHighlightStyle : undefined}
+            >
+              <div className="flex items-start justify-between">
+                <span className={cn("text-xs font-medium", highlighted ? "text-white/90" : "text-[#64748B]")}>
+                  IR8A Status
+                </span>
+                <div className={cn("flex h-9 w-9 items-center justify-center rounded-full transition-colors", highlighted ? "bg-white/20 text-white" : "bg-[#FFFBEB] text-[#F59E0B]")}>
+                  <FileText className="h-4.5 w-4.5" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <p className={cn("text-xl font-bold tracking-tight", highlighted ? "text-white" : "text-[#0F172A]")}>
+                  {readyCount} Ready / {pendingCount} Pending
+                </p>
+                <div className={cn("mt-3.5 h-1.5 w-full overflow-hidden rounded-full transition-colors", highlighted ? "bg-white/25" : "bg-[#FEF3C7]")}>
+                  <div
+                    className={cn("h-full rounded-full transition-all", highlighted ? "bg-white" : "bg-[#F59E0B]")}
+                    style={{ width: `${lines.length > 0 ? (readyCount / lines.length) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+            </button>
+          );
+        })()}
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-[#E5E7EB] bg-white shadow-sm">
-        <div className="flex flex-col gap-3 border-b border-[#E5E7EB] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-center">
-            <div className="relative w-full sm:w-80 md:w-96">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
-              <Input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search by name, NRIC or employee code"
-                className="h-10 pl-9"
-              />
-            </div>
-            <Button
-              type="button"
-              onClick={() => setLocation(`/payroll/ir8a/ais?year=${encodeURIComponent(year)}`)}
-              className="h-10 gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium shrink-0 shadow-sm"
-            >
-              <Send className="h-4 w-4" />
-              AIS Submission
-            </Button>
+      {/* Action & Filter Row */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <h2 className="text-xl font-bold text-[#0F172A]">Employee IR8A Records</h2>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="relative w-72">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search by name, NRIC or employee code"
+              className="h-10 rounded-xl border border-slate-200 bg-white pl-9 text-sm shadow-sm placeholder:text-slate-400"
+            />
           </div>
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="h-10 w-[150px] shrink-0">
+            <SelectTrigger className="h-10 w-36 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 shadow-sm">
               <SelectValue placeholder="All Status" />
             </SelectTrigger>
             <SelectContent>
@@ -283,27 +472,30 @@ export default function Ir8aPage() {
             </SelectContent>
           </Select>
         </div>
+      </div>
 
+      {/* Table Card */}
+      <div className="rounded-[24px] border border-slate-100 bg-white p-6 shadow-sm space-y-4">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b bg-[#F9FAFB] text-left text-xs text-[#6B7280]">
-                <th className="w-12 px-4 py-3" />
-                <th className="px-3 py-3 font-medium">Employee</th>
-                <th className="px-3 py-3 font-medium">NRIC / FIN</th>
-                <th className="px-3 py-3 text-right font-medium">Gross Income (SGD)</th>
-                <th className="px-3 py-3 text-right font-medium">CPF (SGD)</th>
-                <th className="px-4 py-3 text-right font-medium">Status</th>
+              <tr className="border-b border-slate-100 text-left text-xs font-medium text-slate-500">
+                <th className="w-12 pb-3.5 pl-2" />
+                <th className="pb-3.5 px-4 font-medium text-slate-500">Employee</th>
+                <th className="pb-3.5 px-4 font-medium text-slate-500">NRIC / FIN</th>
+                <th className="pb-3.5 px-4 text-right font-medium text-slate-500">Gross Income (SGD)</th>
+                <th className="pb-3.5 px-4 text-right font-medium text-slate-500">CPF (SGD)</th>
+                <th className="pb-3.5 pr-2 pl-4 text-right font-medium text-slate-500">Status</th>
               </tr>
             </thead>
             <tbody>
               {employeesLoading || recordsLoading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-[#6B7280]">Loading employees...</td>
+                  <td colSpan={6} className="px-4 py-12 text-center text-slate-400">Loading employees...</td>
                 </tr>
               ) : paginatedItems.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-[#6B7280]">No employees found.</td>
+                  <td colSpan={6} className="px-4 py-12 text-center text-slate-400">No employees found.</td>
                 </tr>
               ) : (
                 paginatedItems.map((line) => {
@@ -312,25 +504,29 @@ export default function Ir8aPage() {
                   return (
                     <tr
                       key={employee.id}
-                      className={cn("cursor-pointer border-b border-[#F3F4F6] hover:bg-[#F8FAFC]", selectedRow && "bg-[#EFF6FF]")}
+                      className={cn(
+                        "cursor-pointer border-b border-slate-50/80 transition-colors hover:bg-slate-50/60",
+                        selectedRow && "bg-blue-50/50"
+                      )}
                       onClick={() => openEmployee(employee.id)}
                     >
-                      <td className="px-4 py-3" onClick={(event) => event.stopPropagation()}>
+                      <td className="py-3.5 pl-2 pr-2" onClick={(event) => event.stopPropagation()}>
                         <Checkbox
                           checked={selectedRow}
                           onCheckedChange={() => openEmployee(employee.id)}
                           aria-label={`Open IR8A for ${employee.name || "employee"}`}
+                          className="h-4.5 w-4.5 rounded-md border-slate-300 data-[state=checked]:bg-[#2563EB] data-[state=checked]:border-[#2563EB]"
                         />
                       </td>
-                      <td className="px-3 py-3">
-                        <div className="font-medium text-[#111827]">{employee.name || "—"}</div>
-                        <div className="text-xs text-[#6B7280]">{employee.employeeId || "—"}</div>
+                      <td className="py-3.5 px-4">
+                        <div className="font-bold text-[#0F172A] text-sm">{employee.name || "—"}</div>
+                        <div className="text-xs text-slate-400 font-normal mt-0.5">{employee.employeeId || "—"}</div>
                       </td>
-                      <td className="px-3 py-3 text-[#374151]">{employee.nricNumber || "—"}</td>
-                      <td className="px-3 py-3 text-right">{money(line.gross)}</td>
-                      <td className="px-3 py-3 text-right">{money(line.employeeCpf + line.employerCpf)}</td>
-                      <td className="px-4 py-3 text-right">
-                        <span className={cn("inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium", ir8aStatusClass(line.status))}>
+                      <td className="py-3.5 px-4 text-sm text-slate-400 font-normal">{employee.nricNumber || "—"}</td>
+                      <td className="py-3.5 px-4 text-right font-bold text-[#0F172A] text-sm tabular-nums">{money(line.gross)}</td>
+                      <td className="py-3.5 px-4 text-right font-bold text-[#0F172A] text-sm tabular-nums">{money(line.employeeCpf + line.employerCpf)}</td>
+                      <td className="py-3.5 pr-2 pl-4 text-right">
+                        <span className={cn("inline-flex items-center justify-center rounded-full px-4 py-1 text-xs font-semibold", ir8aStatusClass(line.status))}>
                           {line.status}
                         </span>
                       </td>
@@ -341,9 +537,9 @@ export default function Ir8aPage() {
             </tbody>
           </table>
         </div>
-        <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-[#6B7280]">Showing {from} – {to} of {totalItems} employees</p>
-          <ListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-slate-400">Showing {from} – {to} of {totalItems} employees</p>
+          {totalPages > 1 && <ListPagination page={page} totalPages={totalPages} onPageChange={setPage} />}
         </div>
       </div>
 
@@ -438,16 +634,6 @@ export default function Ir8aPage() {
                       >
                         <FileText className="h-4 w-4" /> Generate IR8A
                       </Button>
-                      <Button
-                        type="button"
-                        className="w-full justify-center gap-2 bg-emerald-600 hover:bg-emerald-700"
-                        onClick={() => {
-                          setSelectedId(null);
-                          setLocation(`/payroll/ir8a/ais?year=${encodeURIComponent(year)}`);
-                        }}
-                      >
-                        <Send className="h-4 w-4" /> Submit AIS
-                      </Button>
                     </div>
                     <Section title="Validation" source="" tone="amber">
                       <div className="space-y-2">
@@ -498,38 +684,6 @@ export default function Ir8aPage() {
         onOpenChange={setFormOpen}
         data={formData}
       />
-    </div>
-  );
-}
-
-function Kpi({
-  icon: Icon,
-  iconClass,
-  label,
-  value,
-  hint,
-  bar,
-}: {
-  icon: typeof Users;
-  iconClass: string;
-  label: string;
-  value: string;
-  hint: string;
-  bar?: boolean;
-}) {
-  return (
-    <div className="rounded-xl border border-[#E5E7EB] bg-white p-4 shadow-sm">
-      <div className="flex items-start gap-3">
-        <div className={cn("flex h-10 w-10 items-center justify-center rounded-full", iconClass)}>
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <p className="text-xs text-[#6B7280]">{label}</p>
-          <p className="mt-1 text-lg font-semibold text-[#111827]">{value}</p>
-          {hint ? <p className="text-xs text-[#9CA3AF]">{hint}</p> : null}
-          {bar ? <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-orange-100"><div className="h-full w-4/5 bg-emerald-500" /></div> : null}
-        </div>
-      </div>
     </div>
   );
 }

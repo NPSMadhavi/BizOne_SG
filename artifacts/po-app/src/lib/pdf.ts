@@ -5,6 +5,7 @@ import logoRsvUrl from "@assets/logo_1776054030755.png";
 import logoNetopsysUrl from "@assets/Netopsys_logo_Dark_1776066608427.png";
 import { fmtDate } from "./utils";
 import { normalizeProformaDoc } from "./proforma-financials";
+import { scaleEntryHours } from "@/operations-8june/lib/timesheet-cpf-consolidation";
 
 // ── Unicode font (Roboto) — supports ₹, €, £ and all PDF currency symbols ───
 let PDF_FONT = "helvetica";
@@ -1038,6 +1039,32 @@ function buildDoFooter(doc: jsPDF) {
 // ── PURCHASE ORDER PDF ────────────────────────────────────────────────────────
 
 export async function generatePO_PDF(po: PurchaseOrder, company?: Company | null, options?: { returnBase64?: boolean }): Promise<string | void> {
+  const poMd = (po as any).manpowerDetails || null;
+  const poIsManpower = !!(
+    (poMd && typeof poMd === "object" && (
+      poMd.source === "supplier" || poMd.supplierRate || poMd.customerRate || poMd.otSupplierRate || poMd.weekdayOtRate ||
+      (Array.isArray(poMd.customerBillingRates) && poMd.customerBillingRates.length > 0)
+    )) ||
+    (po as any).quoteRefNo?.startsWith?.("PQ") ||
+    (Array.isArray(po.items) && po.items.some((it: any) => it.uom?.toLowerCase?.() === "hourly" || /hour/i.test(it.uom || "")))
+  );
+
+  if (poIsManpower) {
+    const poAsQt = {
+      ...po,
+      qtNumber: po.poNumber,
+      customerName: po.vendorName,
+      customerAddress: po.vendorAddress,
+      customerContact: po.vendorContact,
+      customerContactEmail: (po as any).vendorContactEmail,
+      deliveryAddress: po.deliveryAddress,
+    } as unknown as Quotation;
+    return generateQuotation_PDF(poAsQt, company, null, {
+      ...options,
+      titleOverride: "Purchase Order",
+    });
+  }
+
   await ensurePdfFonts();
   const doc = new jsPDF({ unit: "mm", format: "a4", compress: true });
   attachPdfFonts(doc);
@@ -1469,7 +1496,7 @@ function renderBottomDocInfo(
 
   const lineH = 3.8;
   const footerSepY = pageHeight - FOOTER_RESERVE + 1;
-  const blockH = calcBlockHeight(doc, settings, maxW);
+  const blockH = calcBlockHeight(doc, settings as any, maxW);
   let y = footerSepY - blockH;
 
   doc.setFontSize(7.5);
@@ -1588,84 +1615,194 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
 
   const qtCurrency = (qt as any).currency || "SGD";
   const qtDocDiscount = Number((qt as any).discountAmount) || 0;
+  const qtMd = (qt as any).manpowerDetails || null;
+  const qtBillingRates = Array.isArray(qtMd?.customerBillingRates) ? qtMd.customerBillingRates : [];
+
+  const isSupplierDoc =
+    /purchase|vendor|supplier/i.test(options?.titleOverride || "") ||
+    (qt as any).source === "supplier" ||
+    qtMd?.source === "supplier" ||
+    String((qt as any).qtNumber || "").startsWith("PQ") ||
+    String((qt as any).poNumber || "").startsWith("PO");
+
+  const normalRateFallback = isSupplierDoc
+    ? (qtMd?.supplierRate || qtMd?.customerRate)
+    : (qtMd?.customerRate || qtMd?.supplierRate);
+
+  const otRateFallback = isSupplierDoc
+    ? (qtMd?.otSupplierRate || qtMd?.weekdayOtRate || qtMd?.customerRateOt15)
+    : (qtMd?.customerRateOt15 || qtMd?.weekdayOtRate || qtMd?.otSupplierRate);
+
   // Strip trailing/empty item rows that have no description and no part number
-  const allQtItems = (qt.items as any[]).filter((item: any) => {
+  const allQtItems = ((qt.items as any[]) || []).filter((item: any) => {
     if (item.type === "section") return htmlToText(item.sectionLabel || "").trim() !== "";
     const hasDesc = htmlToText(item.description || "").trim() !== "";
     const hasPart = (item.partNumber || "").trim() !== "";
-    return hasDesc || hasPart;
+    return hasDesc || hasPart || (item.uom && /hour/i.test(item.uom)) || Number(item.unitPrice) > 0;
   });
   const regularQtItems = allQtItems.filter((item: any) => item.type !== "section");
-  const hasQtPartNo = regularQtItems.some((item: any) => item.partNumber && String(item.partNumber).trim() !== "");
-  const hasItemDiscount = regularQtItems.some((item: any) => Number(item.discount) > 0);
-  const hasQtUom = regularQtItems.some((item: any) => item.uom && String(item.uom).trim() !== "");
+  const firstRegularItem = regularQtItems.find((it: any) => Number(it.unitPrice) > 0) || regularQtItems[0];
+  const itemUnitPrice = firstRegularItem ? Number(firstRegularItem.unitPrice) : 0;
+  const itemOtPrice = firstRegularItem && (Number((firstRegularItem as any).otRate) || Number((firstRegularItem as any).otUnitPrice))
+    ? Number((firstRegularItem as any).otRate || (firstRegularItem as any).otUnitPrice)
+    : (itemUnitPrice > 0 ? Math.round(itemUnitPrice * 1.5 * 100) / 100 : 0);
 
-  const qtHeaderArr: string[] = ["#"];
-  if (hasQtPartNo) qtHeaderArr.push("Item / Part Number");
-  qtHeaderArr.push("Description", "Qty");
-  if (hasQtUom) qtHeaderArr.push("UOM");
-  qtHeaderArr.push(`Unit Price (${currSymbol(qtCurrency)})`);
-  if (hasItemDiscount) qtHeaderArr.push("Disc %");
-  qtHeaderArr.push(`Amount (${currSymbol(qtCurrency)})`);
-  const qtHeaders = qtHeaderArr;
-  const qtTotalCols = qtHeaders.length;
+  const qtBillingNormalRate = Number(String(qtBillingRates[0]?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
+  const qtBillingOtRate = Number(String(qtBillingRates[1]?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
 
-  const qtRichDesc: RichLine[][] = [];
-  const qtFocFlags: boolean[] = [];
-  let qtItemCounter = 0;
-  const qtTableData = allQtItems.map((item: any) => {
-    if (item.type === "section") {
-      qtRichDesc.push(htmlToRichLines(item.sectionLabel || ""));
-      qtFocFlags.push(false);
-      const halign = item.sectionAlign === "center" ? "center" : "left";
-      return [{ content: htmlToText(item.sectionLabel || ""), colSpan: qtTotalCols, styles: { halign } }];
-    }
-    qtItemCounter++;
-    const isQtFocRow = !!(item.isFoc);
-    qtFocFlags.push(isQtFocRow);
-    const qtRichLines = htmlToRichLines(item.description);
-    if (isQtFocRow) qtRichLines.push({ text: "  \u25b8 Free of Charge", bold: true, italic: false });
-    qtRichDesc.push(qtRichLines);
-    const disc = Number(item.discount) || 0;
-    const qtDisplayAmt = isQtFocRow && Number(item.amount) === 0
-      ? fmtNum(Number(item.qty) * Number(item.unitPrice) * (1 - disc / 100))
-      : fmtNum(Number(item.amount));
-    const row: any[] = [qtItemCounter];
-    if (hasQtPartNo) row.push(item.partNumber || "");
-    row.push(htmlToText(item.description), item.qty);
-    if (hasQtUom) row.push(item.uom || "");
-    row.push(fmtNum(Number(item.unitPrice)));
-    if (hasItemDiscount) row.push(disc > 0 ? `${disc}%` : "");
-    row.push(qtDisplayAmt);
-    return row;
-  });
+  const qtIsManpower = !!(
+    (qtMd && typeof qtMd === "object" && (
+      qtMd.source || qtMd.otSupplierRate || qtMd.customerRate || qtMd.supplierRate || qtMd.weekdayOtRate
+      || qtBillingNormalRate > 0 || qtBillingOtRate > 0 || qtBillingRates.length > 0
+    )) ||
+    String((qt as any).qtNumber || "").startsWith("PQ") ||
+    String((qt as any).poNumber || "").startsWith("PO") ||
+    String((qt as any).soNumber || "").startsWith("SO") ||
+    (Array.isArray(qt.items) && qt.items.some((it: any) => it.uom?.toLowerCase?.() === "hourly" || /hour/i.test(it.uom || "")))
+  );
 
+  const qtGstFallback =
+    Number(qt.tax) > 0 ? "Applicable" : "Not Applicable";
+  const formatBillingGst = (raw: unknown) => {
+    const s = String(raw || "").trim();
+    return s === "Applicable" || s === "Not Applicable" ? s : qtGstFallback;
+  };
+  const formatBillingRate = (raw: unknown) => {
+    const n = Number(String(raw ?? "").replace(/[^0-9.]/g, ""));
+    return n > 0 ? `$${fmtNum(n)}` : "$0.00";
+  };
+
+  // Manpower preview: Customer Billing Rates only (Category | Rate | GST)
+  // Non-manpower: standard line-items table
+  let qtHeaders: string[];
+  let qtTableData: any[];
+  let qtRichDesc: RichLine[][] = [];
+  let qtFocFlags: boolean[] = [];
+  let qtDescColIdx = 1;
+  let qtColStyles: Record<number, any>;
+  let qtUseCompact = false;
   const qtTableWidth = marginRight - marginLeft;
-  const qtDescColIdx = hasQtPartNo ? 2 : 1;
-  // Measure at header font so column widths are exactly as tight as needed (single-line)
-  doc.setFontSize(8.5); doc.setFont(PDF_FONT, "bold");
-  const _qtUpW  = Math.ceil(doc.getTextWidth(`Unit Price (${currSymbol(qtCurrency)})`) + 5);
-  const _qtAmtW = Math.ceil(doc.getTextWidth(`Amount (${currSymbol(qtCurrency)})`)     + 5);
-  const _qtQtyW = Math.max(Math.ceil(doc.getTextWidth("Qty") + 5), 14); // head pad 4mm + 1 safety; min 14mm for body
-  const _qtPartNoHeaderW = Math.ceil(doc.getTextWidth("Item / Part Number") + 5);
-  doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal");
-  const _qtPartNoContentW = regularQtItems.reduce((max: number, item: any) => {
-    const pn = (item.partNumber || "").trim();
-    return pn ? Math.max(max, Math.ceil(doc.getTextWidth(pn) + 8)) : max;
-  }, 0);
-  const _qtPartNoW = Math.min(55, Math.max(_qtPartNoHeaderW, _qtPartNoContentW));
-  const qtFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string; cellPadding?: { top?: number; bottom?: number; left?: number; right?: number } }> = [
-    { fixed: 12, halign: "left", valign: "top" },                     // #
-    ...(hasQtPartNo ? [{ fixed: _qtPartNoW }] : []),                  // part no (conditional)
-    { auto: true },                                                    // description
-    { fixed: _qtQtyW, halign: "right" },                              // qty
-    ...(hasQtUom ? [{ fixed: 18, halign: "center" as const }] : []),  // uom
-    { fixed: _qtUpW,  halign: "right" as const, valign: "top", cellPadding: { top: 4, bottom: 4, left: 2, right: 2 } }, // unit price
-    ...(hasItemDiscount ? [{ fixed: 18, halign: "right" as const }] : []),                                             // disc %
-    { fixed: _qtAmtW, halign: "right" as const, valign: "top", cellPadding: { top: 4, bottom: 4, left: 2, right: 2 } }, // amount
-  ];
-  const qtColStyles = smartColWidths(doc, qtHeaders, qtTableData, qtTableWidth, qtFixedMap);
-  const qtKnownDescW = qtTableWidth - 12 - (hasQtPartNo ? _qtPartNoW : 0) - _qtQtyW - (hasQtUom ? 18 : 0) - _qtUpW - (hasItemDiscount ? 18 : 0) - _qtAmtW;
+  const qtTablePages: number[] = [];
+
+  if (qtIsManpower) {
+    const finalNormal = normalRateFallback || (itemUnitPrice > 0 ? itemUnitPrice : "");
+    const finalOt = otRateFallback || (itemOtPrice > 0 ? itemOtPrice : (finalNormal !== "" ? Math.round(Number(finalNormal) * 1.5 * 100) / 100 : ""));
+    const gstVal = qtMd?.customerRateGst || qtMd?.gst || formatBillingGst(null);
+
+    const billingRowsRaw = qtBillingRates.length > 0
+      ? qtBillingRates
+      : [
+          ...(finalNormal !== "" ? [{ category: "Normal Hour", rate: finalNormal, gst: gstVal }] : []),
+          ...(finalOt !== "" ? [{ category: "OT 1.5x", rate: finalOt, gst: gstVal }] : []),
+        ];
+
+    const billingRows = (billingRowsRaw.length > 0 ? billingRowsRaw : [
+      { designation: "Normal Hour", workers: 0, rate: finalNormal || "" },
+      { designation: "OT 1.5x", workers: 0, rate: finalOt || "" },
+    ]).map((r: any) => {
+      const workers = Number(r?.workers) || 0;
+      const rateNum = Number(String(r?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
+      return {
+        designation: String(r?.designation || r?.category || "").trim(),
+        workers,
+        rate: r?.rate,
+        total: workers * rateNum,
+      };
+    });
+
+    qtHeaders = ["S.No", "Designation", "No. of Workers", "Rate per Hour", "Total"];
+    qtTableData = billingRows.map((r: any, idx: number) => [
+      String(idx + 1),
+      r.designation || "—",
+      String(r.workers),
+      formatBillingRate(r.rate),
+      formatBillingRate(r.total),
+    ]);
+    qtDescColIdx = 1;
+    qtRichDesc = qtTableData.map((row: any[]) => [{ text: String(row[1] || ""), bold: false, italic: false }]);
+    qtFocFlags = qtTableData.map(() => false);
+    doc.setFontSize(8.5); doc.setFont(PDF_FONT, "bold");
+    const _snoW = 14;
+    const _workersW = Math.ceil(doc.getTextWidth("No. of Workers") + 8);
+    const _rateW = Math.ceil(doc.getTextWidth("Rate per Hour") + 10);
+    const _totalW = Math.ceil(doc.getTextWidth("Total") + 16);
+    qtColStyles = {
+      0: { cellWidth: _snoW, halign: "left", valign: "middle" },
+      1: { cellWidth: qtTableWidth - _snoW - _workersW - _rateW - _totalW, halign: "left", valign: "middle" },
+      2: { cellWidth: _workersW, halign: "center", valign: "middle" },
+      3: { cellWidth: _rateW, halign: "right", valign: "middle" },
+      4: { cellWidth: _totalW, halign: "right", valign: "middle" },
+    };
+  } else {
+    const hasQtPartNo = regularQtItems.some((item: any) => item.partNumber && String(item.partNumber).trim() !== "");
+    const hasItemDiscount = regularQtItems.some((item: any) => Number(item.discount) > 0);
+    const hasQtUom = regularQtItems.some((item: any) => item.uom && String(item.uom).trim() !== "");
+
+    const qtHeaderArr: string[] = ["#"];
+    if (hasQtPartNo) qtHeaderArr.push("Item / Part Number");
+    qtHeaderArr.push("Description", "Qty");
+    if (hasQtUom) qtHeaderArr.push("UOM");
+    qtHeaderArr.push(`Unit Price (${currSymbol(qtCurrency)})`);
+    if (hasItemDiscount) qtHeaderArr.push("Disc %");
+    qtHeaderArr.push(`Amount (${currSymbol(qtCurrency)})`);
+    qtHeaders = qtHeaderArr;
+    const qtTotalCols = qtHeaders.length;
+
+    let qtItemCounter = 0;
+    qtTableData = allQtItems.map((item: any) => {
+      if (item.type === "section") {
+        qtRichDesc.push(htmlToRichLines(item.sectionLabel || ""));
+        qtFocFlags.push(false);
+        const halign = item.sectionAlign === "center" ? "center" : "left";
+        return [{ content: htmlToText(item.sectionLabel || ""), colSpan: qtTotalCols, styles: { halign } }];
+      }
+      qtItemCounter++;
+      const isQtFocRow = !!(item.isFoc);
+      qtFocFlags.push(isQtFocRow);
+      const qtRichLines = htmlToRichLines(item.description);
+      if (isQtFocRow) qtRichLines.push({ text: "  \u25b8 Free of Charge", bold: true, italic: false });
+      qtRichDesc.push(qtRichLines);
+      const disc = Number(item.discount) || 0;
+      const unitPrice = Number(item.unitPrice) || 0;
+      const hours = Number(item.hours) || 0;
+      const hourly = String(item.uom || "").toLowerCase().startsWith("hour");
+      const qtyFactor = hourly ? (hours > 0 ? hours : 0) : (Number(item.qty) || 0);
+      const computedAmt = qtyFactor * unitPrice * (1 - disc / 100);
+      const amountNum = Number(item.amount) > 0 ? Number(item.amount) : computedAmt;
+      const row: any[] = [qtItemCounter];
+      if (hasQtPartNo) row.push(item.partNumber || "");
+      row.push(htmlToText(item.description), item.qty);
+      if (hasQtUom) row.push(item.uom || "");
+      row.push(fmtNum(unitPrice));
+      if (hasItemDiscount) row.push(disc > 0 ? `${disc}%` : "");
+      row.push(fmtNum(amountNum));
+      return row;
+    });
+
+    qtDescColIdx = hasQtPartNo ? 2 : 1;
+    doc.setFontSize(8.5); doc.setFont(PDF_FONT, "bold");
+    const _qtUpW  = Math.ceil(doc.getTextWidth(`Unit Price (${currSymbol(qtCurrency)})`) + 5);
+    const _qtAmtW = Math.ceil(doc.getTextWidth(`Amount (${currSymbol(qtCurrency)})`)     + 5);
+    const _qtQtyW = Math.max(Math.ceil(doc.getTextWidth("Qty") + 5), 14);
+    const _qtPartNoHeaderW = Math.ceil(doc.getTextWidth("Item / Part Number") + 5);
+    doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal");
+    const _qtPartNoContentW = regularQtItems.reduce((max: number, item: any) => {
+      const pn = (item.partNumber || "").trim();
+      return pn ? Math.max(max, Math.ceil(doc.getTextWidth(pn) + 8)) : max;
+    }, 0);
+    const _qtPartNoW = Math.min(55, Math.max(_qtPartNoHeaderW, _qtPartNoContentW));
+    const qtFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string; cellPadding?: { top?: number; bottom?: number; left?: number; right?: number } }> = [
+      { fixed: 12, halign: "left", valign: "top" },
+      ...(hasQtPartNo ? [{ fixed: _qtPartNoW }] : []),
+      { auto: true },
+      { fixed: _qtQtyW, halign: "right" },
+      ...(hasQtUom ? [{ fixed: 18, halign: "left" as const }] : []),
+      { fixed: _qtUpW,  halign: "right" as const, valign: "top", cellPadding: { top: 4, bottom: 4, left: 2, right: 2 } },
+      ...(hasItemDiscount ? [{ fixed: 18, halign: "right" as const }] : []),
+      { fixed: _qtAmtW, halign: "right" as const, valign: "top", cellPadding: { top: 4, bottom: 4, left: 2, right: 2 } },
+    ];
+    qtColStyles = smartColWidths(doc, qtHeaders, qtTableData, qtTableWidth, qtFixedMap);
+  }
 
   // For quotations, use quotationTerms (not invoice termsAndConditions)
   const qtSettings = settings
@@ -1673,49 +1810,74 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
     : null;
 
   const qtExtraRows = qtDocDiscount > 0 ? 1 : 0;
-  const qtBoxH = (3 + qtExtraRows) * 7 + 16;
+  const qtBoxH = qtIsManpower ? 0 : ((3 + qtExtraRows) * 7 + 16);
     const qtBlocks: NoteBlock[] = [];
   if (qt.notes) qtBlocks.push({ title: "Internal Notes:", content: qt.notes });
   if ((qt as any).customerNote?.trim()) qtBlocks.push({ title: "Customer Note:", content: (qt as any).customerNote });
   if ((qt as any).deliveryInstructions?.trim()) qtBlocks.push({ title: "Delivery Instructions:", content: (qt as any).deliveryInstructions });
   if (settings?.bankDetails) qtBlocks.push({ title: "Bank Details:", content: settings.bankDetails, shaded: true });
-  if (((qt as any).customerQuotationTerms || (qt as any).termsAndConditions || qtSettings?.quotationTerms)?.trim()) qtBlocks.push({ title: "Terms & Conditions:", content: ((qt as any).customerQuotationTerms || (qt as any).termsAndConditions || qtSettings?.quotationTerms) });
+  const qtTerms = ((qt as any).customerQuotationTerms || (qtSettings as any)?.termsAndConditions || "").trim();
+  if ((qt as any).termsAndConditions?.trim()) qtBlocks.push({ title: "Additional Notes:", content: (qt as any).termsAndConditions });
+  if (qtTerms) qtBlocks.push({ title: "Terms & Conditions:", content: qtTerms });
   const qtBankBlockH = calcBlockHeight(doc, qtBlocks, 125);
 
-  const qtUnitPriceIdx = qtHeaders.indexOf(`Unit Price (${currSymbol(qtCurrency)})`);
-  const qtAmountIdx = qtHeaders.indexOf(`Amount (${currSymbol(qtCurrency)})`);
-  const qtQtyIdx = qtHeaders.indexOf("Qty");
-  // Compact padding heuristic: if a normal-padding table would barely push the
-  // totals to page 2, switch to tighter padding to keep everything on one page.
-  const qtAvailH = pageHeight - qtTableStartY - Math.max(qtBoxH, qtBankBlockH) - FOOTER_RESERVE - 12;
-  const qtEstNormal = 9 + regularQtItems.length * 10;
-  const qtEstCompact = 9 + regularQtItems.length * 7;
-  const qtUseCompact = qtEstNormal > qtAvailH && qtEstCompact <= qtAvailH;
-  const qtTablePages: number[] = [];
-  autoTableRich(doc, {
-    startY: qtTableStartY,
-    head: [qtHeaders],
-    body: qtTableData,
-    theme: "striped",
-    headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
-    bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255] },
-    alternateRowStyles: { fillColor: [245, 247, 249] },
-    styles: { cellPadding: qtUseCompact ? 2 : 4 },
-    columnStyles: qtColStyles,
-    margin: { top: 20, left: marginLeft, right: 14, bottom: FOOTER_RESERVE },
-    rowPageBreak: "avoid",
-    didDrawPage: (_d: any) => { qtTablePages.push((doc as any).internal.getCurrentPageInfo().pageNumber); },
-    didParseCell: (data: any) => {
-      if ([qtQtyIdx, qtUnitPriceIdx, qtAmountIdx].includes(data.column.index)) {
-        data.cell.styles.halign = "right";
-      }
-      if (data.section === "body" && qtFocFlags[data.row.index]) {
-        if ([qtQtyIdx, qtUnitPriceIdx, qtAmountIdx].includes(data.column.index)) {
-          data.cell.styles.textColor = [217, 119, 6]; // amber
+  if (!qtIsManpower) {
+    const qtUnitPriceIdx = qtHeaders.indexOf(`Unit Price (${currSymbol(qtCurrency)})`);
+    const qtAmountIdx = qtHeaders.indexOf(`Amount (${currSymbol(qtCurrency)})`);
+    const qtQtyIdx = qtHeaders.indexOf("Qty");
+    const qtAvailH = pageHeight - qtTableStartY - Math.max(qtBoxH || 0, qtBankBlockH) - FOOTER_RESERVE - 12;
+    const qtEstNormal = 9 + regularQtItems.length * 10;
+    const qtEstCompact = 9 + regularQtItems.length * 7;
+    qtUseCompact = qtEstNormal > qtAvailH && qtEstCompact <= qtAvailH;
+    autoTableRich(doc, {
+      startY: qtTableStartY,
+      head: [qtHeaders],
+      body: qtTableData,
+      theme: "striped",
+      headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
+      bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255] },
+      alternateRowStyles: { fillColor: [245, 247, 249] },
+      styles: { cellPadding: qtUseCompact ? 2 : 4 },
+      columnStyles: qtColStyles,
+      margin: { top: 20, left: marginLeft, right: 14, bottom: FOOTER_RESERVE },
+      rowPageBreak: "avoid",
+      didDrawPage: (_d: any) => { qtTablePages.push((doc as any).internal.getCurrentPageInfo().pageNumber); },
+      didParseCell: (data: any) => {
+        const rightAlignIdx = [qtQtyIdx, qtUnitPriceIdx, qtAmountIdx].filter((i) => i >= 0);
+        if (rightAlignIdx.includes(data.column.index)) {
+          data.cell.styles.halign = "right";
         }
-      }
-    },
-  }, qtDescColIdx, qtRichDesc, allQtItems.map((item: any) => item.type === "section" ? null : ((item as any).itemImage || null)));
+        if (data.section === "body" && qtFocFlags[data.row.index]) {
+          if (rightAlignIdx.includes(data.column.index)) {
+            data.cell.styles.textColor = [217, 119, 6]; // amber
+          }
+        }
+      },
+    }, qtDescColIdx, qtRichDesc, allQtItems.map((item: any) => item.type === "section" ? null : ((item as any).itemImage || null)));
+  } else {
+    // Customer Billing Rates table — light blue header to match form
+    (doc as any).autoTable({
+      startY: qtTableStartY,
+      head: [qtHeaders],
+      body: qtTableData,
+      theme: "plain",
+      styles: { font: PDF_FONT, fontSize: 9.5, cellPadding: { top: 4, bottom: 4, left: 4, right: 4 }, lineColor: [229, 231, 235], lineWidth: 0.2 },
+      headStyles: {
+        font: PDF_FONT,
+        fillColor: [219, 234, 254],
+        textColor: [30, 58, 95],
+        fontStyle: "bold",
+        fontSize: 9,
+        cellPadding: { top: 4, bottom: 4, left: 4, right: 4 },
+      },
+      bodyStyles: { fillColor: [255, 255, 255], textColor: [31, 41, 55], valign: "middle" },
+      alternateRowStyles: { fillColor: [255, 255, 255] },
+      columnStyles: qtColStyles,
+      margin: { top: 20, left: marginLeft, right: 14, bottom: FOOTER_RESERVE },
+      rowPageBreak: "avoid",
+      didDrawPage: (_d: any) => { qtTablePages.push((doc as any).internal.getCurrentPageInfo().pageNumber); },
+    });
+  }
 
   const qtFinalY = (doc as any).lastAutoTable.finalY;
   { const _uniq = [...new Set(qtTablePages)];
@@ -1734,7 +1896,7 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   let qtCurrentY = qtFinalY + 12;
 
 // ── Totals + Bank/T&C side-by-side ───────────────────────────────────────────
-  const qtCombinedH = Math.max(qtBoxH, qtBankBlockH);
+  const qtCombinedH = Math.max(qtBoxH || 0, qtBankBlockH);
   let qtTotalsOnNewPage = false;
   const qtSigH = (qt as any).authorisedSignature ? 25 : 0;
   if (qtFinalY + 12 + qtCombinedH + qtSigH + FOOTER_RESERVE - 2 > pageHeight) { doc.addPage(); qtCurrentY = 20; qtTotalsOnNewPage = true; }
@@ -1744,37 +1906,39 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   const qtGstLabel = qtTaxRate > 0 ? `GST (${qtTaxRate}%):` : "GST:";
   const labelX = 146;
   const valueX = marginRight - 4;
-  const qtPinnedY = pageHeight - FOOTER_RESERVE - qtCombinedH - 4;
+  const qtPinnedY = pageHeight - FOOTER_RESERVE - Math.max(qtCombinedH, 20) - 4;
   // Only bottom-pin when on same page as items; on a fresh page, draw from top
   const totalsY = qtTotalsOnNewPage ? 20 : Math.max(qtFinalY + 12, qtPinnedY);
 
-  // Right: totals box
-  doc.setFillColor(244, 246, 250);
-  doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, qtBoxH, 2, 2, "F");
-
   let ty = totalsY;
-  doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.setFont(PDF_FONT, "normal");
-  doc.text("Subtotal:", labelX, ty);
-  doc.text(fmtMoneyTotal(qtCurrency, Number(qt.subtotal)), valueX, ty, { align: "right" });
-  ty += 7;
-  if (qtDocDiscount > 0) {
-    const qtDiscPct = Number(qt.subtotal) > 0 ? Math.round(qtDocDiscount / Number(qt.subtotal) * 1000) / 10 : 0;
-    const qtDiscLabel = qtDiscPct > 0 ? `Discount (${qtDiscPct}%):` : "Discount:";
-    doc.setTextColor(180, 0, 0);
-    doc.text(qtDiscLabel, labelX, ty);
-    doc.text(`-${fmtMoneyTotal(qtCurrency, qtDocDiscount)}`, valueX, ty, { align: "right" });
-    doc.setTextColor(60, 60, 60);
+  if (!qtIsManpower) {
+    // Right: totals box
+    doc.setFillColor(244, 246, 250);
+    doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, qtBoxH, 2, 2, "F");
+
+    doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.setFont(PDF_FONT, "normal");
+    doc.text("Subtotal:", labelX, ty);
+    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.subtotal)), valueX, ty, { align: "right" });
     ty += 7;
+    if (qtDocDiscount > 0) {
+      const qtDiscPct = Number(qt.subtotal) > 0 ? Math.round(qtDocDiscount / Number(qt.subtotal) * 1000) / 10 : 0;
+      const qtDiscLabel = qtDiscPct > 0 ? `Discount (${qtDiscPct}%):` : "Discount:";
+      doc.setTextColor(180, 0, 0);
+      doc.text(qtDiscLabel, labelX, ty);
+      doc.text(`-${fmtMoneyTotal(qtCurrency, qtDocDiscount)}`, valueX, ty, { align: "right" });
+      doc.setTextColor(60, 60, 60);
+      ty += 7;
+    }
+    doc.text(qtGstLabel, labelX, ty);
+    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.tax)), valueX, ty, { align: "right" });
+    ty += 3;
+    doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
+    doc.line(labelX, ty, marginRight, ty);
+    ty += 7;
+    doc.setFont(PDF_FONT, "bold"); doc.setFontSize(9.5); doc.setTextColor(24, 33, 47);
+    doc.text("Total Amount:", labelX, ty);
+    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.totalAmount)), valueX, ty, { align: "right" });
   }
-  doc.text(qtGstLabel, labelX, ty);
-  doc.text(fmtMoneyTotal(qtCurrency, Number(qt.tax)), valueX, ty, { align: "right" });
-  ty += 3;
-  doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
-  doc.line(labelX, ty, marginRight, ty);
-  ty += 7;
-  doc.setFont(PDF_FONT, "bold"); doc.setFontSize(9.5); doc.setTextColor(24, 33, 47);
-  doc.text("Total Amount:", labelX, ty);
-  doc.text(fmtMoneyTotal(qtCurrency, Number(qt.totalAmount)), valueX, ty, { align: "right" });
 
   // Left: bank details + quotation T&C inline (same Y, left of totals)
   renderInlineDocInfo(doc, qtBlocks, marginLeft, totalsY, 125, FOOTER_RESERVE);
@@ -1785,7 +1949,7 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
     const sigW = 45;
     const sigH = 15;
     const sigX = marginRight - sigW;
-    const sigY = ty + 10;
+    const sigY = (qtIsManpower ? totalsY : ty) + 10;
     doc.addImage(sigImg, "PNG", sigX, sigY, sigW, sigH, "", "FAST");
     doc.setFont(PDF_FONT, "normal"); doc.setFontSize(8); doc.setTextColor(140, 140, 140);
     doc.text("Authorised Signature", sigX + sigW / 2, sigY + sigH + 4, { align: "center" });
@@ -1868,14 +2032,17 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
 
   // Pre-compute totals box height and bank+tnc block height — used AFTER
   // the autoTable to decide whether to add a page before drawing totals.
+  // Rows: Subtotal + GST + Total Amount (+ Discount when present)
   const invExtraRowsEarly = invDocDiscount > 0 ? 1 : 0;
-  const invBoxH = (3 + invExtraRowsEarly) * 7 + 16;
+  const invBoxH = (3 + invExtraRowsEarly) * 7 + 12;
     const invBlocks: NoteBlock[] = [];
   if (inv.notes) invBlocks.push({ title: "Internal Notes:", content: inv.notes });
   if ((inv as any).customerNote?.trim()) invBlocks.push({ title: "Customer Note:", content: (inv as any).customerNote });
   if ((inv as any).deliveryInstructions?.trim()) invBlocks.push({ title: "Delivery Instructions:", content: (inv as any).deliveryInstructions });
   if (settings?.bankDetails) invBlocks.push({ title: "Bank Details:", content: settings.bankDetails, shaded: true });
-  if (((inv as any).termsAndConditions || settings?.termsAndConditions)?.trim()) invBlocks.push({ title: "Terms & Conditions:", content: ((inv as any).termsAndConditions || settings?.termsAndConditions) });
+  const invTerms = ((inv as any).customerInvoiceTerms || settings?.termsAndConditions || "").trim();
+  if ((inv as any).termsAndConditions?.trim()) invBlocks.push({ title: "Additional Notes:", content: (inv as any).termsAndConditions });
+  if (invTerms) invBlocks.push({ title: "Terms & Conditions:", content: invTerms });
   const invBankBlockH = calcBlockHeight(doc, invBlocks, 125);
 
   // Strip trailing/empty item rows that have no description and no part number
@@ -1886,18 +2053,33 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     return hasDesc || hasPart;
   });
   const regularInvItems = allInvItems.filter(item => item.type !== "section");
-  const hasInvPartNo = regularInvItems.some((item: any) => item.partNumber && String(item.partNumber).trim() !== "");
+  const invMd = (inv as any).manpowerDetails || null;
+  const invBillingRates = Array.isArray(invMd?.customerBillingRates) ? invMd.customerBillingRates : [];
+  const invTimesheet = invMd?.timesheetSnapshot;
+  const invTimesheetEntries = Array.isArray(invTimesheet?.entries) ? invTimesheet.entries : [];
+  const invIsManpower = !!(
+    (invMd && typeof invMd === "object" && (
+      invMd.source || invMd.otSupplierRate || invMd.customerRate || invMd.supplierRate || invMd.weekdayOtRate || invBillingRates.length > 0
+    )) ||
+    regularInvItems.some((it: any) => it.uom?.toLowerCase?.() === "hourly" || /hour/i.test(it.uom || ""))
+  );
+
+  const hasInvPartNo = true;
   const hasInvItemDiscount = regularInvItems.some(item => Number(item.discount) > 0);
   const hasInvUom = regularInvItems.some((item: any) => item.uom && String(item.uom).trim() !== "");
 
   // Build headers and column styles dynamically to handle all combinations
-  const invHeaderArr: string[] = ["#"];
-  if (hasInvPartNo) invHeaderArr.push("Item / Part Number");
-  invHeaderArr.push("Description", "Qty");
-  if (hasInvUom) invHeaderArr.push("UOM");
-  invHeaderArr.push(`Unit Price (${currSymbol(invCurrency)})`);
-  if (hasInvItemDiscount) invHeaderArr.push("Disc %");
-  invHeaderArr.push(`Amount (${currSymbol(invCurrency)})`);
+  const invHeaderArr: string[] = invIsManpower
+    ? ["S.No", "Designation", "No. of Workers", "No. of Hours", "Rate per Hour", "Total"]
+    : ["#"];
+  if (!invIsManpower) {
+    if (hasInvPartNo) invHeaderArr.push("Item / Part Number");
+    invHeaderArr.push("Description", "Qty");
+    if (hasInvUom) invHeaderArr.push("UOM");
+    invHeaderArr.push(`Unit Price (${currSymbol(invCurrency)})`);
+    if (hasInvItemDiscount) invHeaderArr.push("Disc %");
+    invHeaderArr.push(`Amount (${currSymbol(invCurrency)})`);
+  }
   const invHeaders = invHeaderArr;
   const invTotalCols = invHeaders.length;
 
@@ -1906,7 +2088,59 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const invRichDesc: RichLine[][] = [];
   const invFocFlags: boolean[] = [];
   let invItemCounter = 0;
-  const tableData = allInvItems.map((item: any) => {
+  const formatInvRate = (raw: unknown) => {
+    const n = Number(String(raw ?? "").replace(/[^0-9.]/g, ""));
+    return n > 0 ? `$${fmtNum(n)}` : "$0.00";
+  };
+  const mapManpowerBillingRow = (r: any, idx: number) => {
+    const workers = Number(r?.workers) || 0;
+    const hoursText = r?.hours == null || String(r.hours).trim() === "" ? "" : String(r.hours);
+    const hours = hoursText === "" ? 0 : Number(hoursText) || 0;
+    const rateNum = Number(String(r?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
+    const designation = String(r?.designation || r?.category || "").trim() || "—";
+    // Hourly amount = hours × rate (workers is headcount only)
+    const lineTotal = hours > 0 ? hours * rateNum : workers * rateNum;
+    invRichDesc.push([{ text: designation, bold: false, italic: false }]);
+    invFocFlags.push(false);
+    return [
+      String(idx + 1),
+      designation,
+      String(workers),
+      hoursText,
+      formatInvRate(rateNum),
+      formatInvRate(lineTotal),
+    ];
+  };
+  const mapManpowerItemRow = (item: any, idx: number) => {
+    const workers = Number(item.qty) || 0;
+    const hoursText = item.hours == null || String(item.hours).trim() === "" ? "" : String(item.hours);
+    const hours = hoursText === "" ? 0 : Number(hoursText) || 0;
+    const rateNum = Number(item.unitPrice) || 0;
+    const designation = htmlToText(item.description || "").trim() || "—";
+    const u = String(item.uom || "").toLowerCase();
+    const hourly = u.startsWith("hour") || u === "hr" || u === "hrs" || (hours > 0 && !u);
+    const lineTotal = Number(item.amount) > 0
+      ? Number(item.amount)
+      : (hourly ? (hours > 0 ? hours : workers) * rateNum : workers * rateNum);
+    invRichDesc.push([{ text: designation, bold: false, italic: false }]);
+    invFocFlags.push(false);
+    return [
+      String(idx + 1),
+      designation,
+      String(workers),
+      hoursText,
+      formatInvRate(rateNum),
+      formatInvRate(lineTotal),
+    ];
+  };
+  // Prefer real line items (vendor invoice / edited rows). Fall back to
+  // customerBillingRates only when items are empty (legacy sales invoices).
+  const tableData = invIsManpower
+    ? (regularInvItems.length > 0
+        ? regularInvItems.map((item: any, idx: number) => mapManpowerItemRow(item, idx))
+        : (invBillingRates.length > 0 ? invBillingRates : [{ designation: "Normal Hour", workers: 0, hours: "", rate: 0 }])
+            .map((r: any, idx: number) => mapManpowerBillingRow(r, idx)))
+    : allInvItems.map((item: any) => {
     if (item.type === "section") {
       invRichDesc.push(htmlToRichLines(item.sectionLabel || ""));
       invFocFlags.push(false);
@@ -1934,7 +2168,7 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     return row;
   });
 
-  const invDescColIdx = hasInvPartNo ? 2 : 1;
+  const invDescColIdx = invIsManpower ? 1 : hasInvPartNo ? 2 : 1;
 
   // Measure at header font so column widths are exactly as tight as needed (single-line)
   doc.setFontSize(8.5); doc.setFont(PDF_FONT, "bold");
@@ -1948,7 +2182,7 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     return pn ? Math.max(max, Math.ceil(doc.getTextWidth(pn) + 8)) : max;
   }, 0);
   const _invPartNoW = Math.min(55, Math.max(_invPartNoHeaderW, _invPartNoContentW));
-  const invFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string; cellPadding?: { top?: number; bottom?: number; left?: number; right?: number } }> = [
+  const invoiceFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string; cellPadding?: { top?: number; bottom?: number; left?: number; right?: number } }> = [
     { fixed: 12, halign: "left", valign: "top" },                  // #
     ...(hasInvPartNo ? [{ fixed: _invPartNoW }] : []),             // part no
     { auto: true },                                                 // description
@@ -1958,17 +2192,30 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     ...(hasInvItemDiscount ? [{ fixed: 18, halign: "right" as const }] : []),                                            // disc %
     { fixed: _invAmtW, halign: "right" as const, valign: "top", cellPadding: { top: 4, bottom: 4, left: 2, right: 2 } },  // amount
   ];
+  const manpowerFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string }> = [
+    { fixed: 10, halign: "left" },
+    { auto: true },
+    { fixed: 22, halign: "right" },
+    { fixed: 22, halign: "right" },
+    { fixed: 26, halign: "right" },
+    { fixed: 22, halign: "right" },
+  ];
+  const invFixedMap = invIsManpower ? manpowerFixedMap : invoiceFixedMap;
   const invColumnStyles = smartColWidths(doc, invHeaders, tableData, invTableWidth, invFixedMap);
-  const invKnownDescW = invTableWidth - 12 - (hasInvPartNo ? _invPartNoW : 0) - _invQtyW - (hasInvUom ? 18 : 0) - _invUpW - (hasInvItemDiscount ? 18 : 0) - _invAmtW;
 
   const invUnitPriceIdx = invHeaders.indexOf(`Unit Price (${currSymbol(invCurrency)})`);
   const invAmountIdx = invHeaders.indexOf(`Amount (${currSymbol(invCurrency)})`);
   const invQtyIdx = invHeaders.indexOf("Qty");
+  const invHoursIdx = invHeaders.indexOf("No. of Hours");
+  const invRateIdx = invHeaders.indexOf("Rate per Hour");
   // Compact padding heuristic: if a normal-padding table would barely push the
   // totals to page 2, switch to tighter padding to keep everything on one page.
   const invAvailH = pageHeight - invTableStartY - Math.max(invBoxH, invBankBlockH) - FOOTER_RESERVE - 12;
-  const invEstNormal = 9 + regularInvItems.length * 10;
-  const invEstCompact = 9 + regularInvItems.length * 7;
+  const invRowCount = invIsManpower
+    ? Math.max(1, regularInvItems.length > 0 ? regularInvItems.length : invBillingRates.length)
+    : regularInvItems.length;
+  const invEstNormal = 9 + invRowCount * 10;
+  const invEstCompact = 9 + invRowCount * 7;
   const invUseCompact = invEstNormal > invAvailH && invEstCompact <= invAvailH;
   const invTablePages: number[] = [];
   autoTableRich(doc, {
@@ -1985,11 +2232,11 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     margin: { top: 12, left: marginLeft, right: 14, bottom: FOOTER_RESERVE },
     didDrawPage: (_d: any) => { invTablePages.push((doc as any).internal.getCurrentPageInfo().pageNumber); },
     didParseCell: (data: any) => {
-      if ([invQtyIdx, invUnitPriceIdx, invAmountIdx].includes(data.column.index)) {
+      if ([invQtyIdx, invHoursIdx, invRateIdx, invUnitPriceIdx, invAmountIdx].includes(data.column.index)) {
         data.cell.styles.halign = "right";
       }
       if (data.section === "body" && invFocFlags[data.row.index]) {
-        if ([invQtyIdx, invUnitPriceIdx, invAmountIdx].includes(data.column.index)) {
+        if ([invQtyIdx, invHoursIdx, invRateIdx, invUnitPriceIdx, invAmountIdx].includes(data.column.index)) {
           data.cell.styles.textColor = [217, 119, 6]; // amber
         }
       }
@@ -2018,8 +2265,39 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const invSigH = (inv as any).authorisedSignature ? 25 : 0;
   if (invFinalY + 12 + invCombinedH + invSigH + FOOTER_RESERVE - 2 > pageHeight) { doc.addPage(); invCurrentY = 20; invTotalsOnNewPage = true; }
 
-  const invTaxableAmount = Number(inv.subtotal) - invDocDiscount;
-  const invTaxRate = invTaxableAmount > 0 ? Math.round((Number(inv.tax) / invTaxableAmount) * 1000) / 10 : 0;
+  // Manpower PDF subtotal: prefer line-item amounts, else billing-rates table
+  const invBillingSubtotal = invIsManpower
+    ? (regularInvItems.length > 0
+        ? regularInvItems.reduce((sum: number, item: any) => {
+            const workers = Number(item.qty) || 0;
+            const hours = Number(item.hours) || 0;
+            const rate = Number(item.unitPrice) || 0;
+            const u = String(item.uom || "").toLowerCase();
+            const hourly = u.startsWith("hour") || u === "hr" || u === "hrs" || (hours > 0 && !u);
+            const amt = Number(item.amount);
+            if (Number.isFinite(amt) && amt > 0) return sum + amt;
+            return sum + (hourly ? (hours > 0 ? hours : workers) * rate : workers * rate);
+          }, 0)
+        : invBillingRates.reduce((sum: number, r: any) => {
+            const workers = Number(r?.workers) || 0;
+            const hoursText = r?.hours == null || String(r.hours).trim() === "" ? "" : String(r.hours);
+            const hours = hoursText === "" ? 0 : Number(hoursText) || 0;
+            const rate = Number(String(r?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
+            return sum + (hours > 0 ? hours * rate : workers * rate);
+          }, 0))
+    : 0;
+  const invSubtotalDisplay = invBillingSubtotal > 0 ? invBillingSubtotal : Number(inv.subtotal) || 0;
+  const invTaxableAmount = invSubtotalDisplay - invDocDiscount;
+  const storedTaxable = Number(inv.subtotal) - invDocDiscount;
+  const invTaxRate = storedTaxable > 0
+    ? Math.round((Number(inv.tax) / storedTaxable) * 1000) / 10
+    : (Number(inv.tax) > 0 && invTaxableAmount > 0 ? Math.round((Number(inv.tax) / invTaxableAmount) * 1000) / 10 : 0);
+  const invGstAmount = invBillingSubtotal > 0
+    ? Math.round(invTaxableAmount * (invTaxRate / 100) * 100) / 100
+    : Number(inv.tax) || 0;
+  const invTotalDisplay = invBillingSubtotal > 0
+    ? Math.round((invTaxableAmount + invGstAmount) * 100) / 100
+    : Number(inv.totalAmount) || 0;
   const invGstLabel = invTaxRate > 0 ? `GST (${invTaxRate}%):` : "GST:";
   const labelX = 146;
   const valueX = marginRight - 4;
@@ -2027,17 +2305,17 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   // Only bottom-pin when on same page as items; on a fresh page, draw from top
   const totalsY = invTotalsOnNewPage ? 20 : Math.max(invFinalY + 12, invPinnedY);
 
-  // Right: totals box
+  // Right: totals box — Subtotal + Discount + GST + Total Amount
   doc.setFillColor(244, 246, 250);
   doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, invBoxH, 2, 2, "F");
 
   let ity = totalsY;
   doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.setFont(PDF_FONT, "normal");
   doc.text("Subtotal:", labelX, ity);
-  doc.text(fmtMoneyTotal(invCurrency, Number(inv.subtotal)), valueX, ity, { align: "right" });
+  doc.text(fmtMoneyTotal(invCurrency, invSubtotalDisplay), valueX, ity, { align: "right" });
   ity += 7;
   if (invDocDiscount > 0) {
-    const invDiscPct = Number(inv.subtotal) > 0 ? Math.round(invDocDiscount / Number(inv.subtotal) * 1000) / 10 : 0;
+    const invDiscPct = invSubtotalDisplay > 0 ? Math.round(invDocDiscount / invSubtotalDisplay * 1000) / 10 : 0;
     const invDiscLabel = invDiscPct > 0 ? `Discount (${invDiscPct}%):` : "Discount:";
     doc.setTextColor(180, 0, 0);
     doc.text(invDiscLabel, labelX, ity);
@@ -2046,14 +2324,14 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     ity += 7;
   }
   doc.text(invGstLabel, labelX, ity);
-  doc.text(fmtMoneyTotal(invCurrency, Number(inv.tax)), valueX, ity, { align: "right" });
+  doc.text(fmtMoneyTotal(invCurrency, invGstAmount), valueX, ity, { align: "right" });
   ity += 3;
   doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
   doc.line(labelX, ity, marginRight, ity);
   ity += 7;
   doc.setFont(PDF_FONT, "bold"); doc.setFontSize(9.5); doc.setTextColor(24, 33, 47);
   doc.text("Total Amount:", labelX, ity);
-  doc.text(fmtMoneyTotal(invCurrency, Number(inv.totalAmount)), valueX, ity, { align: "right" });
+  doc.text(fmtMoneyTotal(invCurrency, invTotalDisplay), valueX, ity, { align: "right" });
 
   // Left: bank details + T&C inline (same Y, left of totals)
   renderInlineDocInfo(doc, invBlocks, marginLeft, totalsY, 125, FOOTER_RESERVE);
@@ -2077,6 +2355,80 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
     }
   }
 
+  if (invTimesheetEntries.length > 0) {
+    doc.addPage();
+    doc.setFont(PDF_FONT, "bold");
+    doc.setFontSize(15);
+    doc.setTextColor(24, 33, 47);
+    doc.text("TIMESHEET DETAILS", marginLeft, 20);
+    doc.setFont(PDF_FONT, "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(80, 80, 80);
+    doc.text(`Invoice No: ${inv.invNumber}`, marginLeft, 27);
+    doc.text(`Timesheet Reference No: ${invTimesheet.timesheetNo || (inv as any).timesheetReferenceNo || "—"}`, marginLeft, 33);
+    const snapshotWorkLocation = String(invTimesheet.workLocation || "");
+    if (snapshotWorkLocation) doc.text(`Worksite: ${snapshotWorkLocation}`, marginLeft, 39);
+
+    const attendanceRows = invTimesheetEntries.map((entry: any) => {
+      const scaled = scaleEntryHours({
+        workFrom: entry.workFrom || entry.workDate || invTimesheet.workFrom,
+        workTo: entry.workTo || entry.workDate || invTimesheet.workTo,
+        workDate: entry.workDate || invTimesheet.workFrom,
+        dayType: entry.dayType || "",
+        normalHours: entry.normalHours || "0",
+        overtimeHours: entry.overtimeHours || "0",
+        days: entry.days,
+      });
+      const normalPerDay = Number(entry.normalHours) || 0;
+      const overtimePerDay = Number(entry.overtimeHours) || 0;
+      const normalTotal = normalPerDay * scaled.days;
+      const overtimeTotal = overtimePerDay * scaled.days;
+      return [
+        String(entry.employeeLabel || entry.employeeId || "—"),
+        fmtDate(entry.workFrom || entry.workDate || invTimesheet.workFrom || ""),
+        fmtDate(entry.workTo || entry.workDate || invTimesheet.workTo || ""),
+        String(entry.workLocation || invTimesheet.workLocation || "—"),
+        String(entry.timeIn || "—"),
+        String(entry.timeOut || "—"),
+        String(scaled.days),
+        fmtNum(normalPerDay),
+        fmtNum(overtimePerDay),
+        fmtNum(normalTotal),
+        fmtNum(overtimeTotal),
+        String(entry.dayType || "—"),
+        fmtNum(normalTotal + overtimeTotal),
+      ];
+    });
+    (doc as any).autoTable({
+      startY: snapshotWorkLocation ? 45 : 39,
+      head: [[
+        "Employee", "Work From", "Work To", "Worksite", "Clock In", "Clock Out",
+        "Days", "Normal / day", "OT / day", "Normal Total", "OT Total", "Day Type", "Total Hours",
+      ]],
+      body: attendanceRows,
+      theme: "striped",
+      styles: { font: PDF_FONT, fontSize: 5.8, cellPadding: 1, overflow: "linebreak", valign: "middle" },
+      headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 5.8 },
+      alternateRowStyles: { fillColor: [245, 247, 249] },
+      columnStyles: {
+        0: { cellWidth: 25 },
+        1: { cellWidth: 13 },
+        2: { cellWidth: 13 },
+        3: { cellWidth: 18 },
+        4: { cellWidth: 11 },
+        5: { cellWidth: 11 },
+        6: { cellWidth: 8, halign: "right" },
+        7: { cellWidth: 12, halign: "right" },
+        8: { cellWidth: 10, halign: "right" },
+        9: { cellWidth: 13, halign: "right" },
+        10: { cellWidth: 11, halign: "right" },
+        11: { cellWidth: 13 },
+        12: { cellWidth: 11, halign: "right" },
+      },
+      margin: { left: marginLeft, right: 14, top: 12, bottom: FOOTER_RESERVE },
+      rowPageBreak: "avoid",
+    });
+  }
 
   buildDocFooter(doc, "Invoice");
   if (options?.returnBase64) return doc.output("datauristring").split(",")[1];
@@ -2462,6 +2814,7 @@ export async function generateAPAgingReport_PDF(
 export interface TBPDFRow {
   code: string; name: string; type: string;
   totalDebit: number; totalCredit: number;
+  openingDebit?: number; openingCredit?: number;
   openingBalance?: number; closingBalance?: number; balance: number;
 }
 const TB_TYPE_ORDER = ["asset", "liability", "equity", "revenue", "expense"];
@@ -2486,7 +2839,7 @@ export async function generateTrialBalance_PDF(
 
   drawAccountingHeader(doc, logo, "TRIAL BALANCE", `Period: ${periodStr}`, balanced ? "Status: Balanced ✓" : "Status: Out of balance", info);
 
-  const fmtSigned = (n: number) => Math.abs(n) < 0.005 ? "—" : n < 0 ? `(${fmtNum(Math.abs(n))})` : fmtNum(n);
+  const fmtSigned = (n: number) => Math.abs(n) < 0.005 ? "—" : `${fmtNum(Math.abs(n))} ${n > 0 ? "Dr" : "Cr"}`;
   const rowActive = (r: TBPDFRow) =>
     r.totalDebit > 0.005 || r.totalCredit > 0.005
     || Math.abs(r.openingBalance || 0) > 0.005
@@ -2502,16 +2855,17 @@ export async function generateTrialBalance_PDF(
     // Section header row (full width via colSpan trick — we'll style it)
     tableBody.push([`— ${TB_TYPE_LABEL[type].toUpperCase()} —`, "", "", "", "", ""]);
     typeRows.forEach(r => {
+      const openingBal = r.openingBalance ?? ((r.openingDebit || 0) - (r.openingCredit || 0));
       tableBody.push([
         r.code, r.name,
-        fmtSigned(r.openingBalance || 0),
+        fmtSigned(openingBal),
         r.totalDebit > 0.005 ? fmtNum(r.totalDebit) : "—",
         r.totalCredit > 0.005 ? fmtNum(r.totalCredit) : "—",
         fmtSigned(r.closingBalance ?? r.balance),
       ]);
     });
   });
-  const grandOpening = rows.reduce((s, r) => s + (r.openingBalance || 0), 0);
+  const grandOpening = rows.reduce((s, r) => s + (r.openingBalance ?? ((r.openingDebit || 0) - (r.openingCredit || 0))), 0);
   const grandClosing = rows.reduce((s, r) => s + (r.closingBalance ?? r.balance), 0);
   // Grand total row
   tableBody.push([
@@ -2532,11 +2886,11 @@ export async function generateTrialBalance_PDF(
     alternateRowStyles: { fillColor: [245, 247, 249] },
     styles: { cellPadding: 3, font: PDF_FONT },
     columnStyles: {
-      0: { cellWidth: 22 }, 1: { cellWidth: "auto" as const },
-      2: { halign: "right" as const, cellWidth: 42 },
+      0: { cellWidth: 20 }, 1: { cellWidth: "auto" as const },
+      2: { halign: "right" as const, cellWidth: 40 },
       3: { halign: "right" as const, cellWidth: 36 },
       4: { halign: "right" as const, cellWidth: 36 },
-      5: { halign: "right" as const, cellWidth: 42 },
+      5: { halign: "right" as const, cellWidth: 40 },
     },
     didParseCell: (data: any) => {
       if (data.section !== "body") return;
@@ -2691,8 +3045,8 @@ const BOX_LABELS_PDF: Record<number, string> = {
   1: "Total value of standard-rated supplies",
   2: "Total value of zero-rated supplies",
   3: "Total value of exempt supplies",
-  4: "Total value of taxable purchases",
-  5: "Total value of out-of-scope supplies",
+  4: "Total value of (1) + (2) + (3)",
+  5: "Total value of taxable purchases",
   6: "Output tax due",
   7: "Less: Input tax and refunds claimed",
   8: "Net GST to be paid / claimed",
@@ -2731,8 +3085,8 @@ export async function generateGstF7_PDF(
   doc.text(`GST Reg. No.: ${data.company.gstRegistrationNo || "—"}   GST Rate: ${data.gstRate}%`, mL + 4, sY + 10);
 
   const sections = [
-    { label: "PART I — VALUE OF SUPPLIES", boxes: [1, 2, 3, 5] },
-    { label: "PART II — PURCHASES & IMPORTS", boxes: [4] },
+    { label: "PART I — VALUE OF SUPPLIES", boxes: [1, 2, 3, 4] },
+    { label: "PART II — PURCHASES & IMPORTS", boxes: [5] },
     { label: "PART III — GST COMPUTATION", boxes: [6, 7, 8] },
   ];
 
@@ -2993,8 +3347,8 @@ interface F5PDFData {
 }
 
 const F5_PARTS = [
-  { part: "PART I — DECLARATION OF TOTAL VALUE OF SUPPLIES", boxes: [1, 2, 3, 5] },
-  { part: "PART II — DECLARATION OF TOTAL VALUE OF PURCHASES AND IMPORTS", boxes: [4] },
+  { part: "PART I — DECLARATION OF TOTAL VALUE OF SUPPLIES", boxes: [1, 2, 3, 4] },
+  { part: "PART II — DECLARATION OF TOTAL VALUE OF PURCHASES AND IMPORTS", boxes: [5] },
   { part: "PART III — GST COMPUTATION", boxes: [6, 7, 8] },
 ] as const;
 
@@ -3002,8 +3356,8 @@ const F5_BOX_LABELS: Record<number, string> = {
   1: "Total value of standard-rated supplies",
   2: "Total value of zero-rated supplies",
   3: "Total value of exempt supplies",
-  4: "Total value of taxable purchases and expenses",
-  5: "Total value of out-of-scope supplies",
+  4: "Total value of (1) + (2) + (3)",
+  5: "Total value of taxable purchases",
   6: "Output tax due",
   7: "Less: Input tax and refunds claimed",
   8: "Net GST to be paid to / claimed from Comptroller",
@@ -3333,6 +3687,234 @@ export async function generateCashFlow_PDF(
   buildDocFooter(doc, "Cash Flow Statement");
   if (options?.returnBase64) return doc.output("datauristring").split(",")[1];
   doc.save(`CashFlow_${data.period.from}_to_${data.period.to}.pdf`);
+}
+
+// ── Income & Expenses PDF ─────────────────────────────────────────────────────
+export interface IncomeExpensesPDFData {
+  period: { from: string | null; to: string | null };
+  totalIncome: number;
+  totalExpenses: number;
+  netProfit: number;
+  cashReceived: number;
+  bankReceived: number;
+  cashPayments: number;
+  bankPayments: number;
+  openingBalance: number;
+  closingBalance: number;
+  incomeByCategory: { category: string; amount: number }[];
+  expenseByCategory: { category: string; amount: number }[];
+  incomeAccounts?: { code: string; name: string; category: string; amount: number }[];
+  expenseAccounts?: { code: string; name: string; category: string; amount: number }[];
+  monthlySeries: { month: string; income: number; expense: number; net: number }[];
+}
+
+export async function generateIncomeExpenses_PDF(
+  company: Company | null | undefined,
+  data: IncomeExpensesPDFData,
+  options?: { returnBase64?: boolean },
+): Promise<string | void> {
+  await ensurePdfFonts();
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  attachPdfFonts(doc);
+  const mL = 14;
+  const info = companyToInfo(company);
+  const logo = await getLogoData(getLogoUrl(company));
+  const periodStr =
+    data.period.from && data.period.to
+      ? `${fmtDate(data.period.from)} – ${fmtDate(data.period.to)}`
+      : "All periods";
+
+  drawAccountingHeader(doc, logo, "INCOME & EXPENSES", `Period: ${periodStr}`, "From posted ledger entries (SGD)", info);
+
+  const fmtBs = (n: number) => {
+    const s = fmtNum(Math.abs(n));
+    return n < 0 ? `(${s})` : s;
+  };
+
+  const summaryBody: any[][] = [
+    ["Total Income", fmtBs(data.totalIncome)],
+    ["Total Expenses", fmtBs(data.totalExpenses)],
+    [data.netProfit >= 0 ? "Net Profit" : "Net Loss", fmtBs(data.netProfit)],
+    ["Cash Received", fmtBs(data.cashReceived)],
+    ["Bank Received", fmtBs(data.bankReceived)],
+    ["Cash Payments", fmtBs(data.cashPayments)],
+    ["Bank Payments", fmtBs(data.bankPayments)],
+    ["Opening Cash & Bank", fmtBs(data.openingBalance)],
+    ["Closing Cash & Bank", fmtBs(data.closingBalance)],
+  ];
+
+  (doc as any).autoTable({
+    startY: 64,
+    head: [["Summary", "Amount (SGD)"]],
+    body: summaryBody,
+    theme: "striped",
+    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: "bold", fontSize: 8.5, font: PDF_FONT },
+    bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255], font: PDF_FONT },
+    alternateRowStyles: { fillColor: [245, 247, 249] },
+    styles: { cellPadding: 3, font: PDF_FONT },
+    columnStyles: {
+      0: { cellWidth: "auto" as const },
+      1: { halign: "right" as const, cellWidth: 42 },
+    },
+    didParseCell: (d: any) => {
+      if (d.section !== "body") return;
+      if (d.row.index === 2) {
+        d.cell.styles.fillColor = [37, 99, 235];
+        d.cell.styles.textColor = [255, 255, 255];
+        d.cell.styles.fontStyle = "bold";
+      }
+    },
+    margin: { top: 20, left: mL, right: 14, bottom: FOOTER_RESERVE },
+  });
+
+  let y = ((doc as any).lastAutoTable?.finalY || 90) + 8;
+
+  const incomeAccts = data.incomeAccounts || [];
+  const expenseAccts = data.expenseAccounts || [];
+  const coaBody: any[][] = [
+    ["— CHART OF ACCOUNTS —", "", "", ""],
+    ...incomeAccts.map((a) => [a.code, a.name, `Income · ${a.category}`, fmtBs(a.amount)]),
+    ...expenseAccts.map((a) => [a.code, a.name, `Expense · ${a.category}`, fmtBs(a.amount)]),
+    ...(incomeAccts.length === 0 && expenseAccts.length === 0 ? [["—", "No account activity", "", "—"]] : []),
+    ["— INCOME BY CATEGORY —", "", "", ""],
+    ...data.incomeByCategory.map((r) => ["", r.category, "Income", fmtBs(r.amount)]),
+    ...(data.incomeByCategory.length === 0 ? [["", "No income", "", "—"]] : []),
+    ["— EXPENSE BY CATEGORY —", "", "", ""],
+    ...data.expenseByCategory.map((r) => ["", r.category, "Expense", fmtBs(r.amount)]),
+    ...(data.expenseByCategory.length === 0 ? [["", "No expenses", "", "—"]] : []),
+  ];
+
+  (doc as any).autoTable({
+    startY: y,
+    head: [["Code", "Account / Category", "Type", "Amount (SGD)"]],
+    body: coaBody,
+    theme: "striped",
+    headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, font: PDF_FONT },
+    bodyStyles: { fontSize: 9, valign: "top", fillColor: [255, 255, 255], font: PDF_FONT },
+    alternateRowStyles: { fillColor: [245, 247, 249] },
+    styles: { cellPadding: 2.5, font: PDF_FONT },
+    columnStyles: {
+      0: { cellWidth: 22 },
+      1: { cellWidth: "auto" as const },
+      2: { cellWidth: 36 },
+      3: { halign: "right" as const, cellWidth: 36 },
+    },
+    didParseCell: (d: any) => {
+      if (d.section !== "body") return;
+      const c0 = String(d.row.cells[0]?.raw ?? "");
+      if (c0.startsWith("—") && c0.endsWith("—")) {
+        d.cell.styles.fillColor = [237, 240, 245];
+        d.cell.styles.fontStyle = "bold";
+        d.cell.styles.fontSize = 8;
+      }
+    },
+    margin: { top: 20, left: mL, right: 14, bottom: FOOTER_RESERVE },
+  });
+
+  if (data.monthlySeries.length > 0) {
+    y = ((doc as any).lastAutoTable?.finalY || y) + 8;
+    const monthBody = data.monthlySeries.map((m) => {
+      const [yy, mm] = m.month.split("-");
+      const label = new Date(Number(yy), Number(mm) - 1, 1).toLocaleDateString("en-SG", {
+        month: "short",
+        year: "numeric",
+      });
+      return [label, fmtBs(m.income), fmtBs(m.expense), fmtBs(m.net)];
+    });
+
+    (doc as any).autoTable({
+      startY: y,
+      head: [["Month", "Income", "Expenses", "Net"]],
+      body: monthBody,
+      theme: "striped",
+      headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, font: PDF_FONT },
+      bodyStyles: { fontSize: 9, valign: "top", fillColor: [255, 255, 255], font: PDF_FONT },
+      alternateRowStyles: { fillColor: [245, 247, 249] },
+      styles: { cellPadding: 2.5, font: PDF_FONT },
+      columnStyles: {
+        0: { cellWidth: 40 },
+        1: { halign: "right" as const },
+        2: { halign: "right" as const },
+        3: { halign: "right" as const },
+      },
+      margin: { top: 20, left: mL, right: 14, bottom: FOOTER_RESERVE },
+    });
+  }
+
+  buildDocFooter(doc, "Income & Expenses Report");
+  if (options?.returnBase64) return doc.output("datauristring").split(",")[1];
+  const stamp = data.period.to || data.period.from || "all";
+  doc.save(`Income_Expenses_${stamp}.pdf`);
+}
+
+/** Generic tabular Income & Expenses report PDF (full detail for a named report). */
+export async function generateIeNamedReport_PDF(
+  company: Company | null | undefined,
+  opts: {
+    title: string;
+    period: { from: string | null; to: string | null };
+    columns: string[];
+    rows: (string | number)[][];
+    filename?: string;
+    landscape?: boolean;
+    summaryLines?: { label: string; value: string }[];
+  },
+  options?: { returnBase64?: boolean },
+): Promise<string | void> {
+  await ensurePdfFonts();
+  const doc = new jsPDF({
+    orientation: opts.landscape ? "landscape" : "portrait",
+    unit: "mm",
+    format: "a4",
+  });
+  attachPdfFonts(doc);
+  const mL = 14;
+  const info = companyToInfo(company);
+  const logo = await getLogoData(getLogoUrl(company));
+  const periodStr =
+    opts.period.from && opts.period.to
+      ? `${fmtDate(opts.period.from)} – ${fmtDate(opts.period.to)}`
+      : "All periods";
+
+  drawAccountingHeader(doc, logo, opts.title.toUpperCase(), `Period: ${periodStr}`, "From posted ledger entries (SGD)", info);
+
+  let startY = 64;
+  if (opts.summaryLines?.length) {
+    (doc as any).autoTable({
+      startY,
+      head: [["Summary", "Amount"]],
+      body: opts.summaryLines.map((s) => [s.label, s.value]),
+      theme: "striped",
+      headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: "bold", fontSize: 8.5, font: PDF_FONT },
+      bodyStyles: { fontSize: 9, fillColor: [255, 255, 255], font: PDF_FONT },
+      alternateRowStyles: { fillColor: [245, 247, 249] },
+      styles: { cellPadding: 2.5, font: PDF_FONT },
+      columnStyles: { 1: { halign: "right" as const, cellWidth: 42 } },
+      margin: { top: 20, left: mL, right: 14, bottom: FOOTER_RESERVE },
+    });
+    startY = ((doc as any).lastAutoTable?.finalY || startY) + 6;
+  }
+
+  const body = opts.rows.length
+    ? opts.rows.map((r) => r.map((c) => String(c ?? "")))
+    : [opts.columns.map((_, i) => (i === 0 ? "No data for this period" : ""))];
+
+  (doc as any).autoTable({
+    startY,
+    head: [opts.columns],
+    body,
+    theme: "striped",
+    headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 7.5, font: PDF_FONT },
+    bodyStyles: { fontSize: opts.landscape ? 7 : 8.5, valign: "top", fillColor: [255, 255, 255], font: PDF_FONT },
+    alternateRowStyles: { fillColor: [245, 247, 249] },
+    styles: { cellPadding: 2, font: PDF_FONT, overflow: "linebreak" },
+    margin: { top: 20, left: mL, right: 14, bottom: FOOTER_RESERVE },
+  });
+
+  buildDocFooter(doc, opts.title);
+  if (options?.returnBase64) return doc.output("datauristring").split(",")[1];
+  const stamp = opts.period.to || opts.period.from || "all";
+  doc.save(opts.filename || `${opts.title.replace(/\s+/g, "_")}_${stamp}.pdf`);
 }
 
 // ── Credit Note PDF ───────────────────────────────────────────────────────────

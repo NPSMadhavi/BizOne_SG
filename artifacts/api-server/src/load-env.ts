@@ -53,6 +53,12 @@ function isHostOwnedKey(key: string): boolean {
 const PREFER_FILE_KEYS = new Set([
   "VEDA_GATEWAY_URL",
   "VEDA_API_KEY",
+  "AGENT_ENGINE_URL",
+  "AGENT_ENGINE_API_KEY",
+  "AGENT_ENGINE_TIMEOUT_MS",
+  "VEDA_LLM_MODEL",
+  "VEDA_MODEL",
+  "VEDA_STT_ENGINE",
   "AI_INTEGRATIONS_OPENAI_API_KEY",
   "AI_INTEGRATIONS_OPENAI_BASE_URL",
   "OPENAI_API_KEY",
@@ -113,12 +119,19 @@ export function loadLocalEnv(): void {
     }
 
     if (PREFER_FILE_KEYS.has(key)) {
+      const fileWins =
+        key === "VEDA_GATEWAY_URL" ||
+        key === "VEDA_API_KEY" ||
+        key === "VEDA_LLM_MODEL" ||
+        key === "VEDA_MODEL" ||
+        key === "VEDA_STT_ENGINE";
       if (
+        fileWins ||
         current === undefined ||
         current === "" ||
         looksLikeSecretPlaceholder(current)
       ) {
-        process.env[key] = value;
+        if (value !== "") process.env[key] = value;
       }
       continue;
     }
@@ -129,6 +142,37 @@ export function loadLocalEnv(): void {
       process.env[key] = value;
     }
   }
+
+  // artifacts/api-server/.env is the file colleagues edit (gateway, key, model).
+  // It wins over the repo-root .env. Root fills any key the server file omits.
+  // Also accept colleague aliases (BIZONE_*, QWEN_MODEL) and common typos.
+  const apiServerEnv = path.resolve(here, "..", ".env");
+  const repoRootEnv = path.resolve(here, "..", "..", "..", ".env");
+  const apiParsed = parseEnvFile(apiServerEnv);
+  const rootParsed = parseEnvFile(repoRootEnv);
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = apiParsed[key] || rootParsed[key] || process.env[key];
+      if (value && String(value).trim()) return String(value).trim();
+    }
+    return "";
+  };
+  const gateway = pick(
+    "VEDA_GATEWAY_URL",
+    "BIZONE_GATEWAY_URL",
+    "BIZONE_GATEWAY_URL_GATEWAY_URL",
+    "GATEWAY_URL",
+  );
+  const apiKey = pick("VEDA_API_KEY", "BIZONE_API_KEY", "GATEWAY_API_KEY");
+  const model = pick("VEDA_LLM_MODEL", "VEDA_MODEL", "QWEN_MODEL", "VEDA_LLM_MODE", "LLM_MODEL");
+  const sttEngine = pick("VEDA_STT_ENGINE", "STT_ENGINE", "WHISPER_ENGINE");
+  if (gateway) process.env.VEDA_GATEWAY_URL = gateway.replace(/\/$/, "");
+  if (apiKey) process.env.VEDA_API_KEY = apiKey;
+  if (model) {
+    process.env.VEDA_LLM_MODEL = model;
+    process.env.VEDA_MODEL = model;
+  }
+  if (sttEngine) process.env.VEDA_STT_ENGINE = sttEngine;
 }
 
 loadLocalEnv();

@@ -1,4 +1,4 @@
-import { pgTable, serial, text, integer, decimal, timestamp, jsonb, boolean } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, decimal, timestamp, jsonb, boolean, smallint } from "drizzle-orm/pg-core";
 import { companiesTable } from "./companies";
 
 export const vendorInvoicesTable = pgTable("vendor_invoices", {
@@ -27,6 +27,7 @@ export const vendorInvoicesTable = pgTable("vendor_invoices", {
   discountAmount: decimal("discount_amount", { precision: 15, scale: 2 }).notNull().default("0"),
   expenseAccountId: integer("expense_account_id"),
   salesPerson: text("sales_person"),
+  manpowerDetails: jsonb("manpower_details"),
   // Optional line-items payload (WMS / stock receive flows)
   items: jsonb("items").notNull().default([]),
   subtotal: decimal("subtotal", { precision: 15, scale: 2 }).notNull().default("0"),
@@ -43,6 +44,9 @@ export const vendorInvoicesTable = pgTable("vendor_invoices", {
   createdBy: integer("created_by").notNull(),
   attachmentPath: text("attachment_path"),
   attachmentName: text("attachment_name"),
+  /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
+  isDeleted: smallint("is_deleted").notNull().default(0),
+
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

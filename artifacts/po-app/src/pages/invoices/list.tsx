@@ -1,11 +1,13 @@
-import { useState, useMemo } from "react";
+import { useDocNav } from "@/lib/doc-nav";
+import { useEffect, useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useListInvoices, getListInvoicesQueryKey } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Link, useLocation, useSearch } from "wouter";
+import { Link, useSearch, useLocation } from "wouter";
+import { filterDocsByManpowerScope, isManpowerPath } from "@/lib/doc-manpower";
 import { Search, Plus, ArrowRight, MailCheck, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { fmtDate } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,6 +22,8 @@ import { generateInvoice_PDF } from "@/lib/pdf";
 import { generateInvoicePdfSmart } from "@/lib/report-designer/api";
 import { deliveryOrderAttachmentNames, deliveryOrderPdfAttachments, deliveryOrdersForInvoice, markDeliveryOrdersSent } from "@/lib/invoice-delivery-order-email";
 import { formatCurrency as formatCurrencySafe } from "@/lib/currencies";
+import { isoInBounds } from "@/lib/date-range";
+import { useWorkingYearBounds } from "@/components/financial-year-controls";
 
 function SentToCell({ emailSentTo }: { emailSentTo?: string | null }) {
   if (!emailSentTo) return <span className="text-muted-foreground">—</span>;
@@ -61,11 +65,17 @@ type FilterMode = "all" | "q1" | "q2" | "q3" | "q4" | "custom";
 const ACTIVE_STATUSES = new Set(["confirmed", "sent", "draft", "partial"]);
 
 export default function InvoiceList() {
-  const [, setLocation] = useLocation();
+  const { setLocation, href } = useDocNav();
+  const [location] = useLocation();
+  const manpowerScope = isManpowerPath(location);
   const searchString = useSearch();
   const [searchTerm, setSearchTerm] = useState("");
   const [filterMode, setFilterMode] = useState<FilterMode>("all");
+  const workingYear = useWorkingYearBounds();
   const [filterYear, setFilterYear] = useState(new Date().getFullYear());
+  useEffect(() => {
+    if (workingYear.active) setFilterYear(workingYear.year);
+  }, [workingYear.active, workingYear.year]);
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const { selectedCompany } = useAuth();
@@ -82,14 +92,23 @@ export default function InvoiceList() {
     query: { queryKey: getListInvoicesQueryKey() },
   });
 
-  const currentYear = new Date().getFullYear();
+  const scopedDocs = useMemo(
+    () => filterDocsByManpowerScope(docs as any[], manpowerScope),
+    [docs, manpowerScope],
+  );
+
+  const currentYear = Math.max(new Date().getFullYear(), workingYear.year);
 
   // Apply date filter using issueDate (falls back to createdAt)
   const filteredByDate = useMemo(() => {
-    if (filterMode === "all") return docs;
+    if (filterMode === "all") {
+      return workingYear.active
+        ? scopedDocs.filter((d) => isoInBounds((d as any).issueDate || d.createdAt, workingYear.from, workingYear.to))
+        : scopedDocs;
+    }
     if (filterMode === "custom") {
-      if (!customFrom && !customTo) return docs;
-      return docs.filter(d => {
+      if (!customFrom && !customTo) return scopedDocs;
+      return scopedDocs.filter(d => {
         const dateStr = ((d as any).issueDate || d.createdAt || "").slice(0, 10);
         if (!dateStr) return false;
         if (customFrom && dateStr < customFrom) return false;
@@ -99,17 +118,17 @@ export default function InvoiceList() {
     }
     const qIdx = ["q1", "q2", "q3", "q4"].indexOf(filterMode);
     const months = QUARTERS[qIdx].months;
-    return docs.filter(d => {
+    return scopedDocs.filter(d => {
       const dateStr = (d as any).issueDate || d.createdAt;
       if (!dateStr) return false;
       const date = new Date(dateStr);
       return date.getFullYear() === filterYear && months.includes(date.getMonth());
     });
-  }, [docs, filterMode, filterYear, customFrom, customTo]);
+  }, [scopedDocs, filterMode, filterYear, customFrom, customTo, workingYear.active, workingYear.from, workingYear.to]);
 
   // Search on top of date filter
-  const getPartyName = (d: (typeof docs)[number]) => d.customerName || "";
-  const bulk = useBulkPartyEmail<(typeof docs)[number]>({ allDocs: docs, dateFiltered: filteredByDate, getPartyName });
+  const getPartyName = (d: (typeof scopedDocs)[number]) => d.customerName || "";
+  const bulk = useBulkPartyEmail<(typeof scopedDocs)[number]>({ allDocs: scopedDocs, dateFiltered: filteredByDate, getPartyName });
 
   const filtered = useMemo(() =>
     filteredByDate.filter(d => {
@@ -150,7 +169,7 @@ export default function InvoiceList() {
       if (["cancelled", "void"].includes(d.status)) continue;
       const c = (d as any).currency || "SGD";
       if (!byCurrency[c]) byCurrency[c] = { total: 0, outstanding: 0 };
-      byCurrency[c].total += Number(d.totalAmount);
+      byCurrency[c].total += Number((d as any).netTotalAmount ?? d.totalAmount);
       byCurrency[c].outstanding += Number((d as any).balance ?? 0);
     }
     return Object.entries(byCurrency).sort((a, b) => b[1].total - a[1].total);
@@ -180,10 +199,15 @@ export default function InvoiceList() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">Invoices</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">
+            {manpowerScope ? "Tax Invoice" : "Invoices"}
+          </h1>
         </div>
-        <Link href="/invoices/new">
-          <Button className="gap-2"><Plus className="h-4 w-4" />Create Invoice</Button>
+        <Link href={href("/invoices/new")}>
+          <Button className="gap-2">
+            <Plus className="h-4 w-4" />
+            {manpowerScope ? "Create Tax Invoice" : "Create Invoice"}
+          </Button>
         </Link>
       </div>
 
@@ -194,7 +218,7 @@ export default function InvoiceList() {
             onClick={() => setFilterMode("all")}
             className={`px-3 py-1.5 text-sm rounded-md font-medium transition-colors ${filterMode === "all" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"}`}
           >
-            All Time
+            {workingYear.active ? workingYear.label : "All Time"}
           </button>
           {QUARTERS.map((q) => {
             const key = q.label.toLowerCase() as FilterMode;
@@ -402,7 +426,23 @@ export default function InvoiceList() {
                       </td>
                       <td className="px-6 py-4 font-medium">{fmtDate((doc as any).issueDate || doc.createdAt)}</td>
                       <td className="px-6 py-4 font-medium">{doc.customerName}</td>
-                      <td className="px-6 py-4 font-medium">{fmt(Number(doc.totalAmount), (doc as any).currency || "SGD")}</td>
+                      <td className="px-6 py-4 font-medium">
+                        {(() => {
+                          const cur = (doc as any).currency || "SGD";
+                          const cnAmt = Number((doc as any).creditNoteAmount ?? 0);
+                          const netAmt = Number((doc as any).netTotalAmount ?? doc.totalAmount);
+                          return cnAmt > 0 ? (
+                            <div>
+                              <div>{fmt(netAmt, cur)}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                Orig: {fmt(Number(doc.totalAmount), cur)} − CN: {fmt(cnAmt, cur)}
+                              </div>
+                            </div>
+                          ) : (
+                            fmt(Number(doc.totalAmount), cur)
+                          );
+                        })()}
+                      </td>
                       <td className="px-6 py-4 font-medium">
                         {isSettled
                           ? <span className="text-muted-foreground">—</span>

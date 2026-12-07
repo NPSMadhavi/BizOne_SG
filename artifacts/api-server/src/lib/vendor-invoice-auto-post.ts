@@ -18,9 +18,12 @@
  */
 
 import { db, accountsTable, journalEntriesTable, journalLinesTable, vendorInvoicesTable } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
-import { ensureAccountsSeeded } from "./accounts-seed.js";
+import { eq, and, sql } from "drizzle-orm";
+import { ensureAccountsSeeded, ensureNamedAccount } from "./accounts-seed.js";
 import { assertPeriodWritable } from "./financial-year.js";
+import { toSgd, toSgdFixed } from "./exchange-rate.js";
+
+const COST_OF_SERVICES = { code: "5010", name: "Cost of Services", type: "expense", subType: "cost_of_sales", isSystem: false };
 
 async function getAccountByCode(companyId: number, code: string) {
   const [acct] = await db.select()
@@ -35,31 +38,70 @@ async function getAccountById(id: number) {
   return acct ?? null;
 }
 
+function isManpowerDetails(value: unknown): boolean {
+  return !!value && typeof value === "object" && Object.keys(value as object).length > 0;
+}
+
 async function resolveVendorDebitAccount(pi: {
   id: number;
   companyId: number;
   expenseAccountId?: number | null;
   items?: Array<{ stockItemId?: number | null }> | null;
+  manpowerDetails?: unknown;
 }) {
   if (pi.expenseAccountId) {
     const chosen = await getAccountById(pi.expenseAccountId);
     if (chosen) return chosen;
   }
   let items = pi.items;
-  if (!items) {
-    const [row] = await db.select({ items: vendorInvoicesTable.items })
+  let manpowerDetails = pi.manpowerDetails;
+  if (items == null || manpowerDetails === undefined) {
+    const [row] = await db.select({
+      items: vendorInvoicesTable.items,
+      manpowerDetails: vendorInvoicesTable.manpowerDetails,
+    })
       .from(vendorInvoicesTable)
       .where(and(eq(vendorInvoicesTable.id, pi.id), eq(vendorInvoicesTable.companyId, pi.companyId)))
       .limit(1);
-    items = (row?.items as Array<{ stockItemId?: number | null }> | null) ?? null;
+    if (items == null) items = (row?.items as Array<{ stockItemId?: number | null }> | null) ?? null;
+    if (manpowerDetails === undefined) manpowerDetails = row?.manpowerDetails ?? null;
   }
   const hasStock = Array.isArray(items) && items.some((item) => Number(item?.stockItemId) > 0);
   if (hasStock) {
     const inventory = await getAccountByCode(pi.companyId, "1200");
     if (inventory) return inventory;
   }
+  if (isManpowerDetails(manpowerDetails)) {
+    const services = await ensureNamedAccount(pi.companyId, COST_OF_SERVICES);
+    if (services) return services;
+  }
   return await getAccountByCode(pi.companyId, "5000")
     ?? await getAccountByCode(pi.companyId, "1200");
+}
+
+/** Move already-posted manpower vendor invoices off Cost of Goods Sold. */
+export async function repointManpowerVendorCostOfServices(companyId: number): Promise<void> {
+  try {
+    const services = await ensureNamedAccount(companyId, COST_OF_SERVICES);
+    const cogs = await getAccountByCode(companyId, "5000");
+    if (!services || !cogs || services.id === cogs.id) return;
+    await db.execute(sql`
+      UPDATE journal_lines AS jl
+      SET account_id = ${services.id}
+      FROM journal_entries AS je
+      INNER JOIN vendor_invoices AS vi
+        ON vi.id = je.ref_id AND vi.company_id = je.company_id
+      WHERE jl.journal_entry_id = je.id
+        AND jl.account_id = ${cogs.id}
+        AND je.company_id = ${companyId}
+        AND je.ref_type = 'vendor_invoice'
+        AND vi.manpower_details IS NOT NULL
+        AND vi.manpower_details::text NOT IN ('null', '{}', '""')
+        AND (vi.expense_account_id IS NULL OR vi.expense_account_id = ${cogs.id})
+    `);
+  } catch {
+    /* missing tables on an older tenant must not block the journal screen */
+  }
 }
 
 // ── Vendor Invoice Created ────────────────────────────────────────────────────
@@ -76,6 +118,8 @@ export async function postVendorInvoiceJE(
     gstTreatment?: string;
     expenseAccountId?: number | null;
     items?: Array<{ stockItemId?: number | null }> | null;
+    currency?: string | null;
+    exchangeRate?: string | number | null;
   },
   userId: number,
   log?: any,
@@ -103,9 +147,12 @@ export async function postVendorInvoiceJE(
     return;
   }
 
-  const total    = parseFloat(String(pi.totalAmount));
-  const gst      = parseFloat(String(pi.gstAmount ?? "0"));
-  const net      = total - gst;
+  const cur = pi.currency;
+  const fx = pi.exchangeRate;
+  // Ledger always in SGD for financial statements
+  const total    = toSgd(pi.totalAmount, cur, fx);
+  const gst      = toSgd(pi.gstAmount ?? "0", cur, fx);
+  const net      = parseFloat((total - gst).toFixed(2));
   const isSR     = !pi.gstTreatment || pi.gstTreatment === "standard_rated";
   const desc     = `Vendor PI ${pi.piNumber} — ${pi.vendorName}`;
 
@@ -154,66 +201,22 @@ export async function postVendorInvoiceJE(
 export async function reverseVendorInvoiceJE(
   piId: number,
   companyId: number,
-  piNumber: string,
-  vendorName: string,
-  userId: number,
+  _piNumber: string,
+  _vendorName: string,
+  _userId: number,
   log?: any,
 ): Promise<void> {
   try {
-    // Ensure COA/journals exist on older tenants before touching them.
     await ensureAccountsSeeded(companyId);
-
-    const [original] = await db.select()
-      .from(journalEntriesTable)
-      .where(and(
-        eq(journalEntriesTable.companyId, companyId),
-        eq(journalEntriesTable.refType, "vendor_invoice"),
-        eq(journalEntriesTable.refId, piId),
-      ))
-      .limit(1);
-
-    if (!original || original.status === "reversed") return;
-
-    const [existingReversal] = await db.select({ id: journalEntriesTable.id })
-      .from(journalEntriesTable)
-      .where(eq(journalEntriesTable.reversalOfId, original.id))
-      .limit(1);
-    if (existingReversal) return;
-
-    const originalLines = await db.select()
-      .from(journalLinesTable)
-      .where(eq(journalLinesTable.journalEntryId, original.id));
-
-    const [reversal] = await db.insert(journalEntriesTable).values({
+    const { removeJournalEntriesForRef } = await import("./journal-entry-remove.js");
+    await removeJournalEntriesForRef({
       companyId,
-      entryDate:   new Date().toISOString().split("T")[0],
-      description: `VOID — Vendor PI ${piNumber} — ${vendorName}`,
-      refType:     "vendor_invoice",
-      refId:       piId,
-      refNumber:   piNumber,
-      status:      "posted",
-      reversalOfId: original.id,
-      createdBy:   userId,
-    }).returning();
-
-    if (originalLines.length > 0) {
-      await db.insert(journalLinesTable).values(
-        originalLines.map(l => ({
-          journalEntryId: reversal.id,
-          accountId:      l.accountId,
-          description:    `REVERSAL: ${l.description ?? ""}`,
-          debit:          l.credit,
-          credit:         l.debit,
-        })),
-      );
-    }
-
-    await db.update(journalEntriesTable)
-      .set({ status: "reversed" })
-      .where(eq(journalEntriesTable.id, original.id));
+      refType: "vendor_invoice",
+      refId: piId,
+      log,
+    });
   } catch (err) {
-    // Missing journals / accounts on incomplete tenants must not block delete.
-    if (log) log.warn({ err, piNumber }, "vendor-invoice-auto-post: reversal skipped (non-fatal)");
+    if (log) log.warn({ err, piId }, "vendor-invoice-auto-post: remove JE skipped (non-fatal)");
   }
 }
 
@@ -227,6 +230,8 @@ export async function postPaymentJE(
     paymentDate: string;
     amount: number | string;
     reference?: string | null;
+    currency?: string | null;
+    exchangeRate?: string | number | null;
   },
   piNumber: string,
   vendorName: string,
@@ -254,7 +259,8 @@ export async function postPaymentJE(
     return;
   }
 
-  const amount = parseFloat(String(payment.amount)).toFixed(2);
+  // Ledger is SGD-only — convert document-currency payment amounts
+  const amount = toSgdFixed(payment.amount, payment.currency, payment.exchangeRate);
   const ref    = payment.reference ? ` (Ref: ${payment.reference})` : "";
   const desc   = `Payment — Vendor PI ${piNumber} — ${vendorName}${ref}`;
 
@@ -284,67 +290,27 @@ export async function postPaymentJE(
 export async function reversePaymentJE(
   paymentId: number,
   companyId: number,
-  piNumber: string,
-  vendorName: string,
-  userId: number,
+  _piNumber: string,
+  _vendorName: string,
+  _userId: number,
   log?: any,
 ): Promise<void> {
-  const [original] = await db.select()
-    .from(journalEntriesTable)
-    .where(and(
-      eq(journalEntriesTable.companyId, companyId),
-      eq(journalEntriesTable.refType, "vendor_payment"),
-      eq(journalEntriesTable.refId, paymentId),
-    ))
-    .limit(1);
-
-  if (!original || original.status === "reversed") return;
-
-  const [existingReversal] = await db.select({ id: journalEntriesTable.id })
-    .from(journalEntriesTable)
-    .where(eq(journalEntriesTable.reversalOfId, original.id))
-    .limit(1);
-  if (existingReversal) return;
-
-  const originalLines = await db.select()
-    .from(journalLinesTable)
-    .where(eq(journalLinesTable.journalEntryId, original.id));
-
-  try {
-    const [reversal] = await db.insert(journalEntriesTable).values({
-      companyId,
-      entryDate:    new Date().toISOString().split("T")[0],
-      description:  `REVERSAL: Payment — Vendor PI ${piNumber}`,
-      refType:      "vendor_payment",
-      refId:        paymentId,
-      refNumber:    piNumber,
-      status:       "posted",
-      reversalOfId: original.id,
-      createdBy:    userId,
-    }).returning();
-
-    await db.insert(journalLinesTable).values(
-      originalLines.map(l => ({
-        journalEntryId: reversal.id,
-        accountId:      l.accountId,
-        description:    `REVERSAL: ${l.description ?? ""}`,
-        debit:          l.credit,
-        credit:         l.debit,
-      }))
-    );
-
-    await db.update(journalEntriesTable)
-      .set({ status: "reversed" })
-      .where(eq(journalEntriesTable.id, original.id));
-  } catch (err) {
-    if (log) log.error({ err }, "vendor-invoice-auto-post: payment reversal failed (non-fatal)");
-  }
+  const { removeJournalEntriesForRef } = await import("./journal-entry-remove.js");
+  await removeJournalEntriesForRef({
+    companyId,
+    refType: "vendor_payment",
+    refId: paymentId,
+    log,
+  });
 }
 
 /** Post journal entries for vendor invoices that were saved without one. */
 export async function backfillVendorInvoiceJEs(companyId: number, userId: number, log?: any): Promise<number> {
   const rows = await db.select().from(vendorInvoicesTable)
-    .where(eq(vendorInvoicesTable.companyId, companyId));
+    .where(and(
+      eq(vendorInvoicesTable.companyId, companyId),
+      sql`COALESCE(${vendorInvoicesTable.isDeleted}, 0) = 0`,
+    ));
 
   let posted = 0;
   for (const pi of rows) {
@@ -356,6 +322,7 @@ export async function backfillVendorInvoiceJEs(companyId: number, userId: number
         eq(journalEntriesTable.companyId, companyId),
         eq(journalEntriesTable.refType, "vendor_invoice"),
         eq(journalEntriesTable.refId, pi.id),
+        sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
       ))
       .limit(1);
     if (before.length > 0) continue;
@@ -371,6 +338,8 @@ export async function backfillVendorInvoiceJEs(companyId: number, userId: number
         gstTreatment: pi.gstTreatment ?? undefined,
         expenseAccountId: pi.expenseAccountId,
         items: (pi.items as Array<{ stockItemId?: number | null }> | null) ?? null,
+        currency: pi.currency,
+        exchangeRate: (pi as any).exchangeRate,
       }, userId, log);
       posted++;
     } catch (err) {

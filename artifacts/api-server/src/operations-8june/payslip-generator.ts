@@ -91,6 +91,7 @@ export interface PayslipData {
   netPay: number;
   employerCpf: number;
   otherDeductions: number;
+  employeeSignatureSvg?: string | null;
 }
 
 function formatPayslipMonthShort(month: number, year: number): string {

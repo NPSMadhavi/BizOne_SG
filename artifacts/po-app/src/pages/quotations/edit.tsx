@@ -2,7 +2,8 @@ import { useState, useEffect, useRef, Fragment } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useParams, useLocation } from "wouter";
+import { useParams } from "wouter";
+import { useDocNav } from "@/lib/doc-nav";
 import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { useGetQuotation, useUpdateQuotation, getGetQuotationQueryKey, useGetSettings, getGetSettingsQueryKey } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,6 +11,7 @@ import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
 import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
+import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -29,13 +31,16 @@ import { Trash2, Save, ArrowLeft, Eye, Lock, Plus, Layers, AlignLeft, AlignCente
 import { cn, plainText } from "@/lib/utils";
 import type { FieldErrors } from "react-hook-form";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
-import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField } from "@/components/issue-date-field";
+import { DeliveryDateField } from "@/components/delivery-date-field";
+import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
+import { blankManpowerLine, emptyManpowerDetails, manpowerDetailsSchema, ManpowerCustomerExtraFields, ManpowerLineItemsTable, ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard, quotationLineAmount } from "@/components/manpower-quotation-fields";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { generateQuotation_PDF } from "@/lib/pdf";
 import { useAuth } from "@/contexts/auth-context";
+import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSalesPersons } from "@/hooks/use-sales-persons";
 import { CURRENCIES, normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
@@ -47,6 +52,7 @@ const itemSchema = z.object({
   description: z.coerce.string(),
   qty: z.coerce.number().min(0).default(1),
   uom: z.string().default(""),
+  hours: z.string().optional().default(""),
   unitPrice: z.coerce.number().min(0),
   discount: z.coerce.number().min(0).max(100).default(0),
   isFoc: z.boolean().default(false),
@@ -75,12 +81,14 @@ const schema = z.object({
   discountAmount: z.coerce.number().min(0).default(0),
   isPrivate: z.boolean().default(false),
   items: z.array(itemSchema).min(1),
+  manpowerDetails: manpowerDetailsSchema.optional(),
 });
 
 export default function QuotationEdit() {
   const params = useParams();
   const id = Number(params.id);
-  const [, setLocation] = useLocation();
+  const { location, setLocation } = useDocNav();
+  const isManpower = location.split("?")[0].startsWith("/manpower/");
   const { toast } = useToast();
   const { selectedCompany } = useAuth();
   const queryClient = useQueryClient();
@@ -100,6 +108,12 @@ export default function QuotationEdit() {
   const { data: doc } = useGetQuotation(id, {
     query: { queryKey: getGetQuotationQueryKey(id), enabled: !!id },
   });
+  const attachment = useVoucherAttachment({
+    label: "Upload Sales Quotation",
+    storedPath: (doc as any)?.attachmentPath,
+    storedName: (doc as any)?.attachmentName,
+    viewHref: id ? `/api/quotations/${id}/attachment` : undefined,
+  });
 
   const { data: docSettings } = useGetSettings({
     query: { queryKey: getGetSettingsQueryKey() },
@@ -114,6 +128,7 @@ export default function QuotationEdit() {
       currency: "SGD", status: "draft", tax: 9,
       discountAmount: 0,
       isPrivate: false,
+      manpowerDetails: { ...emptyManpowerDetails },
       items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
     },
   });
@@ -152,10 +167,11 @@ export default function QuotationEdit() {
         tax: derivedTaxPct,
         discountAmount: Number((doc as any).discountAmount) || 0,
         isPrivate: (doc as any).isPrivate ?? false,
+        manpowerDetails: { ...emptyManpowerDetails, ...((doc as any).manpowerDetails || {}) },
         items: items.length > 0 ? items.map((i: any) => (
           i.type === "section"
             ? { type: "section" as const, sectionLabel: i.sectionLabel || "", sectionAlign: i.sectionAlign || "left", partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }
-            : { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: String(i.partNumber ?? ""), description: String(i.description ?? ""), qty: Number(i.qty) || 1, uom: i.uom || "", unitPrice: Number(i.unitPrice) || 0, discount: Number(i.discount) || 0, isFoc: !!(i as any).isFoc, itemImage: (i as any).itemImage || "" }
+            : { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: String(i.partNumber ?? ""), description: String(i.description ?? ""), qty: Number(i.qty) || 1, hours: String(i.hours ?? ""), uom: i.uom || "", unitPrice: Number(i.unitPrice) || 0, discount: Number(i.discount) || 0, isFoc: !!(i as any).isFoc, itemImage: (i as any).itemImage || "" }
         )) : [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
       });
       // Derive discount percentage from saved flat amount so the % input is
@@ -164,17 +180,31 @@ export default function QuotationEdit() {
       if (docDiscAmt > 0) {
         const subtot = items
           .filter((i: any) => i.type !== "section")
-          .reduce((s: number, i: any) => s + (Number(i.qty) || 0) * (Number(i.unitPrice) || 0) * (1 - (Number(i.discount) || 0) / 100), 0);
+          .reduce((s: number, i: any) => s + quotationLineAmount(i), 0);
         if (subtot > 0) setDiscountPct(parseFloat((docDiscAmt / subtot * 100).toFixed(2)));
       }
       initialized.current = true;
     }
   }, [doc]);
 
-  const { fields, append, remove, insert } = useFieldArray({ control: form.control, name: "items" });
+  const { fields, append, remove, insert, update } = useFieldArray({ control: form.control, name: "items" });
   const updateMutation = useUpdateQuotation();
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas ? 0 : Number(form.watch("tax") ?? 0);
+
+  useEffect(() => {
+    if (isOverseas) {
+      form.setValue("tax", 0);
+      return;
+    }
+    const effective = getEffectiveCompanyGstRate(selectedCompany, docSettings);
+    if (effective === 0) {
+      form.setValue("tax", 0);
+    } else {
+      const current = Number(form.getValues("tax") ?? 0);
+      if (!current) form.setValue("tax", effective);
+    }
+  }, [isOverseas]);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -206,7 +236,7 @@ export default function QuotationEdit() {
   const rawCurrency = form.watch("currency") || "SGD";
   const currency = normalizeCurrency(rawCurrency);
 
-  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + (Number(i.qty) || 0) * (Number(i.unitPrice) || 0) * (1 - (Number(i.discount) || 0) / 100), 0);
+  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + quotationLineAmount(i), 0);
   const discountAmt = form.watch("discountAmount") || 0;
   const taxableAmount = subtotal - discountAmt;
   const [discountPct, setDiscountPct] = useState(0);
@@ -249,19 +279,36 @@ export default function QuotationEdit() {
     setIsSubmitting(true);
     const filledItems = values.items.filter(i => {
       if ((i as any).type === "section") return plainText((i as any).sectionLabel) !== "";
-      return plainText(i.partNumber) !== "" || plainText(i.description) !== "";
+      return plainText(i.partNumber) !== "" || plainText(i.description) !== "" || (isManpower && Number(i.unitPrice) > 0);
     });
     const realItems = filledItems.filter((i: any) => i.type !== "section");
-    if (realItems.length === 0) {
+    if (realItems.length === 0 && !isManpower) {
       toast({ title: "Error", description: "At least one line item required.", variant: "destructive" });
       setIsSubmitting(false);
       return;
+    }
+    if (isManpower && realItems.length === 0) {
+      const md: any = values.manpowerDetails || {};
+      const designation = String(md.designation || md.employeeNames || "Manpower").trim() || "Manpower";
+      const rate = Number(md.customerRate || md.customerBillingRates?.[0]?.rate || 0) || 0;
+      const workers = Number(md.workers) > 0 ? Number(md.workers) : (Array.isArray(md.employeeIds) && md.employeeIds.length ? md.employeeIds.length : 1);
+      const seedLine = blankManpowerLine({
+        designation,
+        workers: String(workers),
+        hours: String(md.hours || ""),
+        billingType: md.billingType || "Hourly",
+        customerRate: String(rate || md.customerRate || ""),
+        supplierRate: String(md.supplierRate || ""),
+      });
+      values.items = [seedLine];
+      filledItems.length = 0;
+      filledItems.push(seedLine as any);
     }
     const itemsWithAmount = filledItems.map(i => {
       if ((i as any).type === "section") return { type: "section", sectionLabel: (i as any).sectionLabel || "", sectionAlign: (i as any).sectionAlign || "left" };
       const disc = Number(i.discount) || 0;
       const partNumber = plainText(i.partNumber);
-      return { ...i, partNumber, discount: disc, isFoc: !!(i as any).isFoc, amount: (i.qty * i.unitPrice * (1 - disc / 100)).toFixed(2) };
+      return { ...i, partNumber, discount: disc, isFoc: !!(i as any).isFoc, amount: quotationLineAmount({ ...i, discount: disc }).toFixed(2) };
     });
     const isCancelled = values.status === "cancelled";
     const today = new Date().toISOString().split("T")[0];
@@ -274,7 +321,9 @@ export default function QuotationEdit() {
         : openPreview
           ? "confirmed"
           : values.status;
-    updateMutation.mutate({ id, data: { ...values, status: newStatus, discountAmount: values.discountAmount, items: itemsWithAmount } as any }, {
+    const payload: any = { ...values, status: newStatus, discountAmount: values.discountAmount, items: itemsWithAmount, ...attachment.payload };
+    payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
+    updateMutation.mutate({ id, data: payload }, {
       onSuccess: async (saved: any) => {
         if (saved?.status) form.setValue("status", saved.status as any);
         await queryClient.refetchQueries({ queryKey: getGetQuotationQueryKey(id) });
@@ -418,7 +467,7 @@ export default function QuotationEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
                           type="customer"
@@ -427,6 +476,7 @@ export default function QuotationEdit() {
                             form.setValue("customerAddress", c.fullAddress);
                             form.setValue("customerContact", c.contactPerson);
                             form.setValue("customerContactEmail", c.contactEmail);
+                            if (c.phone) form.setValue("manpowerDetails.phone", c.phone);
                             if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
                             if (c.currency) {
                               form.setValue("currency", c.currency);
@@ -474,6 +524,7 @@ export default function QuotationEdit() {
                     </FormItem>
                   )} />
                 </div>
+                {isManpower ? <ManpowerCustomerExtraFields control={form.control} /> : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
@@ -483,6 +534,7 @@ export default function QuotationEdit() {
                     </FormItem>
                   )} />
                 </div>
+                )}
               </CardContent>
             </Card>
 
@@ -491,11 +543,11 @@ export default function QuotationEdit() {
                 <CardTitle className="text-lg">Quotation Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${isManpower ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem>
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Quotation Date" />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Quotation Date" hideHints />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -504,11 +556,10 @@ export default function QuotationEdit() {
                     <FormItem>
                       <FormLabel>Quotation Valid Upto <span className="text-destructive">*</span></FormLabel>
                       <FormControl>
-                        <Input
-                          type="date"
+                        <SyncBridgeDatePicker
                           value={field.value || ""}
-                          min={form.watch("issueDate") || undefined}
                           onChange={field.onChange}
+                          placeholder="DD/MM/YYYY"
                         />
                       </FormControl>
                       <p className="text-[11px] text-muted-foreground">
@@ -517,6 +568,29 @@ export default function QuotationEdit() {
                       <FormMessage />
                     </FormItem>
                   )} />
+                  {isManpower && (
+                    <>
+                      <FormField control={form.control} name="manpowerDetails.serviceStartDate" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Service Start Date</FormLabel>
+                          <FormControl>
+                            <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
+                      <FormField control={form.control} name="manpowerDetails.serviceEndDate" render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Service End Date</FormLabel>
+                          <FormControl>
+                            <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )} />
+                    </>
+                  )}
+                  {!isManpower && (
                   <FormField control={form.control} name="paymentTerms" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Payment Terms</FormLabel>
@@ -524,6 +598,8 @@ export default function QuotationEdit() {
                       <FormMessage />
                     </FormItem>
                   )} />
+                  )}
+                  {!isManpower && (
                   <FormField control={form.control} name="status" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Status</FormLabel>
@@ -538,8 +614,40 @@ export default function QuotationEdit() {
                       </select>
                     </FormItem>
                   )} />
+                  )}
                 </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {!isManpower && (
+                <div className="flex flex-wrap items-end gap-2">
+                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                  <FormItem className="w-fit">
+                    <FormLabel>Delivery Date</FormLabel>
+                    <FormControl>
+                      <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} nowrap />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={form.control} name="isPrivate" render={({ field }) => (
+                  <FormItem className="w-fit shrink-0">
+                    <FormLabel>Private Document</FormLabel>
+                    <div className="flex h-10 w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2.5">
+                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <p className="whitespace-nowrap text-xs text-muted-foreground">Only you &amp; admins</p>
+                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                    </div>
+                  </FormItem>
+                )} />
+                </div>
+                )}
+                {isManpower && (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.7fr)_minmax(0,0.9fr)_minmax(0,1.8fr)]">
+                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel>Payment Terms</FormLabel>
+                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Private Document</FormLabel>
@@ -550,29 +658,47 @@ export default function QuotationEdit() {
                       </div>
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                    <FormItem className="sm:col-span-2">
-                      <FormLabel>Delivery Date</FormLabel>
-                      <FormControl><DeliveryDateField value={field.value} onChange={field.onChange} allowCustomText={false} /></FormControl>
-                      <FormMessage />
+                  {isManpower && (
+                  <FormField control={form.control} name="status" render={({ field }) => (
+                    <FormItem className="md:col-span-3">
+                      <FormLabel>Status</FormLabel>
+                      <select
+                        value={field.value}
+                        onChange={e => field.onChange(e.target.value)}
+                        className="flex h-10 w-full max-w-xs rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-1 text-sm shadow-none focus:outline-none focus:ring-1 focus:ring-ring"
+                      >
+                        <option value="draft">Draft</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
                     </FormItem>
                   )} />
+                  )}
                 </div>
+                )}
               </CardContent>
             </Card>
+
+
+            {isManpower && (
+              <ManpowerCustomerBillingRatesCard control={form.control} />
+            )}
           </div>
 
+          {!isManpower && (
           <Card className="overflow-hidden">
             <CardHeader className="pb-4 bg-muted/20 border-b">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <CardTitle className="text-lg">Line Items</CardTitle>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
-                    <Plus className="h-3 w-3" /> Add Item
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
+                    <Plus className="h-3 w-3" /> {isManpower ? "Add Row" : "Add Item"}
                   </Button>
+                  {!isManpower && (
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
+                  )}
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportQtOpen(true)}>
                     <Copy className="h-3 w-3" /> Import from Quotation
                   </Button>
@@ -587,18 +713,19 @@ export default function QuotationEdit() {
  checked={isOverseas}
  onCheckedChange={(v) => {
                         setIsOverseas(v);
-                        form.setValue("tax", v ? 0 : (docSettings?.gstRate ?? 0));
+                        form.setValue("tax", v ? 0 : getEffectiveCompanyGstRate(selectedCompany, docSettings));
                       }}
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm text-muted-foreground">GST:</span>
-                    <span className="text-sm font-medium">{taxPercent}%</span>
+                    <span className="text-sm font-medium">{isOverseas ? "0%" : `${taxPercent}%`}</span>
                   </div>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-0">
+              {isManpower ? <ManpowerLineItemsTable control={form.control} fields={fields} remove={remove} currency={currency} formatAmount={fmt} /> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/30 text-xs text-muted-foreground uppercase border-b">
@@ -749,6 +876,7 @@ export default function QuotationEdit() {
                   </tbody>
                 </table>
               </div>
+              )}
               <div className="border-t bg-muted/20 p-4 flex justify-end">
                 <div className="w-72 space-y-2 text-sm">
                   <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{fmt(subtotal)}</span></div>
@@ -788,10 +916,12 @@ export default function QuotationEdit() {
               </div>
             </CardContent>
           </Card>
+          )}
 
           <Card>
             <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
             <CardContent className="space-y-4">
+              {!isManpower && (
               <FormField control={form.control} name="notes" render={({ field }) => (
                 <FormItem>
                   <FormLabel>Internal Notes</FormLabel>
@@ -799,10 +929,13 @@ export default function QuotationEdit() {
                   <FormMessage />
                 </FormItem>
               )} />
+              )}
               
               <DocumentAdditionalInfoFields control={form.control} />
             </CardContent>
           </Card>
+
+          {attachment.node}
 
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation(`/quotations/${id}`)}>Cancel</Button>

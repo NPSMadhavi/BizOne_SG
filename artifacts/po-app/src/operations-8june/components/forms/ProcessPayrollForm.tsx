@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -28,10 +28,9 @@ import {
   derivePayrollMonthYear,
   getLastCompletedPayPeriod,
   normalizePayPeriodFromDate,
-  isPayPeriodEligibleForProcessing,
-  PAYROLL_CURRENT_MONTH_ERROR,
-  isPayPeriodDateDisabled,
+  payPeriodForFinancialYear,
 } from "@/operations-8june/lib/payroll-batch-utils";
+import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import {
   payrollCancelButtonClass,
   payrollFormLabelClass,
@@ -39,8 +38,19 @@ import {
 } from "@/operations-8june/lib/payroll-ui";
 import { ModalSectionHeader } from "@/operations-8june/components/forms/FormModalShell";
 import { EmployeeCombobox } from "@/operations-8june/components/forms/EmployeeCombobox";
-import { Calculator, User, BookOpen, Check } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Calculator, User, Check } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  deploymentEmployees,
+  loadDeployments,
+} from "@/pages/manpower/deployment-store";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import {
@@ -113,9 +123,16 @@ function formatCurrency(amount: number) {
 }
 
 function buildEmployeePreview(config: any, employee: any): SyncBridgePayrollPreview & { monthlySalary: number } {
-  const baseSalary = parseFloat(config.baseSalary) || 0;
   const allowances = config.allowances || {};
   const deductions = config.deductions || {};
+  const hourlyNormalPay = Number(allowances.hourlyNormalPay) || 0;
+  const perHourCharge = Number(allowances.perHourCharge) || 0;
+  const workingDays = Number(allowances.normalWorkingDays) || 0;
+  const baseSalary = hourlyNormalPay > 0
+    ? Math.round(hourlyNormalPay * 100) / 100
+    : perHourCharge > 0 && workingDays > 0
+      ? Math.round(perHourCharge * workingDays * 100) / 100
+      : parseFloat(config.baseSalary) || 0;
   const otFromConfig =
     Number(allowances.overtime) ||
     (parseFloat(config.overtimeRate || "0") || 0) * (parseFloat(config.hourlyRate || "0") || 0);
@@ -169,6 +186,12 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     queryKey: ["/api/payroll/records"],
   });
 
+  const { data: customers = [] } = useQuery<any[]>({
+    queryKey: ["/api/customers"],
+  });
+  const [customerId, setCustomerId] = useState("");
+  const customerSyncedForEmployee = useRef<number | null>(null);
+
   const { data: allAccounts = [] } = useQuery<any[]>({
     queryKey: ["accounts"],
     queryFn: async () => {
@@ -195,6 +218,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     }
   }, [expenseAccounts, expenseAccountId]);
 
+  const workingYear = useWorkingYearBounds();
   const form = useForm<ProcessPayrollFormData>({
     resolver: zodResolver(processPayrollSchema),
     defaultValues: {
@@ -202,6 +226,13 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       ...getLastCompletedPayPeriod(),
     },
   });
+
+  useEffect(() => {
+    if (!workingYear.from || !workingYear.to) return;
+    const period = payPeriodForFinancialYear(workingYear.from, workingYear.to);
+    form.setValue("payPeriodStart", period.payPeriodStart);
+    form.setValue("payPeriodEnd", period.payPeriodEnd);
+  }, [workingYear.from, workingYear.to, form]);
 
   const employeeId = form.watch("employeeId");
   const payPeriodStart = form.watch("payPeriodStart");
@@ -226,6 +257,70 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       })
       .filter(Boolean) as Array<{ config: any; employee: any }>;
   }, [activeConfigs, employees]);
+
+  const [deploymentTick, setDeploymentTick] = useState(0);
+  useEffect(() => {
+    const refresh = () => setDeploymentTick((n) => n + 1);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  const deploymentLinks = useMemo(() => {
+    void deploymentTick;
+    const rows = loadDeployments().filter((row) => row.side === "customer");
+    const customerToEmployees = new Map<string, Set<number>>();
+    const employeeToCustomers = new Map<number, Set<string>>();
+    for (const row of rows) {
+      const partyKey = String(row.partyId || "").trim();
+      if (!partyKey) continue;
+      for (const person of deploymentEmployees(row)) {
+        const employeeKey = Number(person.id);
+        if (!Number.isFinite(employeeKey)) continue;
+        if (!customerToEmployees.has(partyKey)) customerToEmployees.set(partyKey, new Set());
+        customerToEmployees.get(partyKey)!.add(employeeKey);
+        if (!employeeToCustomers.has(employeeKey)) employeeToCustomers.set(employeeKey, new Set());
+        employeeToCustomers.get(employeeKey)!.add(partyKey);
+      }
+    }
+    return { customerToEmployees, employeeToCustomers };
+  }, [deploymentTick]);
+
+  useEffect(() => {
+    customerSyncedForEmployee.current = null;
+  }, [deploymentTick]);
+
+  const scopedPairs = useMemo(() => {
+    if (!customerId) return activeConfigEmployeePairs;
+    const ids = deploymentLinks.customerToEmployees.get(String(customerId)) || new Set<number>();
+    return activeConfigEmployeePairs.filter(({ employee }) => ids.has(Number(employee.id)));
+  }, [activeConfigEmployeePairs, customerId, deploymentLinks]);
+
+  const scopedConfigs = useMemo(
+    () => scopedPairs.map(({ config }) => config),
+    [scopedPairs],
+  );
+
+  const handleCustomerChange = (id: string) => {
+    setCustomerId(id);
+    const ids = [...(deploymentLinks.customerToEmployees.get(String(id)) || new Set<number>())];
+    const current = Number(form.getValues("employeeId"));
+    if (current === ALL_EMPLOYEES_ID) return;
+    if (!id) return;
+    if (!current || !ids.includes(current)) {
+      const matched = activeConfigEmployeePairs.filter(({ employee }) =>
+        ids.includes(Number(employee.id)),
+      );
+      form.setValue(
+        "employeeId",
+        matched.length === 1 ? Number(matched[0].employee.id) : (undefined as unknown as number),
+        { shouldDirty: true, shouldValidate: matched.length === 1 },
+      );
+    }
+  };
 
   const openProcessedDialog = (data: ProcessPayrollFormData, mode: ProcessedDialogMode) => {
     setPendingFormData(data);
@@ -266,11 +361,46 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     }
   }, [employeeId, employees, activeConfigs]);
 
+  useEffect(() => {
+    const id = Number(employeeId);
+    if (!employeeId || id === ALL_EMPLOYEES_ID || customers.length === 0) return;
+    if (customerSyncedForEmployee.current === id) return;
+    customerSyncedForEmployee.current = id;
+    const partyIds = deploymentLinks.employeeToCustomers.get(id);
+    const assigned = partyIds
+      ? customers.filter((customer: any) => partyIds.has(String(customer.id)))
+      : [];
+    if (assigned.length === 1) {
+      setCustomerId(String(assigned[0].id));
+      return;
+    }
+    if (assigned.length > 1) {
+      setCustomerId((current) =>
+        assigned.some((customer: any) => String(customer.id) === current) ? current : "",
+      );
+      return;
+    }
+    setCustomerId("");
+  }, [employeeId, customers, deploymentLinks]);
+
+  const customerChoices = useMemo(() => {
+    const id = Number(employeeId);
+    if (employeeId && id !== ALL_EMPLOYEES_ID) {
+      const partyIds = deploymentLinks.employeeToCustomers.get(id);
+      if (!partyIds || partyIds.size === 0) return [];
+      return customers.filter((customer: any) => partyIds.has(String(customer.id)));
+    }
+    const deployed = customers.filter((customer: any) =>
+      deploymentLinks.customerToEmployees.has(String(customer.id)),
+    );
+    return deployed.length > 0 ? deployed : customers;
+  }, [employeeId, customers, deploymentLinks]);
+
   const calculationPreview = useMemo((): PreviewView | null => {
     if (isAllEmployees) {
-      if (activeConfigEmployeePairs.length === 0) return null;
+      if (scopedPairs.length === 0) return null;
 
-      const previews = activeConfigEmployeePairs.map(({ config, employee }) =>
+      const previews = scopedPairs.map(({ config, employee }) =>
         buildEmployeePreview(config, employee)
       );
 
@@ -312,7 +442,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       employeeCount: 1,
       ratesMixed: false,
     };
-  }, [isAllEmployees, activeConfigEmployeePairs, payrollConfig, selectedEmployee]);
+  }, [isAllEmployees, scopedPairs, payrollConfig, selectedEmployee]);
 
   const processPayrollMutation = useMutation({
     mutationFn: async (
@@ -322,14 +452,18 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       }
     ) => {
       if (Number(data.employeeId) === ALL_EMPLOYEES_ID) {
-        if (activeConfigs.length === 0) {
-          throw new Error("No active payroll configurations found");
+        if (scopedConfigs.length === 0) {
+          throw new Error(
+            customerId
+              ? "No payroll is set up for this customer's employees."
+              : "No active payroll configurations found",
+          );
         }
         const chosenExpId = (expenseAccountId && expenseAccountId !== "none") ? Number(expenseAccountId) : null;
         const result = await batchProcessPayrollForPeriod(
           data.payPeriodStart,
           data.payPeriodEnd,
-          activeConfigs.map((c: any) => Number(c.id)),
+          scopedConfigs.map((c: any) => Number(c.id)),
           {
             forceOverwrite: data.forceOverwrite === true,
             processScope: data.processScope,
@@ -454,7 +588,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
   const onSubmit = (data: ProcessPayrollFormData) => {
     if (Number(data.employeeId) === ALL_EMPLOYEES_ID) {
       const status = resolveBatchPayrollStatus(
-        activeConfigs,
+        scopedConfigs,
         payrollRecords,
         data.payPeriodStart,
         data.payPeriodEnd
@@ -493,7 +627,12 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       data.payPeriodEnd
     );
 
-    if (existingRecord) {
+    // Add Payroll saves a draft/pending month snapshot — that is NOT Process Payroll yet.
+    const existingStatus = String((existingRecord as any)?.status || "").toLowerCase();
+    const isFinalized =
+      !!existingRecord && (existingStatus === "processed" || existingStatus === "paid");
+
+    if (isFinalized) {
       openProcessedDialog(
         data,
         hasPayrollDataChanged(config, existingRecord, 0) ? "overwrite" : "no-changes"
@@ -502,20 +641,14 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     }
 
     setPendingFormData(data);
-    processPayrollMutation.mutate(data);
+    processPayrollMutation.mutate({
+      ...data,
+      forceOverwrite: existingRecord ? true : data.forceOverwrite,
+    });
   };
 
   const handleProcessClick = () => {
     const values = form.getValues();
-
-    if (!isPayPeriodEligibleForProcessing(values.payPeriodStart, values.payPeriodEnd)) {
-      toast({
-        title: "Payroll not allowed",
-        description: PAYROLL_CURRENT_MONTH_ERROR,
-        variant: "destructive",
-      });
-      return;
-    }
 
     if (values.employeeId === undefined || values.employeeId === null || Number.isNaN(Number(values.employeeId))) {
       toast({
@@ -530,7 +663,9 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
       toast({
         title: "Payroll not calculated",
         description: isAllEmployees
-          ? "No active payroll configurations found for employees."
+          ? customerId
+            ? "No payroll is set up for this customer's employees."
+            : "No active payroll configurations found for employees."
           : "Please select an employee to calculate payroll first.",
         variant: "destructive",
       });
@@ -554,8 +689,14 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     if (Number(formData.employeeId) === ALL_EMPLOYEES_ID) {
       if (processedDialogMode === "pending") {
         processPayrollMutation.mutate({ ...formData, processScope: "pending" });
+      } else if (processedDialogMode === "overwrite") {
+        processPayrollMutation.mutate({ ...formData, forceOverwrite: true, processScope: "changed" });
       }
       return;
+    }
+
+    if (processedDialogMode === "overwrite") {
+      processPayrollMutation.mutate({ ...formData, forceOverwrite: true });
     }
   };
 
@@ -573,10 +714,12 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     {
       id: ALL_EMPLOYEES_ID,
       name: "All Employees",
-      employeeId: `${activeConfigEmployeePairs.length} active`,
-      designation: "Process payroll for everyone",
+      employeeId: customerId ? `${scopedPairs.length} assigned` : `${scopedPairs.length} active`,
+      designation: customerId
+        ? "Process payroll for everyone on this customer"
+        : "Process payroll for everyone",
     },
-    ...activeConfigEmployeePairs.map(({ config, employee }) => ({
+    ...scopedPairs.map(({ config, employee }) => ({
       id: Number(config.employeeId),
       name: employee.name,
       employeeId: employee.employeeId,
@@ -591,13 +734,16 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
   const rateEmployerLabel = calculationPreview?.ratesMixed
     ? "—"
     : `${calculationPreview?.employerRate ?? 0}%`;
+  const isHourlyPreview =
+    !isAllEmployees
+    && String(selectedEmployee?.workType || "") === "hourly";
 
   return (
     <>
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
         <div className="lg:col-span-2 min-w-0 max-w-2xl">
           <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-8 [&_input:not([type=checkbox]):not([type=radio])]:rounded-lg [&_input:not([type=checkbox]):not([type=radio])]:border-[#E5E7EB] [&_input:not([type=checkbox]):not([type=radio])]:bg-[#F8FAFC] [&_input:not([type=checkbox]):not([type=radio])]:shadow-none [&_textarea]:rounded-lg [&_textarea]:border-[#E5E7EB] [&_textarea]:bg-[#F8FAFC] [&_textarea]:shadow-none [&_[role=combobox]]:rounded-lg [&_[role=combobox]]:border-[#E5E7EB] [&_[role=combobox]]:bg-[#F8FAFC] [&_[role=combobox]]:shadow-none">
+            <form onSubmit={(event) => { event.preventDefault(); }} className="space-y-8 [&_input:not([type=checkbox]):not([type=radio])]:rounded-lg [&_input:not([type=checkbox]):not([type=radio])]:border-[#E5E7EB] [&_input:not([type=checkbox]):not([type=radio])]:bg-[#F8FAFC] [&_input:not([type=checkbox]):not([type=radio])]:shadow-none [&_textarea]:rounded-lg [&_textarea]:border-[#E5E7EB] [&_textarea]:bg-[#F8FAFC] [&_textarea]:shadow-none [&_[role=combobox]]:rounded-lg [&_[role=combobox]]:border-[#E5E7EB] [&_[role=combobox]]:bg-[#F8FAFC] [&_[role=combobox]]:shadow-none">
               <section className="space-y-4">
                 <ModalSectionHeader icon={User} title="Employee & Pay Period" />
                 <div className="space-y-4 max-w-2xl">
@@ -622,8 +768,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                     />
 
                     <div className="space-y-1.5">
-                      <FormLabel className={cn(payrollFormLabelClass, "flex items-center gap-1.5")}>
-                        <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                      <FormLabel className={payrollFormLabelClass}>
                         Expense Account (GL)
                       </FormLabel>
                       {(() => {
@@ -692,15 +837,11 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                                 </Command>
                               </PopoverContent>
                             </Popover>
-                            {selectedAccount ? (
-                              <p className="text-xs text-emerald-700 flex items-center gap-1">
-                                ✓ Will auto-post: DR {selectedAccount.name} / CR Staff Salaries Payable
-                              </p>
-                            ) : (
+                            {!selectedAccount ? (
                               <p className="text-xs text-muted-foreground">
                                 — None (no journal entry will be posted)
                               </p>
-                            )}
+                            ) : null}
                           </>
                         );
                       })()}
@@ -718,7 +859,6 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                             <StringDatePicker
                               value={field.value ?? ""}
                               onChange={(v) => applyPayPeriodMonth(v ?? "", form.setValue)}
-                              disabledDate={isPayPeriodDateDisabled}
                             />
                           </FormControl>
                           <FormMessage />
@@ -735,7 +875,6 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                             <StringDatePicker
                               value={field.value ?? ""}
                               onChange={(v) => applyPayPeriodMonth(v ?? "", form.setValue)}
-                              disabledDate={isPayPeriodDateDisabled}
                             />
                           </FormControl>
                           <FormMessage />
@@ -787,93 +926,152 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
             )}
             {calculationPreview ? (
               <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Monthly Salary</span>
-                  <span className="font-medium text-[#111827]">
-                    {formatCurrency(calculationPreview.monthlySalary)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Allowances</span>
-                  <span className="font-medium text-[#111827]">
-                    {formatCurrency(calculationPreview.allowancesTotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Bonus</span>
-                  <span className="font-medium text-[#111827]">
-                    {formatCurrency(calculationPreview.bonusTotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Other Income / Benefits</span>
-                  <span className="font-medium text-[#111827]">
-                    {formatCurrency(calculationPreview.otherIncomeTotal)}
-                  </span>
-                </div>
-                {calculationPreview.overtimePay > 0 ? (
-                  <div className="flex justify-between">
-                    <span className="text-[#6B7280]">Overtime</span>
-                    <span className="font-medium text-[#111827]">
-                      {formatCurrency(calculationPreview.overtimePay)}
-                    </span>
-                  </div>
-                ) : null}
-                <div className="flex justify-between border-t border-[#E5E7EB] pt-2">
-                  <span className="font-semibold text-[#111827]">Gross Salary</span>
-                  <span className="font-semibold text-[#111827]">
-                    {formatCurrency(calculationPreview.grossPay)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Deductions</span>
-                  <span className="font-medium text-[#DC2626]">
-                    -{formatCurrency(calculationPreview.deductionsTotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">CPF Rate (Employee)</span>
-                  <span className="text-[#111827]">{rateEmployeeLabel}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">CPF Amount (Employee)</span>
-                  <span className="font-medium text-[#DC2626]">
-                    -{formatCurrency(calculationPreview.employeeCpf)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">CPF Rate (Employer)</span>
-                  <span className="text-[#111827]">{rateEmployerLabel}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">CPF Amount (Employer)</span>
-                  <span className="font-medium text-[#111827]">
-                    {formatCurrency(calculationPreview.employerCpf)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Total CPF</span>
-                  <span className="text-[#111827]">
-                    {formatCurrency(calculationPreview.totalCpf)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#6B7280]">Total Deductions</span>
-                  <span className="font-medium text-[#DC2626]">
-                    -
-                    {formatCurrency(
-                      calculationPreview.deductionsTotal + calculationPreview.employeeCpf
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between border-t border-[#E5E7EB] pt-3">
-                  <span className="text-base font-semibold text-[#111827]">
-                    {calculationPreview.mode === "all" ? "Total Net Salary" : "Net Salary"}
-                  </span>
-                  <span className="text-lg font-bold text-[#16A34A]">
-                    {formatCurrency(calculationPreview.netPay)}
-                  </span>
-                </div>
+                {isHourlyPreview ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Basic Salary</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.monthlySalary)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#E5E7EB] pt-2">
+                      <span className="font-semibold text-[#111827]">Gross Salary</span>
+                      <span className="font-semibold text-[#111827]">
+                        {formatCurrency(calculationPreview.grossPay)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Rate (Employee)</span>
+                      <span className="text-[#111827]">{rateEmployeeLabel}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Amount (Employee)</span>
+                      <span className="font-medium text-[#DC2626]">
+                        -{formatCurrency(calculationPreview.employeeCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Rate (Employer)</span>
+                      <span className="text-[#111827]">{rateEmployerLabel}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Amount (Employer)</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.employerCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Total CPF</span>
+                      <span className="text-[#111827]">
+                        {formatCurrency(calculationPreview.totalCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#E5E7EB] pt-3">
+                      <span className="text-base font-semibold text-[#111827]">
+                        {calculationPreview.mode === "all" ? "Total Net Salary" : "Net Salary"}
+                      </span>
+                      <span className="text-lg font-bold text-[#16A34A]">
+                        {formatCurrency(calculationPreview.netPay)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Basic Salary</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.monthlySalary)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Basic salary for CPF</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.monthlySalary)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Allowances</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.allowancesTotal)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Bonus</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.bonusTotal)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Other Income / Benefits</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.otherIncomeTotal)}
+                      </span>
+                    </div>
+                    {calculationPreview.overtimePay > 0 ? (
+                      <div className="flex justify-between">
+                        <span className="text-[#6B7280]">Overtime</span>
+                        <span className="font-medium text-[#111827]">
+                          {formatCurrency(calculationPreview.overtimePay)}
+                        </span>
+                      </div>
+                    ) : null}
+                    <div className="flex justify-between border-t border-[#E5E7EB] pt-2">
+                      <span className="font-semibold text-[#111827]">Gross Salary</span>
+                      <span className="font-semibold text-[#111827]">
+                        {formatCurrency(calculationPreview.grossPay)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Deductions</span>
+                      <span className="font-medium text-[#DC2626]">
+                        -{formatCurrency(calculationPreview.deductionsTotal)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Rate (Employee)</span>
+                      <span className="text-[#111827]">{rateEmployeeLabel}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Amount (Employee)</span>
+                      <span className="font-medium text-[#DC2626]">
+                        -{formatCurrency(calculationPreview.employeeCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Rate (Employer)</span>
+                      <span className="text-[#111827]">{rateEmployerLabel}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">CPF Amount (Employer)</span>
+                      <span className="font-medium text-[#111827]">
+                        {formatCurrency(calculationPreview.employerCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Total CPF</span>
+                      <span className="text-[#111827]">
+                        {formatCurrency(calculationPreview.totalCpf)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#6B7280]">Total Deductions</span>
+                      <span className="font-medium text-[#DC2626]">
+                        -
+                        {formatCurrency(
+                          calculationPreview.deductionsTotal + calculationPreview.employeeCpf
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between border-t border-[#E5E7EB] pt-3">
+                      <span className="text-base font-semibold text-[#111827]">
+                        {calculationPreview.mode === "all" ? "Total Net Salary" : "Net Salary"}
+                      </span>
+                      <span className="text-lg font-bold text-[#16A34A]">
+                        {formatCurrency(calculationPreview.netPay)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               <p className="py-8 text-center text-sm text-[#6B7280]">
@@ -899,7 +1097,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                 : "Payroll Already Processed"}
             </DialogTitle>
             <div className="space-y-2 pt-2 text-sm text-gray-600">
-              {processedDialogMode === "pending" ? (
+              {processedDialogMode === "pending" || processedDialogMode === "overwrite" ? (
                 <p>
                   Payroll for{" "}
                   <span className="font-semibold text-gray-900">{dialogMonthLabel}</span> is not
@@ -935,7 +1133,11 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                   onClick={handleConfirmOverwrite}
                   disabled={processPayrollMutation.isPending}
                 >
-                  {processPayrollMutation.isPending ? "Processing..." : "Yes, Proceed"}
+                  {processPayrollMutation.isPending
+                    ? "Processing..."
+                    : processedDialogMode === "overwrite"
+                      ? "Yes, Overwrite"
+                      : "Yes, Proceed"}
                 </Button>
               </>
             ) : (

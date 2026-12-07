@@ -81,8 +81,14 @@ async function resolveAgentAuth(req: any, pool: pg.Pool): Promise<{
   const agentKey = ((req.headers["x-backup-agent-key"] as string) || (req.query.agentKey as string) || "").trim();
   const configuredKey = process.env.BACKUP_AGENT_KEY || "bizone-backup-sync-key";
 
-  // 1. Session admin authentication
-  if (req.session?.userId && (req.session.isAdmin || req.session.userRole === "admin")) {
+  // 1. Logged-in company admin / accountant (same people who can open Backup & Restore)
+  const sessionRole = String(req.session?.userRole || "").toLowerCase();
+  const sessionCanBackup =
+    Boolean(req.session?.isAdmin) ||
+    sessionRole === "admin" ||
+    sessionRole === "administrator" ||
+    sessionRole === "accountant";
+  if (req.session?.userId && sessionCanBackup) {
     const compId = Number(req.session.companyId || req.query.companyId || 0);
     if (compId) {
       const cRes = await pool.query("SELECT * FROM companies WHERE id = $1", [compId]);
@@ -336,6 +342,103 @@ router.post("/system-backups/agent/run-local", async (req, res): Promise<void> =
   }
 });
 
+// POST /system-backups/agent/install-task - register the daily Windows download task for the saved path and time
+router.post("/system-backups/agent/install-task", async (req, res): Promise<void> => {
+  const companyId = await requireCompanyAuth(req, res);
+  if (!companyId) return;
+
+  if (process.platform !== "win32") {
+    res.json({
+      installed: false,
+      reason: "The server cannot write to a Windows folder. This browser will download into the linked folder at the scheduled time.",
+    });
+    return;
+  }
+
+  const masterDbUrl = process.env.DATABASE_URL;
+  if (!masterDbUrl) {
+    res.status(500).json({ error: "Database not configured" });
+    return;
+  }
+
+  const pool = new pg.Pool({ connectionString: masterDbUrl });
+  try {
+    await ensureBackupSchema(pool);
+    const schedRes = await pool.query("SELECT * FROM backup_schedules WHERE company_id = $1 LIMIT 1", [companyId]);
+    const schedule = schedRes.rows[0];
+    if (!schedule) {
+      res.status(404).json({ error: "Save the backup schedule first." });
+      return;
+    }
+
+    const rootDir = path.resolve(process.cwd());
+    const possiblePaths = [
+      path.join(rootDir, "scripts", "setup-windows-agent.ps1"),
+      path.join(rootDir, "..", "scripts", "setup-windows-agent.ps1"),
+      path.join(rootDir, "..", "..", "scripts", "setup-windows-agent.ps1"),
+      "C:\\BizOne_SG\\scripts\\setup-windows-agent.ps1",
+    ];
+    const setupScript = possiblePaths.find((p) => fs.existsSync(p));
+    if (!setupScript) {
+      res.status(404).json({ error: "setup-windows-agent.ps1 was not found on this computer." });
+      return;
+    }
+
+    const serverUrl = String(req.body?.serverUrl || "").trim() || `${req.protocol}://${req.get("host")}`;
+    const folder = String(schedule.local_destination_dir || "C:\\BizOneBackups");
+    const time = String(schedule.local_download_time || "02:30");
+    const frequency = String(schedule.local_download_frequency || "daily");
+    const freqLabel = frequency.charAt(0).toUpperCase() + frequency.slice(1);
+    const agentKey = String(schedule.agent_token || process.env.BACKUP_AGENT_KEY || "bizone-backup-sync-key");
+
+    const ps = spawn(
+      "powershell.exe",
+      [
+        "-ExecutionPolicy", "Bypass", "-NoProfile", "-File", setupScript,
+        "-Folder", folder,
+        "-ServerUrl", serverUrl,
+        "-CompanyId", String(companyId),
+        "-Time", time,
+        "-Frequency", freqLabel,
+        "-AgentKey", agentKey,
+      ],
+      { windowsHide: true },
+    );
+
+    let output = "";
+    let replied = false;
+    const reply = (status: number, body: Record<string, unknown>) => {
+      if (replied) return;
+      replied = true;
+      res.status(status).json(body);
+    };
+    ps.stdout.on("data", (data) => { output += data.toString(); });
+    ps.stderr.on("data", (data) => { output += data.toString(); });
+    ps.on("close", (code) => {
+      if (code === 0) {
+        reply(200, {
+          installed: true,
+          folder,
+          time,
+          message: `Daily download task registered for ${folder} at ${time}.`,
+        });
+      } else {
+        reply(500, {
+          error: "Could not register the Windows download task.",
+          output: output.split("\n").slice(-8).join("\n"),
+        });
+      }
+    });
+    ps.on("error", (err) => {
+      reply(500, { error: err.message || "Failed to launch the Windows task setup." });
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to install the download task." });
+  } finally {
+    await pool.end();
+  }
+});
+
 // GET /system-backups/download-history - fetch local Windows agent download history
 router.get("/system-backups/download-history", async (req, res): Promise<void> => {
   const masterDbUrl = process.env.DATABASE_URL;
@@ -460,54 +563,219 @@ router.post("/system-backups/browse-folder", async (req, res): Promise<void> => 
 
   const rawPath = typeof req.body?.initialPath === "string" ? req.body.initialPath.trim() : "";
   const initialPath = rawPath || "C:\\BizOneBackups";
-
-  const psScript = `
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = "Select Local Backup Destination Folder"
-$dialog.SelectedPath = "${initialPath.replace(/["`$]/g, "")}"
-$dialog.ShowNewFolderButton = $true
-$result = $dialog.ShowDialog()
-if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dialog.SelectedPath
-}
-`;
+  const psLiteral = initialPath.replace(/'/g, "''");
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "[System.Windows.Forms.Application]::EnableVisualStyles()",
+    `$start = '${psLiteral}'`,
+    "if (-not (Test-Path -LiteralPath $start)) {",
+    "  $parent = Split-Path -Parent $start -ErrorAction SilentlyContinue",
+    "  if ($parent -and (Test-Path -LiteralPath $parent)) { $start = $parent } else { $start = 'C:\\' }",
+    "}",
+    "$form = New-Object System.Windows.Forms.Form",
+    "$form.TopMost = $true",
+    "$form.ShowInTaskbar = $false",
+    "$form.FormBorderStyle = 'None'",
+    "$form.Opacity = 0",
+    "$form.Size = New-Object System.Drawing.Size(1, 1)",
+    "$form.StartPosition = 'CenterScreen'",
+    "$form.Add_Shown({",
+    "  $form.Activate()",
+    "  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
+    "  $dialog.Description = 'Select the folder where backups should be saved'",
+    "  $dialog.SelectedPath = $start",
+    "  $dialog.ShowNewFolderButton = $true",
+    "  $result = $dialog.ShowDialog($form)",
+    "  if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {",
+    "    [Console]::Out.WriteLine($dialog.SelectedPath)",
+    "  }",
+    "  $form.Close()",
+    "})",
+    "[void]$form.ShowDialog()",
+  ].join("\n");
 
   try {
     const ps = spawn(
       "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psScript],
-      { windowsHide: false }
+      ["-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psScript],
+      { windowsHide: false },
     );
 
     let output = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (body: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      res.json(body);
+    };
+
     ps.stdout.on("data", (data) => {
       output += data.toString();
+    });
+    ps.stderr.on("data", (data) => {
+      stderr += data.toString();
     });
 
     const timeout = setTimeout(() => {
       try {
         ps.kill();
       } catch {}
-    }, 45000);
+      finish({ supported: false, error: "Folder picker timed out" });
+    }, 120000);
 
     ps.on("close", (code) => {
-      clearTimeout(timeout);
-      const selectedPath = output.trim();
+      const selectedPath = output
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^[A-Za-z]:\\/.test(line) || line.startsWith("\\\\"))
+        .pop();
       if (selectedPath) {
-        res.json({ supported: true, success: true, path: selectedPath });
-      } else {
-        res.json({ supported: true, success: true, path: null, cancelled: true });
+        finish({ supported: true, success: true, path: selectedPath });
+        return;
       }
+      if (code === 0) {
+        finish({ supported: true, success: true, path: null, cancelled: true });
+        return;
+      }
+      finish({ supported: false, error: stderr.trim() || "Folder dialog failed" });
     });
 
     ps.on("error", (err) => {
-      clearTimeout(timeout);
-      res.json({ supported: false, error: err.message });
+      finish({ supported: false, error: err.message });
     });
   } catch (err: any) {
     res.json({ supported: false, error: err.message });
+  }
+});
+
+// POST /system-backups/server-directories - list server directories for server-side backup browsing
+router.post("/system-backups/server-directories", async (req, res): Promise<void> => {
+  const companyId = await requireCompanyAuth(req, res);
+  if (!companyId) return;
+
+  try {
+    const isWindows = process.platform === "win32";
+    let targetPath = typeof req.body?.path === "string" ? req.body.path.trim() : "";
+
+    // If no path requested, provide root locations
+    if (!targetPath) {
+      const roots: Array<{ name: string; path: string }> = [];
+      if (isWindows) {
+        const candidateDrives = ["C", "D", "E", "F", "G", "H"];
+        for (const drv of candidateDrives) {
+          const root = `${drv}:\\`;
+          try {
+            if (fs.existsSync(root)) {
+              roots.push({ name: `Local Disk (${drv}:)`, path: root });
+            }
+          } catch {}
+        }
+        if (roots.length === 0) {
+          roots.push({ name: "Local Disk (C:)", path: "C:\\" });
+        }
+      } else {
+        roots.push({ name: "Server Root (/)", path: "/" });
+        if (fs.existsSync("/var/www")) roots.push({ name: "Web Root (/var/www)", path: "/var/www" });
+        if (fs.existsSync("/var/backups")) roots.push({ name: "Server Backups (/var/backups)", path: "/var/backups" });
+        if (fs.existsSync("/home")) roots.push({ name: "Home (/home)", path: "/home" });
+        if (fs.existsSync("/tmp")) roots.push({ name: "Temp (/tmp)", path: "/tmp" });
+      }
+
+      const defaultBizOneDir = isWindows ? "C:\\BizOneBackups" : "/var/backups/bizone";
+      if (!roots.some((r) => r.path.toLowerCase() === defaultBizOneDir.toLowerCase())) {
+        roots.push({ name: "BizOne Backups", path: defaultBizOneDir });
+      }
+
+      res.json({
+        platform: process.platform,
+        currentPath: "",
+        parentPath: null,
+        roots,
+        directories: roots,
+        canCreate: false,
+      });
+      return;
+    }
+
+    targetPath = path.normalize(targetPath);
+    if (!fs.existsSync(targetPath)) {
+      try {
+        fs.mkdirSync(targetPath, { recursive: true });
+      } catch {}
+    }
+
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).json({ error: `Directory does not exist: ${targetPath}` });
+      return;
+    }
+
+    const stat = fs.statSync(targetPath);
+    if (!stat.isDirectory()) {
+      targetPath = path.dirname(targetPath);
+    }
+
+    const parentPath = path.dirname(targetPath) !== targetPath ? path.dirname(targetPath) : null;
+
+    let subdirs: Array<{ name: string; path: string }> = [];
+    try {
+      const entries = fs.readdirSync(targetPath, { withFileTypes: true });
+      subdirs = entries
+        .filter((ent) => {
+          if (!ent.isDirectory()) return false;
+          if (ent.name.startsWith("$") || ent.name.startsWith(".")) return false;
+          if (["System Volume Information", "Recovery", "$Recycle.Bin", "proc", "sys", "dev"].includes(ent.name)) return false;
+          return true;
+        })
+        .map((ent) => ({
+          name: ent.name,
+          path: path.join(targetPath, ent.name),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    } catch (readErr: any) {
+      console.warn(`[system-backups] Unable to read directory ${targetPath}:`, readErr?.message);
+    }
+
+    res.json({
+      platform: process.platform,
+      currentPath: targetPath,
+      parentPath,
+      directories: subdirs,
+      canCreate: true,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to list server directories" });
+  }
+});
+
+// POST /system-backups/server-directories/create - create folder on server
+router.post("/system-backups/server-directories/create", async (req, res): Promise<void> => {
+  const companyId = await requireCompanyAuth(req, res);
+  if (!companyId) return;
+
+  const parentPath = typeof req.body?.parentPath === "string" ? req.body.parentPath.trim() : "";
+  const folderName = typeof req.body?.folderName === "string" ? req.body.folderName.trim() : "";
+
+  if (!parentPath || !folderName) {
+    res.status(400).json({ error: "Parent path and folder name are required" });
+    return;
+  }
+
+  if (folderName.includes("..") || folderName.includes("/") || folderName.includes("\\")) {
+    res.status(400).json({ error: "Invalid folder name" });
+    return;
+  }
+
+  const newPath = path.join(parentPath, folderName);
+  try {
+    if (!fs.existsSync(newPath)) {
+      fs.mkdirSync(newPath, { recursive: true });
+    }
+    res.json({ success: true, path: newPath });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to create folder on server" });
   }
 });
 
@@ -528,7 +796,7 @@ router.post("/system-backups/create", async (req, res): Promise<void> => {
   // Register in memory immediately so frontend gets instant real-time progress
   activeBackupOperations.set(backupCode, {
     companyId,
-    companyName: req.session.companyName || "Company",
+    companyName: (req.session as any).companyName || "Company",
     backupCode,
     type: "manual",
     status: "IN_PROGRESS",

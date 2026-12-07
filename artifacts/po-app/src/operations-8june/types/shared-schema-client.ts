@@ -68,6 +68,8 @@ export type Employee = {
   status: string;
   salary?: string | null;
   annualSalary?: string | null;
+  employmentType?: string | null;
+  workType?: string | null;
   nationality?: string | null;
   prStatus?: string | null;
   dateOfBirth?: string | Date | null;
@@ -85,6 +87,11 @@ export type Employee = {
   nricScan?: string | null;
   bankAccount?: string | null;
   bankName?: string | null;
+  profilePhoto?: string | null;
+  attendanceUsername?: string | null;
+  attendancePassword?: string | null;
+  attendanceStatus?: string | null;
+  attendanceLastLogin?: string | Date | null;
   createdAt?: string | Date | null;
 };
 
@@ -215,6 +222,8 @@ export const insertEmployeeSchema = z.object({
   status: z.string().optional(),
   salary: z.union([z.string(), z.number()]).optional().nullable(),
   annualSalary: z.union([z.string(), z.number()]).optional().nullable(),
+  employmentType: z.enum(["full_time", "part_time", "hourly"]).optional().nullable(),
+  workType: z.enum(["hourly", "monthly"]).optional().nullable(),
   nationality: z.string().optional().nullable(),
   prStatus: z.string().optional().nullable(),
   dateOfBirth: z.coerce.date().optional().nullable(),
@@ -226,6 +235,10 @@ export const insertEmployeeSchema = z.object({
   nricExpiry: z.coerce.date().optional().nullable(),
   bankAccount: z.string().optional().nullable(),
   bankName: z.string().optional().nullable(),
+  profilePhoto: z.string().optional().nullable(),
+  attendanceUsername: z.string().optional().nullable(),
+  attendancePassword: z.string().optional().nullable(),
+  attendanceStatus: z.string().optional().nullable(),
   companyId: z.number().optional().nullable(),
 });
 

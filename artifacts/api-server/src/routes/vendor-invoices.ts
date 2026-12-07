@@ -18,6 +18,7 @@ import { syncVendorInvoicePurchasePrices, recomputePriceLotsAfterVendorInvoiceRe
 import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 import { ensureCompanyDocumentTables } from "../lib/company-database.js";
 import { ensureAccountsSeeded } from "../lib/accounts-seed.js";
+import { softDeleteById } from "../lib/soft-delete.js";
 
 declare module "express-session" {
   interface SessionData {
@@ -29,6 +30,15 @@ declare module "express-session" {
 }
 
 const router: IRouter = Router();
+
+async function ensureManpowerDetails(): Promise<void> {
+  try {
+    await pool.query(`ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+  } catch (error: any) {
+    if (error?.code === "42P01") return;
+    throw error;
+  }
+}
 
 function requireAuth(req: any, res: any): boolean {
   if (!req.session.userId) { res.status(401).json({ error: "Not authenticated" }); return false; }
@@ -51,9 +61,20 @@ function parsePI(doc: any) {
   };
 }
 
-function calcViLineAmount(qty: number, unitPrice: number, discount: number): number {
-  const base = qty * unitPrice;
-  return +(base - (base * discount) / 100).toFixed(2);
+function calcViLineAmount(
+  qty: number,
+  unitPrice: number,
+  discount: number,
+  hours?: number | string,
+  uom?: string,
+): number {
+  const hrs = Number(hours) || 0;
+  const u = String(uom || "").toLowerCase();
+  const hourly = u.startsWith("hour") || u === "hr" || u === "hrs";
+  // Prefer hours when billing is Hourly, or hours were entered but billing left blank
+  const useHours = hourly || (hrs > 0 && !u);
+  const base = useHours ? (hrs > 0 ? hrs : qty) : qty;
+  return +(base * unitPrice - (base * unitPrice * discount) / 100).toFixed(2);
 }
 
 function normalizeViItems(items: any[]) {
@@ -66,16 +87,24 @@ function normalizeViItems(items: any[]) {
       (Number.isFinite(stockItemId) && stockItemId > 0)
       || partNumber.length > 0
       || it.isStockItem === true;
+    const qty = Number(it.qty) || 0;
+    const unitPrice = Number(it.unitPrice) || 0;
+    const discount = Number(it.discount) || 0;
+    const hours = it.hours != null && String(it.hours).trim() !== "" ? String(it.hours) : "";
+    const uom = it.uom || "";
     return {
       type: it.type || "item",
       sectionLabel: it.sectionLabel || "",
+      sectionAlign: it.sectionAlign === "center" ? "center" : "left",
       partNumber,
       description: String(it.description || "").trim(),
-      qty: Number(it.qty) || 0,
-      unitPrice: Number(it.unitPrice) || 0,
-      discount: Number(it.discount) || 0,
-      uom: it.uom || "",
-      amount: it.type === "section" ? 0 : calcViLineAmount(Number(it.qty) || 0, Number(it.unitPrice) || 0, Number(it.discount) || 0),
+      qty,
+      hours,
+      unitPrice,
+      discount,
+      uom,
+      isFoc: !!it.isFoc,
+      amount: it.type === "section" ? 0 : calcViLineAmount(qty, unitPrice, discount, hours, uom),
       isStockItem: hasStockLink,
       stockItemId: Number.isFinite(stockItemId) && stockItemId > 0 ? stockItemId : undefined,
       warehouseId: Number.isFinite(warehouseId) && warehouseId > 0 ? warehouseId : undefined,
@@ -100,6 +129,7 @@ async function recalcPI(piId: number, companyId: number): Promise<void> {
 }
 
 router.get("/vendor-invoices", async (req, res): Promise<void> => {
+  await ensureManpowerDetails();
   if (!requireAuth(req, res)) return;
   const companyId = req.session.companyId;
   if (!companyId) { res.status(400).json({ error: "No company selected" }); return; }
@@ -107,7 +137,7 @@ router.get("/vendor-invoices", async (req, res): Promise<void> => {
   const poId = req.query.poId ? parseInt(req.query.poId as string) : undefined;
 
   let rows = await db.select().from(vendorInvoicesTable)
-    .where(eq(vendorInvoicesTable.companyId, companyId))
+    .where(and(eq(vendorInvoicesTable.companyId, companyId), sql`COALESCE(${vendorInvoicesTable.isDeleted}, 0) = 0`))
     .orderBy(desc(vendorInvoicesTable.createdAt));
 
   if (poId) {
@@ -127,13 +157,14 @@ router.get("/vendor-invoices", async (req, res): Promise<void> => {
 
 router.post("/vendor-invoices", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   if (!requireCompany(req, res)) return;
   const companyId = req.session.companyId!;
   const userId = req.session.userId!;
 
     const { piNumber, piDate, vendorName, poIds, poNumbers, currency, totalAmount, notes, expenseAccountId,
       gstTreatment, gstRate, gstAmount, gstInclusive, exchangeRate, paymentTerms, dueDate,
-      plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items,
+      plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items, manpowerDetails,
       customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount } = req.body;
   if (!vendorName?.trim()) { res.status(400).json({ error: "Vendor name is required" }); return; }
   if (!totalAmount || isNaN(Number(totalAmount)) || Number(totalAmount) <= 0) {
@@ -187,6 +218,7 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
       discountAmount: parseFloat(String(discountAmount ?? "0")).toFixed(2),
       expenseAccountId: parsedExpenseAccountId,
       salesPerson: salesPerson || null,
+      manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
       items: normalizedItems,
       subtotal: netAmount.toFixed(2),
       tax: parseFloat(String(gstAmount ?? "0")).toFixed(2),
@@ -213,6 +245,8 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
           gstTreatment: gstTreatment || "standard_rated",
           expenseAccountId: doc.expenseAccountId,
           items: normalizedItems,
+          currency: doc.currency,
+          exchangeRate: (doc as any).exchangeRate,
         },
         userId,
         req.log,
@@ -244,7 +278,7 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
         companyId,
         vendorInvoiceId: doc.id,
         piNumber: doc.piNumber,
-        piDate: doc.piDate,
+        piDate: doc.piDate || "",
         items: normalizedItems,
         userId,
       });
@@ -277,7 +311,7 @@ router.get("/vendor-invoices/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
-  const [doc] = await db.select().from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id));
+  const [doc] = await db.select().from(vendorInvoicesTable).where(and(eq(vendorInvoicesTable.id, id), sql`COALESCE(${vendorInvoicesTable.isDeleted}, 0) = 0`));
   if (!doc) { res.status(404).json({ error: "Vendor invoice not found" }); return; }
 
   const payments = await db.select().from(vendorPaymentsTable)
@@ -293,6 +327,7 @@ router.get("/vendor-invoices/:id", async (req, res): Promise<void> => {
 
 router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
@@ -301,8 +336,14 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
 
     const { piNumber, piDate, vendorName, poIds, poNumbers, currency, totalAmount, notes,
       gstTreatment, gstRate, gstAmount, gstInclusive, exchangeRate, paymentTerms, dueDate,
-      plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items,
+      plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items, manpowerDetails,
       customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount, expenseAccountId } = req.body;
+  const existingPeriod = await assertPeriodWritable(existing.companyId, String(existing.piDate || "").slice(0, 10));
+  if (!existingPeriod.ok) { res.status(existingPeriod.status).json({ error: existingPeriod.error }); return; }
+  if (piDate) {
+    const nextPeriod = await assertPeriodWritable(existing.companyId, String(piDate).slice(0, 10));
+    if (!nextPeriod.ok) { res.status(nextPeriod.status).json({ error: nextPeriod.error }); return; }
+  }
   const updates: any = { updatedAt: new Date() };
   if (piNumber !== undefined) updates.piNumber = piNumber.trim();
   if (piDate !== undefined) updates.piDate = piDate;
@@ -337,6 +378,9 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
   if (gstInclusive !== undefined) updates.gstInclusive = !!gstInclusive;
   if (exchangeRate !== undefined) updates.exchangeRate = parseFloat(exchangeRate).toFixed(6);
   if (salesPerson !== undefined) updates.salesPerson = salesPerson || null;
+  updates.manpowerDetails = manpowerDetails !== undefined
+    ? (manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null)
+    : existing.manpowerDetails ?? null;
   if (expenseAccountId !== undefined) {
     updates.expenseAccountId = expenseAccountId === null || expenseAccountId === "" || expenseAccountId === "none"
       ? null
@@ -372,7 +416,7 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
         companyId: existing.companyId,
         vendorInvoiceId: id,
         piNumber: updated.piNumber,
-        piDate: updated.piDate,
+        piDate: updated.piDate || "",
         items: (updated.items as any[]) || [],
         userId: req.session.userId,
       });
@@ -396,6 +440,8 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
           gstTreatment: updated.gstTreatment ?? undefined,
           expenseAccountId: updated.expenseAccountId,
           items: (updated.items as Array<{ stockItemId?: number | null }> | null) ?? null,
+          currency: updated.currency,
+          exchangeRate: (updated as any).exchangeRate,
         },
         req.session.userId,
         req.log,
@@ -432,10 +478,12 @@ router.delete("/vendor-invoices/:id", async (req, res): Promise<void> => {
 
   const [toDelete] = await db.select().from(vendorInvoicesTable).where(
     companyId
-      ? and(eq(vendorInvoicesTable.id, id), eq(vendorInvoicesTable.companyId, companyId))
-      : eq(vendorInvoicesTable.id, id),
+      ? and(eq(vendorInvoicesTable.id, id), eq(vendorInvoicesTable.companyId, companyId), sql`COALESCE(${vendorInvoicesTable.isDeleted}, 0) = 0`)
+      : and(eq(vendorInvoicesTable.id, id), sql`COALESCE(${vendorInvoicesTable.isDeleted}, 0) = 0`),
   );
   if (!toDelete) { res.status(404).json({ error: "Not found" }); return; }
+  const deletePeriod = await assertPeriodWritable(toDelete.companyId, String(toDelete.piDate || "").slice(0, 10));
+  if (!deletePeriod.ok) { res.status(deletePeriod.status).json({ error: deletePeriod.error }); return; }
 
   // JE reverse is non-fatal (missing journals/accounts on incomplete tenants).
   try {
@@ -456,9 +504,6 @@ router.delete("/vendor-invoices/:id", async (req, res): Promise<void> => {
     req.log?.warn?.({ err: stockErr }, "Vendor invoice stock reverse failed on delete (continuing)");
   }
 
-  // Drop payments first so FK does not block delete on older tenants.
-  await db.delete(vendorPaymentsTable).where(eq(vendorPaymentsTable.vendorInvoiceId, id)).catch(() => undefined);
-
   const affectedStockIds = [
     ...new Set(
       ((toDelete.items as any[]) || [])
@@ -467,44 +512,8 @@ router.delete("/vendor-invoices/:id", async (req, res): Promise<void> => {
     ),
   ];
 
-  let deleted;
-  try {
-    [deleted] = await db.delete(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id)).returning();
-  } catch (err: any) {
-    const msg = err?.cause?.message || err?.message || "Failed to delete vendor invoice";
-    // Last resort: clear common FK blockers then retry once.
-    if (/foreign key|violates|constraint/i.test(msg)) {
-      try {
-        await db.execute(sql`DELETE FROM vendor_payments WHERE vendor_invoice_id = ${id}`);
-        await db.execute(sql`
-          DELETE FROM journal_lines
-          WHERE journal_entry_id IN (
-            SELECT id FROM journal_entries
-            WHERE company_id = ${toDelete.companyId}
-              AND ref_type = 'vendor_invoice'
-              AND ref_id = ${id}
-          )
-        `).catch(() => undefined);
-        await db.execute(sql`
-          DELETE FROM journal_entries
-          WHERE company_id = ${toDelete.companyId}
-            AND ref_type = 'vendor_invoice'
-            AND ref_id = ${id}
-        `).catch(() => undefined);
-        [deleted] = await db.delete(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id)).returning();
-      } catch (retryErr: any) {
-        res.status(500).json({
-          error: retryErr?.cause?.message || retryErr?.message || msg,
-        });
-        return;
-      }
-    } else {
-      res.status(500).json({ error: msg });
-      return;
-    }
-  }
-
-  if (!deleted) {
+  const ok = await softDeleteById(pool, "vendor_invoices", { id, companyId: toDelete.companyId });
+  if (!ok) {
     res.status(404).json({ error: "Not found" });
     return;
   }
@@ -520,7 +529,7 @@ router.delete("/vendor-invoices/:id", async (req, res): Promise<void> => {
     req.log?.warn?.({ err: priceErr }, "Vendor invoice purchase-price recompute failed on delete");
   }
 
-  logAudit({ req, action: "delete", entityType: "vendor_invoice", entityId: id, entityLabel: deleted?.piNumber });
+  logAudit({ req, action: "delete", entityType: "vendor_invoice", entityId: id, entityLabel: toDelete.piNumber });
   res.json({ success: true });
 });
 
@@ -572,7 +581,10 @@ router.post("/vendor-invoices/:id/payments", async (req, res): Promise<void> => 
   const [updatedPI] = await db.select().from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id));
 
   await postPaymentJE(
-    { id: payment.id, vendorInvoiceId: id, companyId, paymentDate, amount: parseFloat(amount), reference: reference || null },
+    {
+      id: payment.id, vendorInvoiceId: id, companyId, paymentDate, amount: parseFloat(amount), reference: reference || null,
+      currency: existing.currency, exchangeRate: (existing as any).exchangeRate,
+    },
     existing.piNumber,
     existing.vendorName,
     userId,

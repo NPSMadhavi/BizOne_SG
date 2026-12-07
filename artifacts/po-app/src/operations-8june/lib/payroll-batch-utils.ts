@@ -60,6 +60,27 @@ export function isPayPeriodDateDisabled(date: Date, now = new Date()): boolean {
   return false;
 }
 
+function parseIsoDate(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "");
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Pay period that sits inside the open financial year. */
+export function payPeriodForFinancialYear(from: string, to: string, now = new Date()) {
+  const start = parseIsoDate(from);
+  const end = parseIsoDate(to);
+  if (!start || !end) return getLastCompletedPayPeriod(now);
+  const last = getLastCompletedPayPeriod(now);
+  const lastStart = parseIsoDate(last.payPeriodStart);
+  if (lastStart && lastStart >= start && lastStart <= end) return last;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (today < start) return getPayPeriodForMonth(start.getFullYear(), start.getMonth() + 1);
+  if (today > end) return getPayPeriodForMonth(end.getFullYear(), end.getMonth() + 1);
+  return getPayPeriodForMonth(today.getFullYear(), today.getMonth() + 1);
+}
+
 export function getPayPeriodForMonth(year: number, month: number) {
   const lastDay = new Date(year, month, 0).getDate();
   return {
@@ -267,6 +288,12 @@ export function isPayslipMonthSelectable(
   return true;
 }
 
+/** Create Payroll saves draft/pending snapshots; only Process Payroll finalizes. */
+export function isFinalizedPayrollStatus(status: unknown): boolean {
+  const normalized = String(status || "").toLowerCase();
+  return normalized === "processed" || normalized === "paid";
+}
+
 export function getProcessedMonthsForEmployee(
   employeeDbId: number,
   year: number,
@@ -277,6 +304,7 @@ export function getProcessedMonthsForEmployee(
     const hasRecord = records.some(
       (record) =>
         Number(record.employeeId) === Number(employeeDbId) &&
+        isFinalizedPayrollStatus(record.status) &&
         payPeriodOverlapsMonth(record.payPeriodStart, record.payPeriodEnd, year, m)
     );
     if (hasRecord) months.push(m);
@@ -302,7 +330,8 @@ export function isPayrollProcessedForPeriod(
   payPeriodStart: string,
   payPeriodEnd: string
 ) {
-  return Boolean(findPayrollRecordForPeriod(employeeDbId, records, payPeriodStart, payPeriodEnd));
+  const record = findPayrollRecordForPeriod(employeeDbId, records, payPeriodStart, payPeriodEnd);
+  return Boolean(record && isFinalizedPayrollStatus(record.status));
 }
 
 function normalizePayrollComponentMap(value: unknown): string {
@@ -405,7 +434,8 @@ export function resolveBatchPayrollStatus(
       payPeriodStart,
       payPeriodEnd
     );
-    if (!existing) {
+    // Draft/pending Create Payroll snapshots still need Process Payroll.
+    if (!existing || !isFinalizedPayrollStatus(existing.status)) {
       pendingConfigIds.push(config.id);
     } else if (hasPayrollDataChanged(config, existing, 0)) {
       changedConfigIds.push(config.id);

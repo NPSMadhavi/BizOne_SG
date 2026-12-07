@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +13,8 @@ import { useGetSettings } from "@workspace/api-client-react";
 import { VendorCreateDialog } from "@/components/vendor-create-dialog";
 import { CustomerCreateDialog } from "@/components/customer-create-dialog";
 import { isInternationalParty, isSameCountry } from "@/lib/countries";
+import { isCompanyGstRegistered } from "@/lib/gst";
+import { isGeneralParty, isManpowerParty } from "@/lib/party-usage";
 import { cn } from "@/lib/utils";
 
 interface DirectoryEntry {
@@ -26,10 +29,13 @@ interface DirectoryEntry {
   currency: string | null;
   gstRegistered: boolean;
   gstNo: string | null;
+  usageType?: string | null;
   creditLimitEnabled?: boolean;
   creditLimit?: string | number | null;
   shipToAddress: string | null;
   quotationTerms: string | null;
+  perHourAmount?: string | number | null;
+  assignedEmployees?: { id: number; name?: string | null }[];
   isActive: boolean;
 }
 
@@ -51,6 +57,8 @@ export interface PickedEntry {
   quotationTerms: string;
   creditLimitEnabled: boolean;
   creditLimit: number | null;
+  perHourAmount: number | null;
+  assignedEmployees: { id: number; name?: string | null }[];
 }
 
 interface DirectoryPickerButtonProps {
@@ -60,12 +68,14 @@ interface DirectoryPickerButtonProps {
   className?: string;
 }
 
-async function fetchEntries(type: "vendor" | "customer"): Promise<DirectoryEntry[]> {
+async function fetchEntries(type: "vendor" | "customer", usage: "general" | "manpower"): Promise<DirectoryEntry[]> {
   const url = type === "vendor" ? "/api/vendors" : "/api/customers";
   const res = await fetch(url, { credentials: "include" });
   if (!res.ok) return [];
   const all: DirectoryEntry[] = await res.json();
-  return all.filter(e => e.isActive);
+  const active = all.filter(e => e.isActive !== false && e.name?.trim());
+  const matches = usage === "manpower" ? isManpowerParty : isGeneralParty;
+  return active.sort((a, b) => Number(matches(b)) - Number(matches(a)));
 }
 
 function buildFullAddress(entry: { address?: string | null; country?: string | null; postalCode?: string | null }): string {
@@ -83,6 +93,8 @@ function buildFullAddress(entry: { address?: string | null; country?: string | n
 }
 
 export function DirectoryPickerButton({ type, onSelect, label, className }: DirectoryPickerButtonProps) {
+  const [location] = useLocation();
+  const usage = location.startsWith("/manpower/") ? "manpower" : "general";
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -94,8 +106,8 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
   const queryKey = type === "vendor" ? "vendors" : "customers";
 
   const { data: entries = [] } = useQuery({
-    queryKey: [queryKey],
-    queryFn: () => fetchEntries(type),
+    queryKey: [queryKey, usage, "directory"],
+    queryFn: () => fetchEntries(type, usage),
     enabled: open,
   });
 
@@ -107,10 +119,18 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
   );
 
   function computeEffectiveGst(entry: { country?: string | null; gstRegistered?: boolean }): number {
-    if (!entry.gstRegistered) return 0;
-    // Local GST only when party country matches company (SG === Singapore)
-    if (!isSameCountry(entry.country, companyCountry)) return 0;
-    return companyGstRate;
+    if (type === "vendor") {
+      // Vendor transactions: calculate GST only when the supplier itself is GST-registered (and domestic)
+      if (!entry.gstRegistered) return 0;
+      if (isInternationalParty(entry.country, companyCountry)) return 0;
+      return Number(companyGstRate) || 9;
+    }
+    // Sales/Customer transactions: calculate GST only when the company itself is GST-registered
+    if (!isCompanyGstRegistered(selectedCompany)) return 0;
+    // Overseas / export customer → 0% GST (zero-rated)
+    if (isInternationalParty(entry.country, companyCountry)) return 0;
+    // Domestic (same country or country not set) → company GST rate
+    return Number(companyGstRate) || 9;
   }
 
   function toPickedEntry(entry: {
@@ -128,6 +148,8 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
     creditLimit?: string | number | null;
     shipToAddress?: string | null;
     quotationTerms?: string | null;
+    perHourAmount?: string | number | null;
+    assignedEmployees?: { id: number; name?: string | null }[];
   }): PickedEntry {
     const isOverseas = isInternationalParty(entry.country, companyCountry);
     const limitEnabled = !!entry.creditLimitEnabled;
@@ -151,13 +173,23 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
       quotationTerms: entry.quotationTerms || "",
       creditLimitEnabled: limitEnabled,
       creditLimit: Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : null,
+      perHourAmount: entry.perHourAmount != null && entry.perHourAmount !== "" && Number.isFinite(Number(entry.perHourAmount))
+        ? Number(entry.perHourAmount)
+        : null,
+      assignedEmployees: Array.isArray(entry.assignedEmployees) ? entry.assignedEmployees : [],
     };
   }
 
   function handlePick(entry: DirectoryEntry) {
-    onSelect(toPickedEntry(entry));
+    const picked = toPickedEntry(entry);
+    onSelect(picked);
     setSearch("");
     setOpen(false);
+    window.dispatchEvent(
+      new CustomEvent("veda:directory-entry-selected", {
+        detail: { type, entry: picked, raw: entry },
+      })
+    );
   }
 
   function handleOpenCreate() {
@@ -178,8 +210,16 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
     phone?: string | null; currency?: string | null; gstRegistered?: boolean; gstNo?: string | null;
     creditLimitEnabled?: boolean; creditLimit?: string | number | null;
     shipToAddress?: string | null; quotationTerms?: string | null;
+    perHourAmount?: string | number | null;
+    assignedEmployees?: { id: number; name?: string | null }[];
   }) {
-    onSelect(toPickedEntry(entry));
+    const picked = toPickedEntry(entry);
+    onSelect(picked);
+    window.dispatchEvent(
+      new CustomEvent("veda:directory-entry-selected", {
+        detail: { type, entry: picked, raw: entry },
+      })
+    );
   }
 
   const Icon = type === "vendor" ? Building2 : Users2;
@@ -192,10 +232,13 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
         type="button"
         variant="outline"
         size="sm"
-        className={cn("h-5 shrink-0 gap-1 px-1.5 text-[10px] leading-none", className)}
+        className={cn(
+          "h-9 shrink-0 gap-2 px-3.5 text-sm font-medium border-primary/40 bg-primary/5 text-primary shadow-sm hover:bg-primary/10 hover:text-primary",
+          className,
+        )}
         onClick={() => setOpen(true)}
       >
-        <Icon className="h-2.5 w-2.5" />
+        <Icon className="h-4 w-4" />
         {btnLabel}
       </Button>
 
@@ -259,6 +302,7 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
                   <button
                     key={entry.id}
                     type="button"
+                    data-picker-item
                     onClick={() => handlePick(entry)}
                     className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-accent transition-colors border border-transparent hover:border-border"
                   >
@@ -304,12 +348,14 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
           open={createDialogOpen}
           onOpenChange={setCreateDialogOpen}
           onSuccess={handleCreated}
+          usageType={usage}
         />
       ) : (
         <CustomerCreateDialog
           open={createDialogOpen}
           onOpenChange={setCreateDialogOpen}
           onSuccess={handleCreated}
+          usageType={usage}
         />
       )}
     </>

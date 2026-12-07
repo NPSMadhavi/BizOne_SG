@@ -1,8 +1,10 @@
+import { useDocNav } from "@/lib/doc-nav";
+import { blankManpowerLine, emptySalesManpower, ManpowerLineItemsTable, ManpowerSalesCustomerFields, ManpowerSalesDateFields, salesManpowerSchema, quotationLineAmount , ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard } from "@/components/manpower-quotation-fields";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useForm, useFieldArray, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useLocation, useSearch } from "wouter";
+import { useSearch } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCreateSalesOrder, useGetSettings, getGetSettingsQueryKey, getListSalesOrdersQueryKey, useGetQuotation, getGetQuotationQueryKey } from "@workspace/api-client-react";
 import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
@@ -25,12 +27,14 @@ import { Trash2, Save, Eye, Lock, Plus, Layers, AlignLeft, AlignCenter, Upload, 
 import { cn } from "@/lib/utils";
 import { generateSalesOrder_PDF } from "@/lib/pdf";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
+import { QuotationRefSelect } from "@/components/quotation-ref-select";
 import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { useAuth } from "@/contexts/auth-context";
+import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
 import { ItemImageField } from "@/components/item-image-field";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
 import { ImportFromQuotationDialog } from "@/components/import-from-quotation-dialog";
@@ -47,6 +51,7 @@ const itemSchema = z.object({
   description: z.string().default(""),
   qty: z.coerce.number().min(0).default(1),
   uom: z.string().default(""),
+  hours: z.string().optional().default(""),
   unitPrice: z.coerce.number().min(0, "Cannot be negative").default(0),
   discount: z.coerce.number().min(0).max(100).default(0),
   isFoc: z.boolean().default(false),
@@ -76,12 +81,14 @@ const schema = z.object({
   discountAmount: z.coerce.number().min(0).default(0),
   isPrivate: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "At least one item is required"),
+  manpowerDetails: salesManpowerSchema.optional(),
 });
 
-const blankItem = () => ({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "", selectedSerials: [] as string[], selectedSerialIds: [] as number[] });
+const blankItem = () => ({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "", selectedSerials: [] as string[], selectedSerialIds: [] as number[] });
 
 export default function SalesOrderNew() {
-  const [, setLocation] = useLocation();
+  const { location, setLocation } = useDocNav();
+  const isManpower = location.split("?")[0].startsWith("/manpower/");
   const search = useSearch();
   const urlParams = new URLSearchParams(search);
   const urlQuotationId = urlParams.get("quotationId");
@@ -102,9 +109,11 @@ export default function SalesOrderNew() {
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
   const [selectedQtId, setSelectedQtId] = useState<number | null>(urlQuotationId ? Number(urlQuotationId) : null);
   const [qtPrefilled, setQtPrefilled] = useState(false);
+  const [qtLookupLoading, setQtLookupLoading] = useState(false);
+  const lastLoadedQtRef = useRef<string>("");
   const [discountPct, setDiscountPct] = useState(0);
   const submittingRef = useRef(false);
-  const attachment = useVoucherAttachment();
+  const attachment = useVoucherAttachment({ label: "Upload Sales Order" });
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
 
@@ -120,17 +129,28 @@ export default function SalesOrderNew() {
       issueDate: getToday(), qtNumber: "", deliveryDate: "", paymentTerms: "30 Days Net", notes: "",
       termsAndConditions: "", deliveryInstructions: "", customerNote: "", authorisedSignature: "",
       currency: "SGD",
-      tax: 9,
+      tax: 0,
       discountAmount: 0,
       isPrivate: false,
-      items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
+      manpowerDetails: { ...emptySalesManpower },
+      items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
     },
   });
   useVedaFormFill(form);
 
+  const appliedDefaultGst = useRef(false);
   useEffect(() => {
-    if (settings) form.setValue("tax", settings.gstRate);
-  }, [settings]);
+    if (!settings || appliedDefaultGst.current) return;
+    appliedDefaultGst.current = true;
+    if (isOverseas) return;
+    form.setValue("tax", getEffectiveCompanyGstRate(selectedCompany, settings));
+  }, [settings, isOverseas, selectedCompany]);
+
+  useEffect(() => {
+    if (isOverseas || !isCompanyGstRegistered(selectedCompany)) {
+      form.setValue("tax", 0);
+    }
+  }, [isOverseas, selectedCompany]);
 
   const prefillFromQuotation = (qt: any) => {
     const qtItems = (qt.items as any[]) ?? [];
@@ -138,7 +158,7 @@ export default function SalesOrderNew() {
     const disc = Number(qt.discountAmount) || 0;
     const taxAmt = Number(qt.tax) || 0;
     const taxable = sub - disc;
-    const taxPct = taxable > 0 && taxAmt > 0 ? Math.round((taxAmt / taxable) * 1000) / 10 : (settings?.gstRate ?? 9);
+    const taxPct = !isCompanyGstRegistered(selectedCompany) ? 0 : (taxable > 0 && taxAmt > 0 ? Math.round((taxAmt / taxable) * 1000) / 10 : getEffectiveCompanyGstRate(selectedCompany, settings));
     form.reset({
       customerName: qt.customerName || "",
       customerAddress: qt.customerAddress || "",
@@ -158,6 +178,14 @@ export default function SalesOrderNew() {
       tax: taxPct,
       discountAmount: disc,
       isPrivate: false,
+      manpowerDetails: {
+        ...emptySalesManpower,
+        ...(qt.manpowerDetails || {}),
+        workLocation: qt.manpowerDetails?.workLocation || "",
+        poDate: qt.manpowerDetails?.poDate || qt.manpowerDetails?.serviceStartDate || qt.manpowerDetails?.poStartDate || "",
+            poStartDate: qt.manpowerDetails?.poStartDate || "",
+            poEndDate: qt.manpowerDetails?.poEndDate || "",
+      },
       items: qtItems.length > 0
         ? qtItems.map((it: any) => ({
             ...blankItem(),
@@ -167,6 +195,7 @@ export default function SalesOrderNew() {
             partNumber: it.partNumber || "",
             description: it.description || "",
             qty: Number(it.qty) || 1,
+            hours: it.hours != null ? String(it.hours) : "",
             uom: it.uom || "",
             unitPrice: Number(it.unitPrice) || 0,
             discount: Number(it.discount) || 0,
@@ -180,8 +209,40 @@ export default function SalesOrderNew() {
     toast({ title: "Quotation data loaded", description: qt.qtNumber });
   };
 
+  const normalizeDocNo = (value: string) => String(value || "").trim().toUpperCase().replace(/\s+/g, "");
+
+  const loadQuotationByRef = async (raw: string) => {
+    const key = normalizeDocNo(raw);
+    if (!key) return;
+    if (lastLoadedQtRef.current === key || qtLookupLoading) return;
+    setQtLookupLoading(true);
+    try {
+      const listRes = await fetch("/api/quotations", { credentials: "include" });
+      if (!listRes.ok) throw new Error("Failed to load quotations");
+      const list = await listRes.json();
+      const rows = Array.isArray(list) ? list : [];
+      const match = rows.find((row: any) => normalizeDocNo(row.qtNumber) === key)
+        || rows.find((row: any) => normalizeDocNo(row.qtNumber).endsWith(key));
+      if (!match?.id) {
+        toast({ title: "Quotation not found", description: `No quotation matches \"${raw.trim()}\"`, variant: "destructive" });
+        return;
+      }
+      const detailRes = await fetch(`/api/quotations/${match.id}`, { credentials: "include" });
+      if (!detailRes.ok) throw new Error("Failed to load quotation details");
+      const qt = await detailRes.json();
+      lastLoadedQtRef.current = normalizeDocNo(qt.qtNumber || key);
+      prefillFromQuotation(qt);
+    } catch (err: any) {
+      toast({ title: "Could not load quotation", description: err?.message || "Try again", variant: "destructive" });
+    } finally {
+      setQtLookupLoading(false);
+    }
+  };
+
+
   useEffect(() => {
     if (!urlSourceQt || qtPrefilled) return;
+    lastLoadedQtRef.current = String(urlSourceQt.qtNumber || "").trim().toUpperCase().replace(/\s+/g, "");
     prefillFromQuotation(urlSourceQt);
     setQtPrefilled(true);
   }, [urlSourceQt, qtPrefilled]);
@@ -227,6 +288,7 @@ export default function SalesOrderNew() {
                 partNumber: it.partNumber || "",
                 description: it.description || "",
                 qty: Number(it.qty) || 1,
+                hours: it.hours != null ? String(it.hours) : "",
                 uom: it.uom || "",
                 unitPrice: Number(it.unitPrice) || 0,
                 discount: Number(it.discount) || 0,
@@ -251,7 +313,7 @@ export default function SalesOrderNew() {
       authorisedSignature: prefill.authorisedSignature || "",
       issueDate: getToday(),
       deliveryDate: prefill.deliveryDate || "",
-      tax: prefill.tax ?? settings?.gstRate ?? 9,
+      tax: isCompanyGstRegistered(selectedCompany) ? (prefill.tax ?? getEffectiveCompanyGstRate(selectedCompany, settings)) : 0,
       discountAmount: prefill.discountAmount ?? 0,
       isPrivate: false,
       items: mappedItems,
@@ -269,7 +331,7 @@ export default function SalesOrderNew() {
     }
   }, []);
 
-  const { fields, append, remove, insert } = useFieldArray({ control: form.control, name: "items" });
+  const { fields, append, remove, update, insert } = useFieldArray({ control: form.control, name: "items" });
   const createMutation = useCreateSalesOrder();
 
   const nextSoNumber = (() => {
@@ -281,7 +343,7 @@ export default function SalesOrderNew() {
   })();
 
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas ? 0 : Number(form.watch("tax") ?? 0);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -302,7 +364,7 @@ export default function SalesOrderNew() {
       if (!isEmpty && !appendLock.current) {
         appendLock.current = true;
         const focused = document.activeElement as HTMLElement | null;
-        append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" });
+        append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" });
         requestAnimationFrame(() => { focused?.focus(); appendLock.current = false; });
       }
     });
@@ -312,7 +374,7 @@ export default function SalesOrderNew() {
   const rawCurrency = form.watch("currency") || "SGD";
   const currency = normalizeCurrency(rawCurrency);
 
-  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + (Number(i.qty) || 0) * (Number(i.unitPrice) || 0) * (1 - (Number(i.discount) || 0) / 100), 0);
+  const subtotal = items.reduce((s, i) => ((i as any).type === "section" || (i as any).isFoc) ? s : s + quotationLineAmount(i), 0);
   const discountAmt = form.watch("discountAmount") || 0;
   const taxableAmount = subtotal - discountAmt;
   useEffect(() => {
@@ -341,6 +403,7 @@ export default function SalesOrderNew() {
         partNumber: it.partNumber || "",
         description: it.description,
         qty: Number(it.qty) || 1,
+        hours: it.hours != null ? String(it.hours) : "",
         uom: it.uom || "",
         unitPrice: Number(it.unitPrice) || 0,
       }));
@@ -374,31 +437,49 @@ export default function SalesOrderNew() {
     setIsSubmitting(true);
     const filledItems = values.items.filter(i => {
       if ((i as any).type === "section") return ((i as any).sectionLabel || "").trim() !== "";
-      return i.partNumber.trim() !== "" || i.description.trim() !== "";
+      return (i.partNumber || "").trim() !== "" || (i.description || "").trim() !== "" || (isManpower && Number(i.unitPrice) > 0);
     });
     const realItems = filledItems.filter((i: any) => i.type !== "section");
-    if (realItems.length === 0) {
-      toast({ title: "Error", description: "At least one line item is required.", variant: "destructive" });
-      submittingRef.current = false;
-      setIsSubmitting(false);
-      return;
-    }
+    if (realItems.length === 0 && !isManpower) {
+        toast({ title: "Error", description: "At least one line item is required.", variant: "destructive" });
+        setIsSubmitting(false);
+        return;
+      }
+      if (isManpower && realItems.length === 0) {
+        const md: any = values.manpowerDetails || {};
+        const designation = String(md.designation || md.employeeNames || "Manpower").trim() || "Manpower";
+        const rate = Number(md.customerRate || md.customerBillingRates?.[0]?.rate || 0) || 0;
+        const workers = Number(md.workers) > 0 ? Number(md.workers) : (Array.isArray(md.employeeIds) && md.employeeIds.length ? md.employeeIds.length : 1);
+        const seedLine = blankManpowerLine({
+          designation,
+          workers: String(workers),
+          hours: String(md.hours || ""),
+          billingType: md.billingType || "Hourly",
+          customerRate: String(rate || md.customerRate || ""),
+          supplierRate: String(md.supplierRate || ""),
+        });
+        values.items = [seedLine];
+        filledItems.length = 0;
+        filledItems.push(seedLine as any);
+      }
     const itemsWithAmount = filledItems.map(i => {
       if ((i as any).type === "section") return { type: "section", sectionLabel: (i as any).sectionLabel || "", sectionAlign: (i as any).sectionAlign || "left" };
       const disc = Number(i.discount) || 0;
-      return { ...i, discount: disc, isFoc: !!(i as any).isFoc, amount: (i.qty * i.unitPrice * (1 - disc / 100)).toFixed(2) };
+      return { ...i, discount: disc, isFoc: !!(i as any).isFoc, amount: quotationLineAmount({ ...i, discount: disc }).toFixed(2) };
     });
     try {
+      const payload: any = {
+        ...values,
+        qtId: selectedQtId,
+        qtNumber: values.qtNumber?.trim() || null,
+        status: openPreview ? "confirmed" : "draft",
+        discountAmount: values.discountAmount,
+        items: itemsWithAmount,
+        ...attachment.payload,
+      };
+      payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
       const data = await createMutation.mutateAsync({
-        data: {
-          ...values,
-          qtId: selectedQtId,
-          qtNumber: values.qtNumber?.trim() || null,
-          status: openPreview ? "confirmed" : "draft",
-          discountAmount: values.discountAmount,
-          items: itemsWithAmount,
-          ...attachment.payload,
-        } as any,
+        data: payload,
       });
       queryClient.setQueryData(getListSalesOrdersQueryKey(), (old: any) =>
         Array.isArray(old) ? [data, ...old.filter((d: any) => d.id !== (data as any)?.id)] : [data],
@@ -535,7 +616,7 @@ export default function SalesOrderNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
                           type="customer"
@@ -591,6 +672,7 @@ export default function SalesOrderNew() {
                     </FormItem>
                   )} />
                 </div>
+                {isManpower && <ManpowerSalesCustomerFields control={form.control} />}
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
@@ -608,11 +690,11 @@ export default function SalesOrderNew() {
                 <CardTitle className="text-lg">Sales Order Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${isManpower ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem>
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Sales Order Date" />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Sales Order Date" hideHints />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -620,7 +702,21 @@ export default function SalesOrderNew() {
                   <FormField control={form.control} name="qtNumber" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Quotation Reference Number</FormLabel>
-                      <FormControl><Input {...field} value={field.value || ""} /></FormControl>
+                      <FormControl>
+                        <QuotationRefSelect
+                          value={field.value || ""}
+                          disabled={qtLookupLoading}
+                          placeholder="Select quotation"
+                          onChange={(value) => {
+                            field.onChange(value);
+                            const next = String(value || "").trim().toUpperCase().replace(/\s+/g, "");
+                            if (next !== lastLoadedQtRef.current) lastLoadedQtRef.current = "";
+                          }}
+                          onSelect={(qtNumber) => {
+                            void loadQuotationByRef(qtNumber);
+                          }}
+                        />
+                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -631,8 +727,7 @@ export default function SalesOrderNew() {
                       <FormMessage />
                     </FormItem>
                   )} />
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {isManpower && (
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
                     <FormItem>
                       <FormLabel>Private Document</FormLabel>
@@ -643,29 +738,58 @@ export default function SalesOrderNew() {
                       </div>
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                    <FormItem className="sm:col-span-2">
-                      <FormLabel>Delivery Date</FormLabel>
-                      <FormControl><DeliveryDateField value={field.value} onChange={field.onChange} allowCustomText={false} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
+                  )}
                 </div>
+                {!isManpower && (
+                <div className="flex flex-wrap items-end gap-2">
+                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                  <FormItem className="w-fit">
+                    <FormLabel>Delivery Date</FormLabel>
+                    <FormControl>
+                      <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} nowrap />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={form.control} name="isPrivate" render={({ field }) => (
+                  <FormItem className="w-fit shrink-0">
+                    <FormLabel>Private Document</FormLabel>
+                    <div className="flex h-10 w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2.5">
+                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <p className="whitespace-nowrap text-xs text-muted-foreground">Only you &amp; admins</p>
+                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                    </div>
+                  </FormItem>
+                )} />
+                </div>
+                )}
+                {isManpower && (
+                  <ManpowerSalesDateFields control={form.control} />
+                )}
               </CardContent>
             </Card>
           </div>
 
+          
+
+            {isManpower && (
+              <ManpowerCustomerBillingRatesCard control={form.control} />
+            )}
+
+          {!isManpower && (
           <Card className="overflow-hidden">
             <CardHeader className="pb-4 bg-muted/20 border-b">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <CardTitle className="text-lg">Line Items</CardTitle>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
-                    <Plus className="h-3 w-3" /> Add Item
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
+                    <Plus className="h-3 w-3" /> {isManpower ? "Add Row" : "Add Item"}
                   </Button>
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
+                  {!isManpower && (
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })}>
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
+                  )}
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportQtOpen(true)}>
                     <Copy className="h-3 w-3" /> Import from Quotation
                   </Button>
@@ -680,7 +804,7 @@ export default function SalesOrderNew() {
  checked={isOverseas}
  onCheckedChange={(v) => {
                         setIsOverseas(v);
-                        form.setValue("tax", v ? 0 : (settings?.gstRate ?? 0));
+                        form.setValue("tax", v ? 0 : getEffectiveCompanyGstRate(selectedCompany, settings));
                       }}
                     />
                   </div>
@@ -692,6 +816,7 @@ export default function SalesOrderNew() {
               </div>
             </CardHeader>
             <CardContent className="p-0">
+              {isManpower ? <ManpowerLineItemsTable control={form.control} fields={fields} remove={remove} currency={currency} formatAmount={fmt} /> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/30 text-xs text-muted-foreground uppercase border-b">
@@ -712,8 +837,8 @@ export default function SalesOrderNew() {
                     {(() => { let _n = 0; return [...fields.map((field, index) => {
                       const itemType = form.watch(`items.${index}.type`);
                       const _itemNo = itemType !== "section" ? ++_n : null;
-                      const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
-                      const blankSection = { type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
+                      const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
+                      const blankSection = { type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
                       const insertBar = (
                         <tr className="group/ins border-0 h-5">
                           <td colSpan={10} className="p-0 overflow-visible">
@@ -855,10 +980,11 @@ export default function SalesOrderNew() {
                           </tr>
                         </Fragment>
                       );
-                    }), <tr key="trailing-bar" className="group/ins border-0 h-5"><td colSpan={10} className="p-0 overflow-visible"><div className="relative flex items-center justify-center h-5"><div className="absolute inset-x-0 top-1/2 h-px bg-border/40 group-hover/ins:bg-primary/40 transition-colors" /><div className="absolute flex items-center gap-2 opacity-0 group-hover/ins:opacity-100 transition-opacity"><button type="button" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })} className="flex items-center gap-1 text-[10px] text-primary bg-background border border-primary/30 rounded px-2 leading-5 whitespace-nowrap shadow-sm"><Plus className="h-2.5 w-2.5" /> + line item here</button><button type="button" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })} className="flex items-center gap-1 text-[10px] text-primary bg-background border border-primary/30 rounded px-2 leading-5 whitespace-nowrap shadow-sm"><Layers className="h-2.5 w-2.5" /> + section here</button></div></div></td></tr>]; })()}
+                    }), <tr key="trailing-bar" className="group/ins border-0 h-5"><td colSpan={10} className="p-0 overflow-visible"><div className="relative flex items-center justify-center h-5"><div className="absolute inset-x-0 top-1/2 h-px bg-border/40 group-hover/ins:bg-primary/40 transition-colors" /><div className="absolute flex items-center gap-2 opacity-0 group-hover/ins:opacity-100 transition-opacity"><button type="button" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })} className="flex items-center gap-1 text-[10px] text-primary bg-background border border-primary/30 rounded px-2 leading-5 whitespace-nowrap shadow-sm"><Plus className="h-2.5 w-2.5" /> + line item here</button><button type="button" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" })} className="flex items-center gap-1 text-[10px] text-primary bg-background border border-primary/30 rounded px-2 leading-5 whitespace-nowrap shadow-sm"><Layers className="h-2.5 w-2.5" /> + section here</button></div></div></td></tr>]; })()}
                   </tbody>
                 </table>
               </div>
+              )}
               <div className="border-t bg-muted/20 p-4 flex justify-end">
                 <div className="w-72 space-y-2 text-sm">
                   <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{fmt(subtotal)}</span></div>
@@ -899,9 +1025,12 @@ export default function SalesOrderNew() {
             </CardContent>
           </Card>
 
+          )}
+
           <Card>
             <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
             <CardContent className="space-y-4">
+              {!isManpower && (
               <FormField control={form.control} name="notes" render={({ field }) => (
                 <FormItem>
                   <FormLabel>Internal Notes</FormLabel>
@@ -909,8 +1038,9 @@ export default function SalesOrderNew() {
                   <FormMessage />
                 </FormItem>
               )} />
+              )}
               
-              <DocumentAdditionalInfoFields control={form.control} />
+              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes={!isManpower} />
             </CardContent>
           </Card>
 
@@ -945,7 +1075,7 @@ export default function SalesOrderNew() {
  open={importOpen}
  onClose={() => setImportOpen(false)}
  onImport={(imported, replace) => {
-          const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
+          const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" };
           const newItems = imported.map((it) => ({ ...blankItem, partNumber: it.partNumber, description: it.description, qty: it.qty, uom: it.uom, unitPrice: it.unitPrice }));
           if (replace) {
             form.setValue("items", newItems);

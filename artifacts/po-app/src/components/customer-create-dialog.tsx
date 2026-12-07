@@ -18,6 +18,12 @@ import { useAuth } from "@/contexts/auth-context";
 import { useGetSettings } from "@workspace/api-client-react";
 import { CURRENCIES } from "@/lib/currencies";
 import { isInternationalParty } from "@/lib/countries";
+import {
+  CustomerSupervisorsField,
+  SupervisorCredentialsCreatedDialog,
+  type CustomerSupervisorInput,
+  type GeneratedSupervisorCredential,
+} from "@/components/customer-supervisors-field";
 
 interface Customer {
   id: number;
@@ -35,6 +41,9 @@ interface Customer {
   creditLimit: string | null;
   shipToAddress: string | null;
   quotationTerms: string | null;
+  invoiceTerms: string | null;
+  perHourAmount?: string | null;
+  supervisors?: CustomerSupervisorInput[];
   isActive: boolean;
 }
 
@@ -42,7 +51,8 @@ const blank = () => ({
   name: "", address: "", postalCode: "", country: "Singapore", contactPerson: "",
   contactEmail: "", phone: "", currency: "SGD", gstRegistered: false, gstNo: "",
   creditLimitEnabled: false, creditLimit: "",
-  shipToAddress: "", quotationTerms: "", isActive: true,
+  shipToAddress: "", quotationTerms: "", invoiceTerms: "", perHourAmount: "", usageType: "manpower" as "general" | "manpower", isActive: true, employeeIds: [] as number[],
+  supervisors: [] as CustomerSupervisorInput[],
 });
 
 interface Props {
@@ -50,6 +60,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   onSuccess: (customer: Customer) => void;
   initialName?: string;
+  usageType?: "general" | "manpower";
 }
 
 async function createCustomer(data: Partial<Customer>): Promise<Customer> {
@@ -63,7 +74,7 @@ async function createCustomer(data: Partial<Customer>): Promise<Customer> {
   return res.json();
 }
 
-export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialName = "" }: Props) {
+export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialName = "", usageType = "general" }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { selectedCompany } = useAuth();
@@ -74,9 +85,10 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
 
   const [form, setForm] = useState(() => ({ ...blank(), name: initialName }));
   const [currencyOpen, setCurrencyOpen] = useState(false);
+  const [generatedCreds, setGeneratedCreds] = useState<GeneratedSupervisorCredential[]>([]);
 
   const handleOpenChange = (v: boolean) => {
-    if (v) setForm({ ...blank(), name: initialName });
+    if (v) setForm({ ...blank(), name: initialName, usageType });
     onOpenChange(v);
   };
 
@@ -86,7 +98,7 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
 
   const mutation = useMutation({
     mutationFn: createCustomer,
-    onSuccess: async (created) => {
+    onSuccess: async (created: any) => {
       await queryClient.invalidateQueries({ queryKey: ["customers"] });
       toast({ title: "Customer created", description: created.name });
       onOpenChange(false);
@@ -96,8 +108,20 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
   });
 
   return (
+    <>
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent
+          className="max-w-lg max-h-[90vh] overflow-y-auto"
+          onPointerDownOutside={(event) => {
+            if (document.body.hasAttribute("data-employee-picker-open")) event.preventDefault();
+          }}
+          onInteractOutside={(event) => {
+            if (document.body.hasAttribute("data-employee-picker-open")) event.preventDefault();
+          }}
+          onFocusOutside={(event) => {
+            if (document.body.hasAttribute("data-employee-picker-open")) event.preventDefault();
+          }}
+        >
         <DialogHeader>
           <DialogTitle>New Customer</DialogTitle>
         </DialogHeader>
@@ -174,57 +198,6 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
               </Popover>
             </div>
           </div>
-
-          <div className="space-y-2">
-            <Label>Ship To Address <span className="text-muted-foreground text-xs font-normal">(optional)</span></Label>
-            {(() => {
-              const addrs = form.shipToAddress ? form.shipToAddress.split("\n\n") : [""];
-              return (
-                <div className="space-y-2">
-                  {addrs.map((addr, idx) => (
-                    <div key={idx} className="relative group">
-                      <Textarea
-                        value={addr}
-                        onChange={(e) => {
-                          const newAddrs = [...addrs];
-                          newAddrs[idx] = e.target.value;
-                          setField("shipToAddress", newAddrs.join("\n\n"));
-                        }}
-                        className="resize-none pr-8 text-sm"
-                        rows={2}
-                      />
-                      {addrs.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newAddrs = addrs.filter((_, i) => i !== idx);
-                            setField("shipToAddress", newAddrs.join("\n\n"));
-                          }}
-                          className="absolute right-2 top-2 text-[#EF4444] opacity-0 group-hover:opacity-100 transition-opacity"
-                          title="Remove Address"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="w-full text-xs gap-1.5 py-1.5 h-auto text-[#2563EB] hover:text-[#1D4ED8]"
-                    onClick={() => {
-                      const newAddrs = [...addrs, ""];
-                      setField("shipToAddress", newAddrs.join("\n\n"));
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add More Ship-To Address
-                  </Button>
-                </div>
-              );
-            })()}
-          </div>
-
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label>Contact Person</Label>
@@ -236,7 +209,12 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
             </div>
           </div>
 
-          {isInternational ? (
+          <CustomerSupervisorsField
+            value={form.supervisors}
+            onChange={(supervisors) => setField("supervisors", supervisors)}
+          />
+
+{isInternational ? (
             <div className="border rounded-lg p-4 bg-blue-50 border-blue-200 flex gap-3">
               <Globe className="h-4 w-4 text-blue-500 mt-0.5 shrink-0" />
               <div>
@@ -272,7 +250,7 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
             </div>
           )}
 
-          <div className="border rounded-lg p-4 space-y-3 bg-muted/30">
+          {false && (<div className="border rounded-lg p-4 space-y-3 bg-muted/30">
             <div className="flex items-center justify-between">
               <div>
                 <Label className="text-sm font-semibold">Credit Limit</Label>
@@ -299,6 +277,24 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
                 />
               </div>
             )}
+          </div>)}
+          <div className="space-y-1.5">
+            <Label>Quotation Terms &amp; Conditions <span className="text-muted-foreground text-xs font-normal">(optional)</span></Label>
+            <Textarea
+              value={form.quotationTerms || ""}
+              onChange={e => setField("quotationTerms", e.target.value)}
+              className="resize-none text-sm"
+              rows={3}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Invoice Terms &amp; Conditions <span className="text-muted-foreground text-xs font-normal">(optional)</span></Label>
+            <Textarea
+              value={form.invoiceTerms || ""}
+              onChange={e => setField("invoiceTerms", e.target.value)}
+              className="resize-none text-sm"
+              rows={3}
+            />
           </div>
         </div>
         <DialogFooter>
@@ -318,5 +314,10 @@ export function CustomerCreateDialog({ open, onOpenChange, onSuccess, initialNam
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <SupervisorCredentialsCreatedDialog
+      credentials={generatedCreds}
+      onClose={() => setGeneratedCreds([])}
+    />
+    </>
   );
 }

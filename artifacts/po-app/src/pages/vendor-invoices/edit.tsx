@@ -1,3 +1,4 @@
+import { useDocNav } from "@/lib/doc-nav";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -10,31 +11,38 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { useAuth } from "@/contexts/auth-context";
-import { useLocation, useParams } from "wouter";
+import { useParams } from "wouter";
 import { Check, AlertTriangle, RefreshCw, Plus, ArrowLeft, Eye, BookOpen } from "lucide-react";
 import { VendorCreateDialog } from "@/components/vendor-create-dialog";
 import { useVoucherAttachment } from "@/components/voucher-document-upload";
+import { isInternationalParty } from "@/lib/countries";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { generateVendorInvoice_PDF } from "@/lib/pdf";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
+import { isGeneralParty, isManpowerParty } from "@/lib/party-usage";
 import { withReturnTo } from "@/lib/return-to";
 import { CURRENCIES, formatExchangeRate } from "@/lib/currencies";
 import { CurrencySelect } from "@/components/currency-select";
+import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
 import { VendorInvoiceLineItems } from "@/components/vendor-invoice-line-items";
+import { VendorInvoicePaymentReminders } from "@/components/vendor-invoice-payment-reminders";
 import { VendorInvoiceAdditionalInfo } from "@/components/vendor-invoice-additional-info";
 import {
   calcViSubtotal,
   computeViGstTotals,
   emptyViLineItem,
   mapDocItemsToViLines,
+  newViLineId,
   normalizeViItemsForApi,
   type VendorInvoiceLineItem,
 } from "@/lib/vendor-invoice-items";
 import { invalidateInventoryQueries } from "@/lib/invalidate-inventory";
+import { loadTimesheets, type Timesheet } from "@/pages/manpower/timesheet-store";
+import { scaleEntryHours } from "@/operations-8june/lib/timesheet-cpf-consolidation";
 
 function dueDateFromTerms(date: string, terms: string) {
   const match = terms.match(/(\d+)\s+Days?\s+Net/i);
@@ -49,13 +57,16 @@ export default function VendorInvoiceEdit() {
   const id = Number(params.id);
   const { toast } = useToast();
   const { selectedCompany } = useAuth();
-  const [, setLocation] = useLocation();
+  const { location, setLocation } = useDocNav();
+  const isManpower = location.split("?")[0].startsWith("/manpower/");
   const qc = useQueryClient();
 
   const [saving, setSaving] = useState(false);
   const [savedDoc, setSavedDoc] = useState<any>(null);
   const [showPreview, setShowPreview] = useState(false);
+  const editingFromPreview = useRef(false);
   const [salesPerson, setSalesPerson] = useState("");
+  const [workLocation, setWorkLocation] = useState("");
   const [newVendorOpen, setNewVendorOpen] = useState(false);
   const initialized = useRef(false);
   const skipNextRateFetch = useRef(false);
@@ -72,12 +83,14 @@ export default function VendorInvoiceEdit() {
   const [dueDate, setDueDate] = useState("");
   const [plannedPaymentDate, setPlannedPaymentDate] = useState("");
   const [remindersEnabled, setRemindersEnabled] = useState(false);
-  const [reminderStartAfterDay, setReminderStartAfterDay] = useState("15");
-  const [reminderEmail, setReminderEmail] = useState("");
+  const [reminderStartAfterDay, setReminderStartAfterDay] = useState(15);
   const [reminderEmails, setReminderEmails] = useState<string[]>([]);
   const [vendorSearch, setVendorSearch] = useState("");
   const [selectedVendor, setSelectedVendor] = useState<any>(null);
   const [vendorFromPo, setVendorFromPo] = useState(false);
+  const [timesheetReferenceNo, setTimesheetReferenceNo] = useState("");
+  const [timesheetReferenceId, setTimesheetReferenceId] = useState("");
+  const [vendorFromTimesheet, setVendorFromTimesheet] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [currency, setCurrency] = useState((selectedCompany as any)?.currency || "SGD");
   const [lineItems, setLineItems] = useState<VendorInvoiceLineItem[]>([emptyViLineItem()]);
@@ -111,6 +124,7 @@ export default function VendorInvoiceEdit() {
     enabled: !!id,
   });
   const attachment = useVoucherAttachment({
+    label: "Upload Invoice",
     storedPath: pi?.attachmentPath,
     storedName: pi?.attachmentName,
     viewHref: id ? `/api/vendor-invoices/${id}/attachment` : undefined,
@@ -164,12 +178,8 @@ export default function VendorInvoiceEdit() {
     setDueDate(pi.dueDate ? String(pi.dueDate).split("T")[0] : dueDateFromTerms(pi.piDate, pi.paymentTerms || "30 Days Net"));
     setPlannedPaymentDate(pi.plannedPaymentDate ? String(pi.plannedPaymentDate).split("T")[0] : "");
     setRemindersEnabled(!!pi.remindersEnabled);
-    setReminderStartAfterDay(
-      pi.reminderStartAfterDay != null && Number(pi.reminderStartAfterDay) > 0
-        ? String(pi.reminderStartAfterDay)
-        : "15"
-    );
-    setReminderEmails(Array.isArray(pi.reminderEmails) ? pi.reminderEmails : []);
+    setReminderStartAfterDay(pi.reminderStartAfterDay != null && pi.reminderStartAfterDay !== "" ? Number(pi.reminderStartAfterDay) : 15);
+    setReminderEmails(Array.isArray(pi.reminderEmails) ? pi.reminderEmails.map(String) : []);
     setVendorSearch(pi.vendorName || "");
     setSelectedVendor(null);
     setSelectedPoIds(Array.isArray(pi.poIds) ? pi.poIds.map(Number) : []);
@@ -189,6 +199,10 @@ export default function VendorInvoiceEdit() {
     setGstTreatment(pi.gstTreatment || "standard_rated");
     setGstInclusive(isGstInclusive);
     setSalesPerson(pi.salesPerson || "");
+    setWorkLocation(pi.manpowerDetails?.workLocation || "");
+    setTimesheetReferenceNo(pi.manpowerDetails?.timesheetReferenceNo || "");
+    setTimesheetReferenceId(pi.manpowerDetails?.timesheetReferenceId || "");
+    setVendorFromTimesheet(!!pi.manpowerDetails?.timesheetReferenceNo);
     setExpenseAccountId(pi.expenseAccountId ? String(pi.expenseAccountId) : "none");
     setExchangeRate(
       pi.exchangeRate != null && pi.exchangeRate !== ""
@@ -206,12 +220,150 @@ export default function VendorInvoiceEdit() {
   }, [piDate, paymentTerms, pi?.dueDate]);
 
   const filteredVendors = useMemo(() => {
-    if (!vendorSearch.trim()) return vendors.slice(0, 50);
+    const partyOk = location.startsWith("/manpower/") ? isManpowerParty : isGeneralParty;
+    const matching = vendors.filter((v: any) => partyOk(v));
+    if (!vendorSearch.trim()) return matching.slice(0, 50);
     const q = vendorSearch.toLowerCase();
-    return vendors.filter((v: any) => v.name.toLowerCase().includes(q)).slice(0, 50);
-  }, [vendors, vendorSearch]);
+    return matching.filter((v: any) => v.name.toLowerCase().includes(q)).slice(0, 50);
+  }, [vendors, vendorSearch, location]);
 
   const vendorName = selectedVendor ? selectedVendor.name : vendorSearch.trim();
+
+  const normalizeDocNo = (value: string) => String(value || "").trim().toUpperCase().replace(/\s+/g, "");
+
+  const loadTimesheetByRef = (raw: string, sheet?: Timesheet) => {
+    const key = normalizeDocNo(raw);
+    if (!key) return;
+    const companyId = selectedCompany?.id;
+    const found = sheet
+      || loadTimesheets().find((row) => (row.side === "supplier" || !row.side) && (!companyId || String(row.companyId) === String(companyId)) && normalizeDocNo(row.timesheetNo) === key)
+      || loadTimesheets().find((row) => (!companyId || String(row.companyId) === String(companyId)) && normalizeDocNo(row.timesheetNo) === key)
+      || loadTimesheets().find((row) => normalizeDocNo(row.timesheetNo) === key)
+      || loadTimesheets().find((row) => normalizeDocNo(row.timesheetNo).endsWith(key));
+    if (!found) {
+      toast({ title: "Timesheet not found", description: `No timesheet matches "${raw.trim()}"`, variant: "destructive" });
+      return;
+    }
+
+    setTimesheetReferenceNo(found.timesheetNo || raw.trim());
+    setTimesheetReferenceId(found.id);
+    if (found.workLocation) setWorkLocation(found.workLocation);
+
+    if (found.partyName) {
+      const match = vendors.find((v: any) =>
+        String(v.name || "").trim().toLowerCase() === String(found.partyName || "").trim().toLowerCase(),
+      );
+      if (match) {
+        setSelectedVendor(match);
+        setVendorSearch(match.name);
+        if (match.currency) setCurrency(match.currency);
+      } else {
+        setSelectedVendor(null);
+        setVendorSearch(found.partyName);
+      }
+      setVendorFromTimesheet(true);
+      setVendorFromPo(false);
+    }
+
+    let matchedPo: any = null;
+    if (found.poReference) {
+      const poKey = normalizeDocNo(found.poReference);
+      matchedPo = pos.find((p: any) =>
+        normalizeDocNo(p.poNumber) === poKey || normalizeDocNo(p.poNumber).endsWith(poKey),
+      );
+      if (matchedPo && !selectedPoIds.includes(matchedPo.id)) {
+        setSelectedPoIds([matchedPo.id]);
+        if (matchedPo.currency) setCurrency(matchedPo.currency);
+      }
+    }
+
+    let billing = Number(String(found.billingRate || (found as any).supplierRate || (found as any).customerRate || "").replace(/[^0-9.]/g, "")) || 0;
+    if (billing <= 0 && matchedPo) {
+      billing = Number(matchedPo.items?.[0]?.unitPrice) || Number((matchedPo as any).manpowerDetails?.supplierRate) || 0;
+    }
+    if (billing <= 0) {
+      billing = 30;
+    }
+    const otRate = Number(String(found.otBillingRate || (found as any).otSupplierRate || "").replace(/[^0-9.]/g, "")) || Math.round(billing * 1.5 * 100) / 100;
+
+    const entries = Array.isArray(found.entries) && found.entries.length > 0
+      ? found.entries
+      : [{
+          normalHours: found.normalHours,
+          overtimeHours: found.overtimeHours,
+          dayType: found.dayType,
+          employeeId: found.employeeId,
+          employeeLabel: found.employeeLabel,
+        }];
+    const workersByType = {
+      normal: new Set<string>(),
+      ot15: new Set<string>(),
+      ot20: new Set<string>(),
+      restDay: new Set<string>(),
+      publicHoliday: new Set<string>(),
+    };
+    const classified = { normal: 0, ot15: 0, ot20: 0, restDay: 0, publicHoliday: 0 };
+    for (const entry of entries as any[]) {
+      const workerKey = String(entry.employeeId || entry.employeeLabel || found.employeeId || found.employeeLabel || "worker").trim();
+      const hours = scaleEntryHours({
+        workFrom: entry.workFrom ?? found.workFrom,
+        workTo: entry.workTo ?? found.workTo,
+        workDate: entry.workDate ?? found.workDate,
+        dayType: entry.dayType,
+        normalHours: entry.normalHours,
+        overtimeHours: entry.overtimeHours,
+        days: entry.days,
+      });
+      classified.normal += hours.normal;
+      classified.ot15 += hours.ot15;
+      classified.ot20 += hours.ot20;
+      classified.restDay += hours.restDay;
+      classified.publicHoliday += hours.publicHoliday;
+      if (hours.normal > 0) workersByType.normal.add(workerKey);
+      if (hours.ot15 > 0) workersByType.ot15.add(workerKey);
+      if (hours.ot20 > 0) workersByType.ot20.add(workerKey);
+      if (hours.restDay > 0) workersByType.restDay.add(workerKey);
+      if (hours.publicHoliday > 0) workersByType.publicHoliday.add(workerKey);
+    }
+
+    if (classified.normal <= 0 && classified.ot15 <= 0 && classified.ot20 <= 0 && classified.restDay <= 0 && classified.publicHoliday <= 0) {
+      classified.normal = Number(found.normalHours) || Number((found as any).totalHours) || 8;
+      workersByType.normal.add("worker");
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const nextItems: VendorInvoiceLineItem[] = [];
+    const pushLine = (designation: string, hours: number, rate: number, workerCount: number) => {
+      if (hours <= 0) return;
+      nextItems.push({
+        lineId: newViLineId(),
+        type: "item",
+        sectionLabel: "",
+        sectionAlign: "left",
+        partNumber: "",
+        description: designation,
+        qty: Math.max(1, workerCount),
+        hours: String(round2(hours)),
+        unitPrice: rate > 0 ? rate : billing,
+        discount: 0,
+        uom: "Hourly",
+        isFoc: false,
+      });
+    };
+    const ot20Rate = otRate > 0 ? Math.round(otRate * (2 / 1.5) * 100) / 100 : 0;
+    pushLine("Normal Hours", classified.normal, billing, workersByType.normal.size);
+    pushLine("OT 1.5x", classified.ot15, otRate, workersByType.ot15.size);
+    pushLine("OT 2.0x", classified.ot20, ot20Rate || otRate, workersByType.ot20.size);
+    pushLine("Rest Day", classified.restDay, otRate, workersByType.restDay.size);
+    pushLine("Public Holiday", classified.publicHoliday, otRate, workersByType.publicHoliday.size);
+
+    if (nextItems.length > 0) {
+      setLineItems(nextItems);
+      setItemsAutoFilled(true);
+    }
+
+    toast({ title: "Timesheet loaded", description: found.timesheetNo });
+  };
 
   const fetchExchangeRate = async (curr: string, date: string, isManual = false) => {
     if (curr === "SGD") {
@@ -293,6 +445,9 @@ export default function VendorInvoiceEdit() {
     setVendorSearch(vendor.name);
     setVendorFromPo(false);
     if (vendor.currency) setCurrency(vendor.currency);
+    const vendorHasGst = Boolean(vendor.gstRegistered) && !isInternationalParty(vendor.country, (selectedCompany as any)?.country);
+    setGstTreatment(vendorHasGst ? "standard_rated" : "zero_rated");
+    if (!vendorHasGst) setGstInclusive(false);
     setSelectedPoIds([]);
     setItemsAutoFilled(false);
     setDropdownOpen(false);
@@ -371,7 +526,14 @@ export default function VendorInvoiceEdit() {
 
   const handleSave = async () => {
     if (!piNumber.trim()) { toast({ title: "Error", description: "Vendor PI number is required", variant: "destructive" }); return; }
-    if (!vendorName) { toast({ title: "Error", description: "Vendor name is required", variant: "destructive" }); return; }
+    if (!vendorName) {
+      toast({
+        title: "Error",
+        description: "Vendor name is required",
+        variant: "destructive",
+      });
+      return;
+    }
     if (itemsSubtotal <= 0) { toast({ title: "Error", description: "Add at least one line item with an amount", variant: "destructive" }); return; }
 
     setSaving(true);
@@ -398,8 +560,8 @@ export default function VendorInvoiceEdit() {
           dueDate: dueDate || null,
           plannedPaymentDate: plannedPaymentDate || null,
           remindersEnabled,
-          reminderStartAfterDay: remindersEnabled ? (parseInt(reminderStartAfterDay, 10) || 15) : null,
-          reminderEmails,
+          reminderStartAfterDay: remindersEnabled ? reminderStartAfterDay : null,
+          reminderEmails: remindersEnabled ? reminderEmails : [],
           exchangeRate: currency !== "SGD" ? parseFloat(exchangeRate) || 1 : 1,
           notes: notes || null,
           customerNote: customerNote || null,
@@ -408,6 +570,13 @@ export default function VendorInvoiceEdit() {
           authorisedSignature: authorisedSignature || null,
           discountAmount,
           salesPerson: salesPerson || null,
+          manpowerDetails: isManpower
+            ? {
+                workLocation,
+                timesheetReferenceNo: timesheetReferenceNo || "",
+                timesheetReferenceId: timesheetReferenceId || "",
+              }
+            : null,
           ...attachment.payload,
           expenseAccountId: (expenseAccountId && expenseAccountId !== "none") ? parseInt(expenseAccountId) : null,
         }),
@@ -482,7 +651,7 @@ export default function VendorInvoiceEdit() {
             </div>
             <div className="space-y-1.5">
               <Label>Vendor Invoice Date</Label>
-              <Input type="date" value={piDate} onChange={e => setPiDate(e.target.value)} />
+              <SyncBridgeDatePicker value={piDate} onChange={setPiDate} />
             </div>
             <div className="space-y-1.5">
               <Label className="flex items-center gap-1.5">
@@ -553,13 +722,17 @@ export default function VendorInvoiceEdit() {
           <div className="rounded-md border bg-muted/20 p-3 space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-1.5"><Label>Payment Terms</Label><PaymentTermsSelect value={paymentTerms} onChange={setPaymentTerms} /></div>
-              <div className="space-y-1.5"><Label>Due Date</Label><Input type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className="bg-muted/40" /></div>
-              <div className="space-y-1.5"><Label>Planned Payment Date</Label><Input type="date" value={plannedPaymentDate} onChange={e => setPlannedPaymentDate(e.target.value)} /></div>
+              <div className="space-y-1.5"><Label>Due Date</Label><SyncBridgeDatePicker value={dueDate} onChange={setDueDate} /></div>
+              <div className="space-y-1.5"><Label>Planned Payment Date</Label><SyncBridgeDatePicker value={plannedPaymentDate} onChange={setPlannedPaymentDate} /></div>
             </div>
-            <div className="rounded-md border bg-background p-3 space-y-3">
-              <div className="flex items-center justify-between"><div><Label>Payment reminders</Label><p className="text-xs text-muted-foreground">Daily reminders begin after the selected day.</p></div><Switch checked={remindersEnabled} onCheckedChange={setRemindersEnabled} /></div>
-              {remindersEnabled && <div className="grid grid-cols-1 md:grid-cols-2 gap-3"><div className="space-y-1"><Label className="text-sm">Remaind after (days)</Label><Input type="number" min="0" value={reminderStartAfterDay} onChange={e => setReminderStartAfterDay(e.target.value)} /></div><div className="space-y-1"><Label className="text-sm">Additional email addresses</Label><div className="flex gap-2"><Input type="email" placeholder="" value={reminderEmail} onChange={e => setReminderEmail(e.target.value)} /><Button type="button" variant="outline" onClick={() => { if (reminderEmail.trim()) { setReminderEmails([...reminderEmails, reminderEmail.trim()]); setReminderEmail(""); } }}>Add email</Button></div>{reminderEmails.length > 0 && <p className="text-xs text-muted-foreground">{reminderEmails.join(", ")}</p>}</div></div>}
-            </div>
+            <VendorInvoicePaymentReminders
+              enabled={remindersEnabled}
+              onEnabledChange={setRemindersEnabled}
+              startAfterDay={reminderStartAfterDay}
+              onStartAfterDayChange={setReminderStartAfterDay}
+              emails={reminderEmails}
+              onEmailsChange={setReminderEmails}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 items-start">
@@ -749,7 +922,7 @@ export default function VendorInvoiceEdit() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className={`grid grid-cols-1 gap-4 ${isManpower ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
             <div className="space-y-1.5">
               <Label>GST Treatment</Label>
               <Select value={gstTreatment} onValueChange={v => { setGstTreatment(v); if (v !== "standard_rated") setGstInclusive(false); }}>
@@ -763,13 +936,24 @@ export default function VendorInvoiceEdit() {
                   <SelectItem value="out_of_scope">Out of Scope (OS)</SelectItem>
                 </SelectContent>
               </Select>
-              {gstTreatment === "standard_rated" && (
-                <div className="flex items-center gap-2 pt-1">
-                  <Switch id="gst-inclusive-edit" checked={gstInclusive} onCheckedChange={setGstInclusive} />
-                  <Label htmlFor="gst-inclusive-edit" className="cursor-pointer font-normal text-sm">GST Inclusive</Label>
-                </div>
-              )}
+              <div className="flex items-center gap-2 pt-1">
+                <Switch
+                  id="gst-inclusive-edit"
+                  checked={gstInclusive && gstTreatment === "standard_rated"}
+                  onCheckedChange={(on) => {
+                    setGstInclusive(on);
+                    if (on) setGstTreatment("standard_rated");
+                  }}
+                />
+                <Label htmlFor="gst-inclusive-edit" className="cursor-pointer font-normal text-sm">GST Inclusive</Label>
+              </div>
             </div>
+            {isManpower && (
+              <div className="space-y-1.5">
+                <Label>Work Location / Site</Label>
+                <Input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} />
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label>Notes</Label>
               <Input
@@ -779,40 +963,11 @@ export default function VendorInvoiceEdit() {
               />
             </div>
           </div>
-          {selectedPoIds.length > 0 && (
+          {selectedPoIds.length > 0 && itemsAutoFilled && (
             <div className="space-y-1.5">
-              {itemsAutoFilled && !poOverrun && (
-                <p className="text-xs text-primary flex items-center gap-1">
-                  <Check className="h-3 w-3" /> Line items loaded from selected PO(s) — edit if needed
-                </p>
-              )}
-              {poOverrun && (
-                <div className="flex items-start gap-1.5 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="text-xs text-amber-800">
-                    <span className="font-semibold">Amount exceeds linked PO total</span>
-                    {" "}by{" "}
-                    <span className="font-mono font-semibold">
-                      {currency} {overrunBy.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                    {" "}(PO total:{" "}
-                    <span className="font-mono">{currency} {poTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                    ). Ensure a PO variation/amendment is approved before payment.
-                  </div>
-                </div>
-              )}
-              {poMismatch && (
-                <div className="flex items-start gap-1.5 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-800">
-                    Amount differs from PO remaining balance of{" "}
-                    <span className="font-mono font-semibold">
-                      {currency} {poTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                    {" "}— verify before saving.
-                  </p>
-                </div>
-              )}
+              <p className="text-xs text-primary flex items-center gap-1">
+                <Check className="h-3 w-3" /> Line items loaded from selected PO(s) — edit if needed
+              </p>
             </div>
           )}
 
@@ -825,17 +980,15 @@ export default function VendorInvoiceEdit() {
             <AlertTriangle className="h-3 w-3" />
             Exchange Rate to SGD <span className="font-normal">(required for IRAS GST reporting)</span>
           </Label>
-          <div className="flex gap-2 items-center">
-            <div className="flex items-center gap-1.5 flex-1 text-xs text-amber-700">
-              <span className="font-mono">1 {currency} =</span>
-              <Input
-                type="text" inputMode="decimal" step="0.000001" min="0.000001" placeholder="1.00"
-                value={exchangeRate}
-                onChange={e => setExchangeRate(e.target.value)}
-                className="h-7 font-mono text-xs w-32 bg-white"
-              />
-              <span className="font-mono">SGD</span>
-            </div>
+          <div className="flex flex-wrap gap-2 items-center text-xs text-amber-700">
+            <span className="font-mono">1 {currency} =</span>
+            <Input
+              type="text" inputMode="decimal" step="0.000001" min="0.000001" placeholder="1.00"
+              value={exchangeRate}
+              onChange={e => setExchangeRate(e.target.value)}
+              className="h-7 font-mono text-xs w-24 bg-white"
+            />
+            <span className="font-mono">SGD</span>
             <button
               type="button"
               onClick={() => fetchExchangeRate(currency, piDate, true)}
@@ -851,6 +1004,7 @@ export default function VendorInvoiceEdit() {
       )}
 
       <VendorInvoiceLineItems
+        manpower={isManpower}
         items={lineItems}
         onChange={(items) => { setLineItems(items); setItemsAutoFilled(false); }}
         currency={currency}
@@ -916,6 +1070,10 @@ export default function VendorInvoiceEdit() {
           onOpenChange={(open) => {
             if (!open) {
               setShowPreview(false);
+              if (editingFromPreview.current) {
+                editingFromPreview.current = false;
+                return;
+              }
               setLocation("/vendor-invoices");
             }
           }}
@@ -934,7 +1092,12 @@ export default function VendorInvoiceEdit() {
             currency: savedDoc.currency || "SGD",
             totalAmount: Number(savedDoc.totalAmount) || 0,
           }}
-          onEdit={() => setLocation(`/vendor-invoices/${savedDoc.id}/edit`)}
+          onEdit={() => {
+            const editId = savedDoc.id ?? id;
+            editingFromPreview.current = true;
+            setShowPreview(false);
+            setLocation(`/vendor-invoices/${editId}/edit`);
+          }}
         />
       )}
     </div>

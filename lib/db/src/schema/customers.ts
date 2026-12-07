@@ -1,4 +1,4 @@
-import { pgTable, serial, text, boolean, timestamp, integer, decimal } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, boolean, timestamp, integer, decimal, smallint } from "drizzle-orm/pg-core";
 import { companiesTable } from "./companies";
 
 export const customersTable = pgTable("customers", {
@@ -18,7 +18,12 @@ export const customersTable = pgTable("customers", {
   creditLimit: decimal("credit_limit", { precision: 15, scale: 2 }),
   shipToAddress: text("ship_to_address"),
   quotationTerms: text("quotation_terms"),
+  invoiceTerms: text("invoice_terms"),
+  perHourAmount: decimal("per_hour_amount", { precision: 15, scale: 2 }),
+  usageType: text("usage_type").notNull().default("general"),
   isActive: boolean("is_active").notNull().default(true),
+  /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
+  isDeleted: smallint("is_deleted").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

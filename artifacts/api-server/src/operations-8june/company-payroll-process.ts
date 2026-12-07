@@ -11,11 +11,10 @@ import {
   derivePayrollMonthYear,
   getBatchZipNameFromPeriod,
   getPayPeriodForMonth,
-  isPayPeriodEligibleForProcessing,
   normalizePayPeriodDate,
   parseForceOverwriteFlag,
-  PAYROLL_CURRENT_MONTH_ERROR,
 } from "./payroll-date-utils";
+import { assertPeriodWritable } from "../lib/financial-year.js";
 import {
   buildPayslipHtml,
   generatePayslipPdf,
@@ -63,6 +62,7 @@ interface DbPayrollConfig {
   deductions: unknown;
   cpf_employee_rate?: string | number | null;
   cpf_employer_rate?: string | number | null;
+  no_of_working_days?: number | null;
   updated_at: string | Date | null;
 }
 
@@ -82,6 +82,7 @@ interface DbPayrollRecord {
   cpf_employee: string | number;
   cpf_employer: string | number;
   created_at: string | Date | null;
+  employee_signature?: string | null;
 }
 
 function parsePayrollComponents(value: unknown): Record<string, number> {
@@ -129,6 +130,14 @@ function calculatePayrollAmounts(params: {
   nationality?: string | null;
   prStatus?: string | null;
 }) {
+  const hourlyNormalPay = Number(params.allowances.hourlyNormalPay) || 0;
+  const perHourCharge = Number(params.allowances.perHourCharge) || 0;
+  const workingDays = Number(params.allowances.normalWorkingDays) || 0;
+  const periodSalary = hourlyNormalPay > 0
+    ? round2(hourlyNormalPay)
+    : perHourCharge > 0 && workingDays > 0
+      ? round2(perHourCharge * workingDays)
+      : params.baseSalary;
   const earnings = resolvePayrollEarnings({
     allowances: params.allowances,
     overtimeHours: params.overtimeHours,
@@ -141,7 +150,7 @@ function calculatePayrollAmounts(params: {
   });
 
   const calc = calculateProcessPayroll({
-    monthlySalary: params.baseSalary,
+    monthlySalary: periodSalary,
     age: params.age,
     residencyType,
     prYear,
@@ -463,6 +472,23 @@ async function upsertPayrollRecord(
     payPeriodEnd,
   );
 
+  const payloadValues = [
+    companyId,
+    employee.id,
+    activeConfig.id,
+    payPeriodStart,
+    payPeriodEnd,
+    baseSalary,
+    overtimeHours,
+    amounts.overtimePay,
+    JSON.stringify(allowances),
+    JSON.stringify(deductions),
+    amounts.grossPay,
+    amounts.netPay,
+    amounts.employeeCpf,
+    amounts.employerCpf,
+  ];
+
   if (!existing) {
     const insertResult = await pool.query<DbPayrollRecord>(
       `INSERT INTO payroll_records (
@@ -472,35 +498,73 @@ async function upsertPayrollRecord(
          allowances, deductions,
          gross_pay, net_pay, cpf_employee, cpf_employer,
          status, processed_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, 'pending', NOW())
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, 'processed', NOW())
        RETURNING *`,
-      [
-        companyId,
-        employee.id,
-        activeConfig.id,
-        payPeriodStart,
-        payPeriodEnd,
-        baseSalary,
-        overtimeHours,
-        amounts.overtimePay,
-        JSON.stringify(allowances),
-        JSON.stringify(deductions),
-        amounts.grossPay,
-        amounts.netPay,
-        amounts.employeeCpf,
-        amounts.employerCpf,
-      ],
+      payloadValues,
     );
     return { action: "created", record: insertResult.rows[0]! };
   }
 
-  const configChanged = hasPayrollConfigChanged(activeConfig, existing, amounts);
-  void options;
-  return {
-    action: "skipped",
-    record: existing,
-    reason: configChanged ? "data_changed" : "already_processed",
-  };
+  const status = String((existing as any).status || "").toLowerCase();
+  const isFinalized = status === "processed" || status === "paid";
+  // Add Payroll saves a draft/pending month snapshot — Process Payroll may finalize it.
+  const isSetupSnapshot = status === "draft" || status === "pending" || status === "";
+
+  if (isFinalized && !options.forceUpdate) {
+    const configChanged = hasPayrollConfigChanged(activeConfig, existing, amounts);
+    return {
+      action: "skipped",
+      record: existing,
+      reason: configChanged ? "data_changed" : "already_processed",
+    };
+  }
+
+  if (!isSetupSnapshot && !options.forceUpdate) {
+    const configChanged = hasPayrollConfigChanged(activeConfig, existing, amounts);
+    return {
+      action: "skipped",
+      record: existing,
+      reason: configChanged ? "data_changed" : "already_processed",
+    };
+  }
+
+  const updateResult = await pool.query<DbPayrollRecord>(
+    `UPDATE payroll_records SET
+       payroll_config_id = $1,
+       pay_period_start = $2,
+       pay_period_end = $3,
+       base_salary = $4,
+       overtime_hours = $5,
+       overtime_pay = $6,
+       allowances = $7::jsonb,
+       deductions = $8::jsonb,
+       gross_pay = $9,
+       net_pay = $10,
+       cpf_employee = $11,
+       cpf_employer = $12,
+       status = 'processed',
+       processed_at = COALESCE(processed_at, NOW()),
+       updated_at = NOW()
+     WHERE id = $13 AND company_id = $14
+     RETURNING *`,
+    [
+      activeConfig.id,
+      payPeriodStart,
+      payPeriodEnd,
+      baseSalary,
+      overtimeHours,
+      amounts.overtimePay,
+      JSON.stringify(allowances),
+      JSON.stringify(deductions),
+      amounts.grossPay,
+      amounts.netPay,
+      amounts.employeeCpf,
+      amounts.employerCpf,
+      existing.id,
+      companyId,
+    ],
+  );
+  return { action: "updated", record: updateResult.rows[0]! };
 }
 
 export async function processIndividualPayrollCompany(
@@ -534,8 +598,9 @@ export async function processIndividualPayrollCompany(
       return;
     }
 
-    if (!isPayPeriodEligibleForProcessing(normalizedPayPeriodStart, normalizedPayPeriodEnd)) {
-      res.status(400).json({ message: PAYROLL_CURRENT_MONTH_ERROR });
+    const writable = await assertPeriodWritable(companyId, normalizedPayPeriodStart);
+    if (!writable.ok) {
+      res.status(writable.status).json({ message: writable.error });
       return;
     }
 
@@ -644,8 +709,9 @@ export async function batchProcessPayrollCompany(
       return;
     }
 
-    if (!isPayPeriodEligibleForProcessing(resolvedPayPeriodStart, resolvedPayPeriodEnd)) {
-      res.status(400).json({ message: PAYROLL_CURRENT_MONTH_ERROR });
+    const writable = await assertPeriodWritable(companyId, resolvedPayPeriodStart);
+    if (!writable.ok) {
+      res.status(writable.status).json({ message: writable.error });
       return;
     }
 
@@ -677,7 +743,10 @@ export async function batchProcessPayrollCompany(
         resolvedPayPeriodStart,
         resolvedPayPeriodEnd,
       );
-      if (!existing) {
+      const existingStatus = String((existing as { status?: string } | null | undefined)?.status || "").toLowerCase();
+      const isFinalized = existingStatus === "processed" || existingStatus === "paid";
+      // Draft/pending Create Payroll snapshots still need Process Payroll.
+      if (!existing || !isFinalized) {
         pendingConfigs.push(config);
         continue;
       }
@@ -1041,7 +1110,7 @@ export async function savePayrollMonthSnapshot(
          allowances, deductions,
          gross_pay, net_pay, cpf_employee, cpf_employer,
          status, processed_at
-       ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, 0, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, 'pending', NOW())`,
+       ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, 0, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, 'draft', NULL)`,
       [
         companyId,
         employeeId,
@@ -1152,7 +1221,10 @@ function buildPayslipDataFromConfig(
     payPeriodStart,
     payPeriodEnd,
     basicRate: baseSalary,
-    workingDays: null,
+    workingDays:
+      config.no_of_working_days != null && Number(config.no_of_working_days) > 0
+        ? Number(config.no_of_working_days)
+        : null,
     basicPay: baseSalary,
     overtime: amounts.overtimePay,
     allowance: earnings.allowances,
@@ -1163,6 +1235,10 @@ function buildPayslipDataFromConfig(
     netPay: amounts.netPay,
     employerCpf: amounts.employerCpf,
     otherDeductions: amounts.deductionsTotal,
+    employeeSignatureSvg:
+      typeof record?.employee_signature === "string" && record.employee_signature.trim()
+        ? record.employee_signature
+        : null,
   };
 }
 
@@ -1184,6 +1260,19 @@ async function generatePayslipForPeriod(
   const { config, employee, company } = ctx;
   const { month, year } = derivePayrollMonthYear(payPeriodStart);
   const record = await findPayrollRecordForMonth(pool, companyId, employee.id, year, month);
+  const recordStatus = String((record as { status?: string } | null | undefined)?.status || "").toLowerCase();
+  const isFinalized = recordStatus === "processed" || recordStatus === "paid";
+
+  // Create Payroll only stores a draft/pending snapshot — Process Payroll must finalize first.
+  if (!record || !isFinalized) {
+    return {
+      error: {
+        status: 404,
+        message: "No processed payroll found for this period. Please process payroll first.",
+      },
+    };
+  }
+
   const payslipData = buildPayslipDataFromConfig(
     employee,
     company,

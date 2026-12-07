@@ -2,8 +2,9 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
+import { useDocNav } from "@/lib/doc-nav";
+import { applyManpowerScopeToPayload, isManpowerPath } from "@/lib/doc-manpower";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
@@ -12,7 +13,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
+import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { useAuth } from "@/contexts/auth-context";
+import { getEffectiveCompanyGstRate } from "@/lib/gst";
 import { Trash2, Save, Eye, Lock, Plus, Layers, FileInput, Package, ArrowLeft, Pencil } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
@@ -40,6 +44,9 @@ const itemSchema = z.object({
   unitPrice: z.coerce.number().min(0).default(0),
   discount: z.coerce.number().min(0).max(100).default(0),
   amount: z.coerce.number().default(0),
+  stockItemId: z.number().positive().optional(),
+  warehouseId: z.number().positive().optional(),
+  isStockItem: z.boolean().default(false),
 });
 
 const schema = z.object({
@@ -85,11 +92,14 @@ function mapInvoiceItemsToCn(items: any[]): FormValues["items"] {
         unitPrice: 0,
         discount: 0,
         amount: 0,
+        isStockItem: false,
       };
     }
     const qty = Number(it.qty) || 0;
     const unitPrice = Number(it.unitPrice) || 0;
     const discount = Number(it.discount) || 0;
+    const stockItemId = Number(it.stockItemId);
+    const warehouseId = Number(it.warehouseId);
     return {
       type: "item" as const,
       sectionLabel: "",
@@ -99,15 +109,19 @@ function mapInvoiceItemsToCn(items: any[]): FormValues["items"] {
       unitPrice,
       discount,
       amount: calcAmount(qty, unitPrice, discount),
+      isStockItem: !!it.isStockItem || (Number.isFinite(stockItemId) && stockItemId > 0),
+      stockItemId: Number.isFinite(stockItemId) && stockItemId > 0 ? stockItemId : undefined,
+      warehouseId: Number.isFinite(warehouseId) && warehouseId > 0 ? warehouseId : undefined,
     };
   });
   return mapped.length > 0
     ? mapped
-    : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }];
+    : [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0, isStockItem: false }];
 }
 
 export default function CreditNoteNew() {
-  const [, setLocation] = useLocation();
+  const { location, setLocation } = useDocNav();
+  const isManpower = isManpowerPath(location);
   const { toast } = useToast();
   const { selectedCompany } = useAuth();
   const qc = useQueryClient();
@@ -132,13 +146,16 @@ export default function CreditNoteNew() {
       items: [{ type: "item", sectionLabel: "", partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, amount: 0 }],
     },
   });
+  // Veda: let the assistant fill this form and press Save like a user would.
+  useVedaFormFill(form);
+  useVedaFormActions({ onSave: () => { void doSubmit("draft"); } });
 
   const { fields, append, remove, replace } = useFieldArray({ control: form.control, name: "items" });
 
-  // Pre-fill GST from settings
+  // Pre-fill GST from settings (0 when company GST is disabled)
   useEffect(() => {
-    if (settings?.gstRate) form.setValue("taxRate", parseFloat(String(settings.gstRate)));
-  }, [settings]);
+    if (settings) form.setValue("taxRate", getEffectiveCompanyGstRate(selectedCompany, settings));
+  }, [settings, selectedCompany]);
 
   const watchItems = form.watch("items");
   const watchTax = form.watch("taxRate");
@@ -235,16 +252,17 @@ export default function CreditNoteNew() {
     const values = form.getValues();
     setSubmitting(true);
     try {
+      const payload = applyManpowerScopeToPayload({
+        ...values,
+        items: values.items.map((item) => ({
+          ...item,
+          amount: item.type === "section" ? 0 : calcAmount(item.qty, item.unitPrice, item.discount),
+        })),
+        subtotal, tax, totalAmount: total, status,
+      }, isManpower);
       const r = await fetch("/api/credit-notes", {
         method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
-        body: JSON.stringify({
-          ...values,
-          items: values.items.map((item, idx) => ({
-            ...item,
-            amount: item.type === "section" ? 0 : calcAmount(item.qty, item.unitPrice, item.discount),
-          })),
-          subtotal, tax, totalAmount: total, status,
-        }),
+        body: JSON.stringify(payload),
       });
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
       const doc = await r.json();
@@ -254,6 +272,7 @@ export default function CreditNoteNew() {
       );
       qc.setQueryData(["credit-note", String(doc.id)], doc);
       await invalidateDocumentList(qc, "credit-notes");
+      await invalidateDocumentList(qc, "invoices");
       toast({ title: status === "confirmed" ? "Credit note confirmed" : "Draft saved", description: doc.cnNumber });
       if (status === "confirmed") { setShowPreview(true); }
       else { setLocation(`/credit-notes/${doc.id}`); }
@@ -312,7 +331,7 @@ export default function CreditNoteNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex h-5 items-center justify-between gap-1.5">
+                      <div className="flex min-h-9 items-center justify-between gap-2">
                         <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton type="customer" onSelect={v => {
                           form.setValue("customerName", v.name);
@@ -607,11 +626,14 @@ export default function CreditNoteNew() {
  open={stockPickerIndex !== null}
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
  mode="receive"
- onSelect={({ item, qty }: StockItemSelection) => {
+ onSelect={({ item, qty, warehouseId }: StockItemSelection) => {
           if (stockPickerIndex === null) return;
           form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
           form.setValue(`items.${stockPickerIndex}.description`, item.name);
           form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+          form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
+          form.setValue(`items.${stockPickerIndex}.isStockItem`, true);
+          if (warehouseId) form.setValue(`items.${stockPickerIndex}.warehouseId`, warehouseId);
           if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
           updateItemAmount(stockPickerIndex);
           setStockPickerIndex(null);
@@ -621,7 +643,7 @@ export default function CreditNoteNew() {
         <PdfPreviewModal
  open={showPreview}
  onOpenChange={(open) => { if (!open) { setShowPreview(false); setLocation(`/credit-notes`); } }}
- title={savedDoc.cnNumber}
+ title={`Credit Note ${savedDoc.cnNumber}`}
  generatePdf={(opts) => generateCreditNote_PDF(savedDoc, selectedCompany, opts)}
  pdfFilename={`${savedDoc.cnNumber}.pdf`}
  defaultEmailTo={(savedDoc as any).contactEmail || ""}

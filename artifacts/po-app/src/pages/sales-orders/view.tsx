@@ -1,15 +1,17 @@
+import { useDocNav } from "@/lib/doc-nav";
 import { useGetSalesOrder, getGetSalesOrderQueryKey, getListSalesOrdersQueryKey, useDeleteSalesOrder, useGetSettings, getGetSettingsQueryKey } from "@workspace/api-client-react";
-import { useParams, useLocation } from "wouter";
+import { useParams } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Trash2, Pencil, Eye, Lock, Mail, Receipt, Truck, Copy } from "lucide-react";
+import { ArrowLeft, Trash2, Pencil, Eye, Lock, Mail, Receipt, Copy } from "lucide-react";
 import { fmtDate } from "@/lib/utils";
 import { generateSalesOrder_PDF } from "@/lib/pdf";
 import { PdfPreviewModal, isSentToExternal } from "@/components/pdf-preview-modal";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
+import { ManpowerCustomerBillingRatesViewCard } from "@/components/manpower-quotation-fields";
 import { useAuth } from "@/contexts/auth-context";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -73,7 +75,7 @@ function buildSalesOrderCopyPrefill(doc: any) {
 export default function SalesOrderView() {
   const params = useParams();
   const id = Number(params.id);
-  const [, setLocation] = useLocation();
+  const { setLocation } = useDocNav();
   const { toast } = useToast();
   const { selectedCompany, canManage } = useAuth();
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -201,6 +203,11 @@ export default function SalesOrderView() {
   const hasQtUom = regularQtItems.some((item: any) => item.uom && String(item.uom).trim() !== "");
   const hasQtPartNo = regularQtItems.some((item: any) => item.partNumber && String(item.partNumber).trim() !== "");
   const qtColCount = 2 + (hasQtPartNo ? 1 : 0) + (hasQtUom ? 1 : 0) + (hasItemDiscount ? 1 : 0) + 3;
+  const md = (doc as any).manpowerDetails;
+  const isManpower = !!(md && typeof md === "object" && (
+    md.source || md.customerRate || md.supplierRate || md.weekdayOtRate || md.otSupplierRate
+    || (Array.isArray(md.customerBillingRates) && md.customerBillingRates.length > 0)
+  ));
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-20">
@@ -230,26 +237,7 @@ export default function SalesOrderView() {
           <Button variant="outline" className="gap-2" onClick={() => setPreviewOpen(true)}>
             <Eye className="h-4 w-4" />Preview
           </Button>
-          <Button
-            variant="outline"
-            className="gap-2 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-            onClick={() => handleConvert("tax")}
-            disabled={!!converting || !!(doc as any).invId}
-            title={(doc as any).invId ? "Already converted to Tax Invoice" : undefined}
-          >
-            {converting === "tax" ? <span className="h-4 w-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" /> : <Receipt className="h-4 w-4" />}
-            Convert to Invoice
-          </Button>
-          <Button
-            variant="outline"
-            className="gap-2 border-sky-300 text-sky-700 hover:bg-sky-50"
-            onClick={() => handleConvert("do")}
-            disabled={!!converting || !!(doc as any).doId}
-            title={(doc as any).doId ? "Already converted to Delivery Order" : undefined}
-          >
-            {converting === "do" ? <span className="h-4 w-4 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" /> : <Truck className="h-4 w-4" />}
-            Convert to DO
-          </Button>
+
           <Button
             variant="outline"
             className="gap-2"
@@ -359,6 +347,14 @@ export default function SalesOrderView() {
         </Card>
       </div>
 
+      {isManpower && (
+        <ManpowerCustomerBillingRatesViewCard
+          manpowerDetails={md}
+          currency={(doc as any).currency || "SGD"}
+        />
+      )}
+
+      {!isManpower && (
       <Card>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -422,6 +418,7 @@ export default function SalesOrderView() {
           </div>
         </div>
       </Card>
+      )}
 
       <PdfPreviewModal
         open={previewOpen}

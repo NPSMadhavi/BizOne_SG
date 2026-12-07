@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef , type ReactNode} from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -90,7 +90,8 @@ function printingCaption(title: string) {
     .replace(/\s+[A-Z0-9][A-Z0-9./-]*$/i, "")
     .replace(/\s+preview$/i, "")
     .trim();
-  if (/^(sales\s+)?invoice$/i.test(base)) return "Tax Invoice Printing";
+  if (/^vendor\s+invoice$/i.test(base)) return "Vendor Invoice Printing";
+  if (/^(sales\s+|tax\s+)?invoice$/i.test(base)) return "Tax Invoice Printing";
   if (/payslip/i.test(base)) return "Payslip Printing";
   if (!base) return "Printing";
   return `${base} Printing`;
@@ -259,6 +260,8 @@ interface PdfPreviewModalProps {
   poId?: number;
   docInfo?: EmailDocInfo;
   showEmail?: boolean;
+  timesheetAckToken?: string;
+  footerActions?: ReactNode;
 }
 
 export function PdfPreviewModal({
@@ -280,6 +283,8 @@ export function PdfPreviewModal({
   poId,
   docInfo,
   showEmail = true,
+  timesheetAckToken,
+  footerActions,
 }: PdfPreviewModalProps) {
   const { toast } = useToast();
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
@@ -287,6 +292,13 @@ export function PdfPreviewModal({
   const [markSentConfirmOpen, setMarkSentConfirmOpen] = useState(false);
   const [markingSent, setMarkingSent] = useState(false);
   const [hasMarkedSent, setHasMarkedSent] = useState(false);
+  /** Download waits for Yes/No on "Mark as sent?" — never starts before the choice. */
+  const [pendingDownload, setPendingDownload] = useState(false);
+  const markSentHandledRef = useRef(false);
+
+  const needsMarkSentPrompt = Boolean(
+    (askMarkSentOnClose || markSentUrl || onMarkAsSentExternal) && !hasMarkedSent,
+  );
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -297,10 +309,23 @@ export function PdfPreviewModal({
     onOpenChange(false);
   };
 
+  const performDownload = async () => {
+    try {
+      await generatePdf();
+    } catch (e) {
+      console.error("Download failed", e);
+    }
+  };
+
   const handleMarkSent = async (markExternal: boolean) => {
+    if (markSentHandledRef.current) return;
+    markSentHandledRef.current = true;
+
+    const shouldDownload = pendingDownload;
+    setPendingDownload(false);
     setMarkSentConfirmOpen(false);
-    if (!markExternal) return;
-    if (markSentUrl || onMarkAsSentExternal) {
+
+    if (markExternal && (markSentUrl || onMarkAsSentExternal)) {
       setMarkingSent(true);
       try {
         if (markSentUrl) {
@@ -325,6 +350,10 @@ export function PdfPreviewModal({
         setMarkingSent(false);
       }
     }
+
+    if (shouldDownload) {
+      await performDownload();
+    }
   };
 
   useEffect(() => {
@@ -332,6 +361,8 @@ export function PdfPreviewModal({
       setPdfBase64(null);
       setHasMarkedSent(false);
       setMarkSentConfirmOpen(false);
+      setPendingDownload(false);
+      markSentHandledRef.current = false;
       return;
     }
 
@@ -356,14 +387,13 @@ export function PdfPreviewModal({
   }, [open]);
 
   const handleDownload = async () => {
-    try {
-      await generatePdf();
-      if ((askMarkSentOnClose || markSentUrl || onMarkAsSentExternal) && !hasMarkedSent) {
-        setMarkSentConfirmOpen(true);
-      }
-    } catch (e) {
-      console.error("Download failed", e);
+    if (needsMarkSentPrompt) {
+      markSentHandledRef.current = false;
+      setPendingDownload(true);
+      setMarkSentConfirmOpen(true);
+      return;
     }
+    await performDownload();
   };
 
   const handlePrint = () => {
@@ -393,7 +423,9 @@ export function PdfPreviewModal({
           window.removeEventListener("afterprint", onPrintDialogClosed);
         } catch {}
 
-        if ((askMarkSentOnClose || markSentUrl || onMarkAsSentExternal) && !hasMarkedSent) {
+        if (needsMarkSentPrompt) {
+          markSentHandledRef.current = false;
+          setPendingDownload(false);
           setMarkSentConfirmOpen(true);
         }
       };
@@ -426,7 +458,7 @@ export function PdfPreviewModal({
             <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
             <div className="flex items-center gap-2 pr-8">
               {onEdit && (
-                <Button variant="outline" size="sm" onClick={onEdit}>
+                <Button variant="outline" size="sm" type="button" onClick={onEdit}>
                   Edit
                 </Button>
               )}
@@ -450,6 +482,7 @@ export function PdfPreviewModal({
                   triggerSize="sm"
                   onSuccess={(recipients) => onEmailSent?.(recipients)}
                   poId={poId}
+                  timesheetAckToken={timesheetAckToken}
                   docInfo={docInfo}
                 />
               )}
@@ -466,13 +499,22 @@ export function PdfPreviewModal({
               </div>
             )}
           </div>
+          {footerActions ? (
+            <div className="border-t px-6 py-3 flex items-center justify-end gap-2 bg-background">
+              {footerActions}
+            </div>
+          ) : null}
         </DialogContent>
       </Dialog>
 
       <AlertDialog
         open={markSentConfirmOpen}
         onOpenChange={(v) => {
-          if (!v && !markingSent) void handleMarkSent(false);
+          if (v) {
+            markSentHandledRef.current = false;
+            return;
+          }
+          if (!markingSent) void handleMarkSent(false);
         }}
       >
         <AlertDialogContent>

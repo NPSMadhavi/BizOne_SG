@@ -541,6 +541,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS inv_number text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS do_id integer`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS do_number text`,
+  `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS terms_and_conditions text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS delivery_instructions text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS customer_note text`,
@@ -559,13 +560,25 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_path text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_name text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_name text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_name text`,
 
   // ── invoices ──────────────────────────────────────────────────────────────
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS so_id integer`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS so_number text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_modified boolean NOT NULL DEFAULT false`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_rate numeric(10,6) NOT NULL DEFAULT 1.000000`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_treatment text NOT NULL DEFAULT 'standard_rated'`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_tax_code text NOT NULL DEFAULT 'SR'`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS sales_person text`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS terms_and_conditions text`,
+  `ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS authorised_signature text`,
+  `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS po_ref_no text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS void_reason text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS email_sent_to text`,
@@ -590,6 +603,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_contact_email text`,
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_address text`,
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_date text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
 
   // ── delivery_orders ───────────────────────────────────────────────────────
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS so_id integer`,
@@ -616,6 +630,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS tax_rate numeric(5,2) NOT NULL DEFAULT 9`,
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS contact_person text`,
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS contact_email text`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
 
   // ── debit_notes ───────────────────────────────────────────────────────────
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS so_id integer`,
@@ -657,6 +672,12 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS delivery_date text`,
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_prefix text DEFAULT 'VPI'`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_prefix text DEFAULT 'DEP'`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_counter integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_suffix text DEFAULT ''`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_prefix text DEFAULT 'TS'`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_counter integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_suffix text DEFAULT ''`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_counter integer NOT NULL DEFAULT 0`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_suffix text DEFAULT ''`,
   `CREATE UNIQUE INDEX IF NOT EXISTS vendor_proforma_invoices_company_vpi_number_unique ON vendor_proforma_invoices (company_id, vpi_number)`,
@@ -703,6 +724,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
 
   // ── customers ─────────────────────────────────────────────────────────────
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS quotation_terms text`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS invoice_terms text`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS ship_to_address text`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS gst_registered boolean NOT NULL DEFAULT false`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS gst_no text`,
@@ -710,9 +732,13 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS currency text DEFAULT 'SGD'`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit_enabled boolean NOT NULL DEFAULT false`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit numeric(15,2)`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS per_hour_amount numeric(15,2)`,
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS usage_type text NOT NULL DEFAULT 'general'`,
+  `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS usage_type text NOT NULL DEFAULT 'general'`,
 
   // ── companies ─────────────────────────────────────────────────────────────
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_reg_no text`,
+  `ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_registered boolean NOT NULL DEFAULT false`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS domain text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS slug text`,
@@ -779,6 +805,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   // ── expenses ──────────────────────────────────────────────────────────────
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id integer`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_amount numeric(15,2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_treatment text NOT NULL DEFAULT 'standard_rated'`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gst_claimable boolean NOT NULL DEFAULT false`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_deductible boolean NOT NULL DEFAULT true`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS deductible_pct integer NOT NULL DEFAULT 100`,
@@ -793,6 +820,38 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'draft'`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS notes text`,
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()`,
+
+  // ── soft delete (is_deleted: 0 = visible in app, 1 = hidden; row kept in DB) ──
+  `ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS profile_photo TEXT`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS attendance_username TEXT`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS attendance_password TEXT`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS attendance_password_hash TEXT`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS attendance_status TEXT DEFAULT 'active'`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS attendance_last_login TIMESTAMPTZ`,
+  `ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE grn ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE income_records ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE warehouses ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE sales_persons ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE assets ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE licenses ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
+  `ALTER TABLE email_contacts ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
 ];
 
 /** Columns that MUST exist after migration or startup must fail. */
@@ -889,6 +948,10 @@ export const SALES_POS_SCHEMA_SQL: string[] = [
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_path text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_name text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_name text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_name text`,
 ];
 
 export async function applySalesPosSchema(
@@ -947,13 +1010,16 @@ async function masterIsLeanDirectory(): Promise<boolean> {
 /** Directory-only migrations for lean master (no business document tables). */
 const MASTER_DIRECTORY_MIGRATIONS: string[] = [
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_reg_no text`,
+  `ALTER TABLE companies ADD COLUMN IF NOT EXISTS gst_registered boolean NOT NULL DEFAULT false`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS domain text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS slug text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS database_name text`,
   `ALTER TABLE companies ADD COLUMN IF NOT EXISTS business_type text`,
+  `ALTER TABLE companies ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
   `CREATE UNIQUE INDEX IF NOT EXISTS companies_slug_unique ON companies (slug) WHERE slug IS NOT NULL`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS database_name text`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
   `CREATE TABLE IF NOT EXISTS login_credentials (
     user_id integer PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     password_hash text NOT NULL,

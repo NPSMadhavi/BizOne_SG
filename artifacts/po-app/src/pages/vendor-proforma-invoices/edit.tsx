@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
+import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { Trash2, Save, ArrowLeft, Eye, Lock, Package, Plus, Layers, AlignLeft, AlignCenter, FileInput, Upload, X } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
@@ -120,6 +121,8 @@ export default function VendorProformaInvoiceEdit() {
       items: [blankVpiItem],
     },
   });
+  // Veda: let the assistant fill this form like a user would.
+  useVedaFormFill(form);
 
   useEffect(() => {
     if (doc && !initialized.current) {
@@ -202,7 +205,11 @@ export default function VendorProformaInvoiceEdit() {
   });
 
   const items = form.watch("items");
-  const taxPercent = form.watch("tax") || 0;
+  const taxPercent = isOverseas ? 0 : Number(form.watch("tax") ?? 0);
+
+  useEffect(() => {
+    if (isOverseas) form.setValue("tax", 0);
+  }, [isOverseas]);
 
   const appendLock = useRef(false);
   useEffect(() => {
@@ -398,7 +405,7 @@ export default function VendorProformaInvoiceEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="vendorName" render={({ field }) => (
                   <FormItem>
-                    <div className="flex h-5 items-center justify-between gap-1.5">
+                    <div className="flex min-h-9 items-center justify-between gap-2">
                       <FormLabel className="leading-none">Vendor Name <span className="text-destructive">*</span></FormLabel>
                       <DirectoryPickerButton
                         type="vendor"
@@ -811,7 +818,7 @@ export default function VendorProformaInvoiceEdit() {
                 </FormItem>
               )} />
               
-              <DocumentAdditionalInfoFields control={form.control} signatureHint="Appears at the bottom of the invoice PDF above the sign-off line." />
+              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
             </CardContent>
           </Card>
 

@@ -1,3 +1,4 @@
+import { useDocNav } from "@/lib/doc-nav";
 import { useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,7 +19,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { ArrowLeft, Plus, Trash2, Building, Calendar, CreditCard, FileText, Pencil } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, Building, Calendar, CreditCard, FileText, Pencil, Eye } from "lucide-react";
+import { PdfPreviewModal } from "@/components/pdf-preview-modal";
+import { generateVendorInvoice_PDF } from "@/lib/pdf";
 import { fmtDate } from "@/lib/utils";
 import { readReturnTo, withReturnTo } from "@/lib/return-to";
 import { useToast } from "@/hooks/use-toast";
@@ -53,16 +56,38 @@ const PAYMENT_METHODS_LIST = [
 export default function VendorInvoiceView() {
   const { id: paramsId } = useParams<{ id: string }>();
   const id = Number(paramsId);
-  const [, setLocation] = useLocation();
+  const [location] = useLocation();
+  const isManpower = location.split("?")[0].startsWith("/manpower/");
+  const { setLocation } = useDocNav();
   const { toast } = useToast();
-  const { isAdmin, canManage } = useAuth();
+  const { isAdmin, canManage, selectedCompany } = useAuth();
   const queryClient = useQueryClient();
 
-  useVedaFormActions({
-    onSave: () => {
-      if (!id) return;
-      setLocation(withReturnTo(`/vendor-invoices/${id}/edit`));
+  const { data: journalEntries = [] } = useQuery({
+    queryKey: ["document-journal", "vendor_invoice", id],
+    enabled: Number.isFinite(id) && id > 0,
+    queryFn: async () => {
+      const res = await fetch(`/api/journal-entries?refType=vendor_invoice&refId=${id}`, { credentials: "include" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data as { id: number }[] : [];
     },
+  });
+  const journalEntryId = journalEntries[0]?.id;
+
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const openEdit = () => {
+    if (!id) return;
+    setPreviewOpen(false);
+    const base = isManpower ? `/manpower/suppliers/vendor-invoices/${id}/edit` : `/vendor-invoices/${id}/edit`;
+    setLocation(withReturnTo(base));
+  };
+
+  useVedaFormActions({
+    onSave: openEdit,
+    onPreview: () => setPreviewOpen(true),
+    onDownload: () => setPreviewOpen(true),
   });
 
   const [paymentOpen, setPaymentOpen] = useState(false);
@@ -195,7 +220,7 @@ export default function VendorInvoiceView() {
       toast({ title: "Vendor PI Deleted" });
       queryClient.invalidateQueries({ queryKey: ["vendor-invoices"] });
       await invalidateInventoryQueries(queryClient);
-      setLocation("/vendor-invoices");
+      setLocation(isManpower ? "/manpower/suppliers/vendor-invoices" : "/vendor-invoices");
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     }
@@ -214,14 +239,19 @@ export default function VendorInvoiceView() {
   const balance = pi.totalAmount - pi.paidAmount;
   const progress = pi.totalAmount > 0 ? Math.min(100, (pi.paidAmount / pi.totalAmount) * 100) : 0;
   const lineItems: any[] = Array.isArray(pi.items) ? pi.items : [];
-  const hasLineItems = lineItems.some((it) => it.type !== "section" && (Number(it.amount) > 0 || Number(it.qty) * Number(it.unitPrice) > 0));
-  const hasPartNo = lineItems.some((it) => it.partNumber);
+  const showManpowerCols = isManpower || !!pi.manpowerDetails || lineItems.some((it: any) => it.type !== "section" && it.hours != null && String(it.hours).trim() !== "");
+  const hasLineItems = lineItems.some((it) => {
+    if (it.type === "section") return false;
+    const amt = calcViLineAmount(Number(it.qty) || 0, Number(it.unitPrice) || 0, Number(it.discount) || 0, !!it.isFoc, it.hours, it.uom);
+    return amt > 0 || Number(it.qty) > 0 || Number(it.unitPrice) > 0 || (it.hours != null && String(it.hours).trim() !== "");
+  });
+  const hasPartNo = !showManpowerCols && lineItems.some((it) => it.partNumber);
   const fmtAmt = (n: number) => new Intl.NumberFormat("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
       <StickyPageHeader className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => setLocation(readReturnTo() || "/vendor-invoices")}>
+        <Button variant="ghost" size="icon" onClick={() => setLocation(readReturnTo() || (isManpower ? "/manpower/suppliers/vendor-invoices" : "/vendor-invoices"))}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
@@ -232,7 +262,16 @@ export default function VendorInvoiceView() {
           <p className="text-muted-foreground mt-1">Recorded on {fmtDate(pi.createdAt)}</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Button variant="outline" onClick={() => setLocation(withReturnTo(`/vendor-invoices/${id}/edit`))} className="gap-2">
+          <Button type="button" variant="outline" className="gap-2" onClick={() => setPreviewOpen(true)}>
+            <Eye className="h-4 w-4" />
+            Preview
+          </Button>
+          {journalEntryId && (
+            <Button type="button" variant="outline" onClick={() => setLocation(`/accounting/journal-entries/${journalEntryId}`)}>
+              Journal Entry
+            </Button>
+          )}
+          <Button type="button" variant="outline" onClick={openEdit} className="gap-2">
             <Pencil className="h-4 w-4" />
             Edit
           </Button>
@@ -361,17 +400,20 @@ export default function VendorInvoiceView() {
                   <tr>
                     <th className="px-6 py-3 font-medium w-12 text-center">#</th>
                     {hasPartNo && <th className="px-6 py-3 font-medium whitespace-nowrap">Part No.</th>}
-                    <th className="px-6 py-3 font-medium">Description</th>
-                    <th className="px-6 py-3 font-medium text-center whitespace-nowrap">Qty</th>
-                    <th className="px-6 py-3 font-medium text-right whitespace-nowrap">Unit Price</th>
+                    <th className="px-6 py-3 font-medium">{showManpowerCols ? "Designation" : "Description"}</th>
+                    <th className="px-6 py-3 font-medium text-center whitespace-nowrap">{showManpowerCols ? "Workers" : "Qty"}</th>
+                    {showManpowerCols && <th className="px-6 py-3 font-medium text-right whitespace-nowrap">Hours</th>}
+                    {showManpowerCols && <th className="px-6 py-3 font-medium text-center whitespace-nowrap">Billing</th>}
+                    <th className="px-6 py-3 font-medium text-right whitespace-nowrap">{showManpowerCols ? "Supplier Rate" : "Unit Price"}</th>
                     <th className="px-6 py-3 font-medium text-right whitespace-nowrap">Disc %</th>
                     <th className="px-6 py-3 font-medium text-right whitespace-nowrap">Amount</th>
+                    <th className="px-6 py-3 font-medium text-center whitespace-nowrap">FOC</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y border-b">
                   {lineItems.map((item: any, idx: number) => {
                     if (item.type === "section") {
-                      const colSpan = 6 + (hasPartNo ? 1 : 0);
+                      const colSpan = 6 + (hasPartNo ? 1 : 0) + (showManpowerCols ? 2 : 0);
                       return (
                         <tr key={idx} className="bg-muted/30">
                           <td colSpan={colSpan} className="px-6 py-2 font-semibold text-sm text-foreground">
@@ -382,16 +424,19 @@ export default function VendorInvoiceView() {
                     }
                     let lineNum = 0;
                     lineItems.slice(0, idx + 1).forEach((i: any) => { if (i.type !== "section") lineNum++; });
-                    const lineAmount = Number(item.amount) || calcViLineAmount(Number(item.qty) || 0, Number(item.unitPrice) || 0, Number(item.discount) || 0, item.isFoc);
+                    const lineAmount = calcViLineAmount(Number(item.qty) || 0, Number(item.unitPrice) || 0, Number(item.discount) || 0, !!item.isFoc, item.hours, item.uom);
                     return (
                       <tr key={idx} className="bg-card">
                         <td className="px-6 py-4 text-center text-muted-foreground align-top">{lineNum}</td>
                         {hasPartNo && <td className="px-6 py-4 text-muted-foreground align-top font-mono text-xs">{item.partNumber || "—"}</td>}
                         <td className="px-6 py-4 text-muted-foreground align-top">{stripHtml(item.description || "") || "—"}</td>
                         <td className="px-6 py-4 text-center font-medium align-top">{item.qty}</td>
+                        {showManpowerCols && <td className="px-6 py-4 text-right font-medium align-top">{item.hours != null && String(item.hours).trim() !== "" ? item.hours : "—"}</td>}
+                        {showManpowerCols && <td className="px-6 py-4 text-center text-muted-foreground align-top">{item.uom || "—"}</td>}
                         <td className="px-6 py-4 text-right text-muted-foreground align-top">{fmtAmt(Number(item.unitPrice))}</td>
-                        <td className="px-6 py-4 text-right text-muted-foreground align-top">{Number(item.discount) > 0 ? `${item.discount}%` : "—"}</td>
-                        <td className="px-6 py-4 text-right font-medium align-top">{fmtAmt(lineAmount)}</td>
+                        <td className="px-6 py-4 text-right text-muted-foreground align-top">{Number(item.discount) || 0}</td>
+                        <td className={`px-6 py-4 text-right font-medium align-top ${item.isFoc ? "text-amber-600" : ""}`}>{fmtAmt(lineAmount)}</td>
+                        <td className="px-6 py-4 text-center align-top">{item.isFoc ? "Yes" : "—"}</td>
                       </tr>
                     );
                   })}
@@ -406,12 +451,6 @@ export default function VendorInvoiceView() {
                     <span className="text-muted-foreground">Subtotal</span>
                     <span className="font-medium">{formatCurrency(Number(pi.subtotal ?? 0), pi.currency)}</span>
                   </div>
-                  {Number((pi as any).discountAmount) > 0 && (
-                    <div className="flex justify-between text-sm text-muted-foreground">
-                      <span>Discount</span>
-                      <span>- {formatCurrency(Number((pi as any).discountAmount), pi.currency)}</span>
-                    </div>
-                  )}
                   {(pi as any).gstAmount > 0 && (pi as any).gstTreatment === "standard_rated" && (
                     <>
                       <div className="flex justify-between text-sm text-muted-foreground">
@@ -462,7 +501,7 @@ export default function VendorInvoiceView() {
               )}
               {(pi as any).termsAndConditions && (
                 <div>
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">Terms & Conditions</p>
+                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">Additional Notes</p>
                   <p className="text-sm whitespace-pre-line">{(pi as any).termsAndConditions}</p>
                 </div>
               )}
@@ -654,6 +693,27 @@ export default function VendorInvoiceView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PdfPreviewModal
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        title={`Vendor Invoice ${pi.piNumber}`}
+        generatePdf={(opts) => generateVendorInvoice_PDF(pi, selectedCompany, opts)}
+        pdfFilename={`${pi.piNumber}.pdf`}
+        defaultEmailTo={pi.vendorEmail || pi.vendorContactEmail || ""}
+        defaultEmailSubject={`Vendor Invoice ${pi.piNumber}`}
+        defaultEmailBody={`Dear ${pi.vendorContact || "Sir/Madam"},\n\nPlease find attached Vendor Invoice ${pi.piNumber}.\n\nThank you.`}
+        docInfo={{
+          docType: "Vendor Invoice",
+          docNumber: pi.piNumber,
+          customerName: pi.vendorName || "",
+          companyName: (selectedCompany as any)?.name || "RSV Infotech",
+          items: (Array.isArray(pi.items) ? pi.items : []).filter((i: any) => i.type !== "section"),
+          currency: pi.currency || "SGD",
+          totalAmount: Number(pi.totalAmount) || 0,
+        }}
+        onEdit={openEdit}
+      />
     </div>
   );
 }

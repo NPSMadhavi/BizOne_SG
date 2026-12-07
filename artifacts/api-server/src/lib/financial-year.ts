@@ -320,8 +320,11 @@ async function accountBalancesAsOf(companyId: number, asOf: string) {
     LEFT JOIN journal_lines jl ON jl.account_id = a.id
     LEFT JOIN journal_entries je ON je.id = jl.journal_entry_id
       AND je.company_id = ${companyId}
-      AND je.status IN ('posted', 'reversed')
+      AND je.status = 'posted'
+      AND je.reversal_of_id IS NULL
+      AND COALESCE(je.is_deleted, 0) = 0
       AND je.entry_date <= ${asOf}
+      AND COALESCE(je.ref_type, '') <> 'fy_opening'
     WHERE a.company_id = ${companyId} AND a.is_active = true
     GROUP BY a.id, a.code, a.name, a.type, a.sub_type
     ORDER BY a.code
@@ -428,12 +431,13 @@ export async function previewOpeningBalances(companyId: number, previousFyId: nu
   if (!prev) throw new Error("Previous financial year not found");
 
   const balances = await accountBalancesAsOf(companyId, prev.endDate);
-  // Income/expense stay in prior year — net P&L folds into retained earnings for carry-forward
+  // Income/expense do NOT carry forward as lines — net P&L folds into Retained Earnings only.
+  // balance is always debit − credit, so profit makes plNet negative (credit-heavy).
+  // Adding plNet to RE (also debit − credit) correctly increases the credit (equity) side.
   const plNet = balances
     .filter((b) => b.accountType === "revenue" || b.accountType === "expense")
     .reduce((s, b) => s + b.balance, 0);
-  // profit (credit) = -plNet when balance = debit - credit
-  const retainedEarningsAdjustment = -plNet;
+  const retainedEarningsAdjustment = plNet;
 
   const bsAccounts = balances
     .filter((b) => ["asset", "liability", "equity"].includes(b.accountType))
@@ -454,17 +458,39 @@ export async function previewOpeningBalances(companyId: number, previousFyId: nu
       return b;
     });
 
+  // If Retained Earnings had a zero prior balance it still must receive the P&L plug.
+  const hasRetainedEarningsLine = bsAccounts.some(
+    (b) =>
+      Math.abs(b.balance) > 0.005 &&
+      (b.accountCode === "3100" || (/retained earnings/i.test(b.accountName) && b.accountCode !== "3200")),
+  );
+  if (!hasRetainedEarningsLine && Math.abs(retainedEarningsAdjustment) > 0.005) {
+    const reSeed =
+      balances.find((b) => b.accountCode === "3100") ||
+      balances.find((b) => /retained earnings/i.test(b.accountName) && b.accountCode !== "3200");
+    if (reSeed) {
+      const nextBal = retainedEarningsAdjustment;
+      bsAccounts.push({
+        ...reSeed,
+        balance: nextBal,
+        debit: nextBal > 0 ? nextBal : 0,
+        credit: nextBal < 0 ? Math.abs(nextBal) : 0,
+      });
+    }
+  }
+
   const customers = await customerOutstandings(companyId, prev.endDate);
   const vendors = await vendorOutstandings(companyId, prev.endDate);
   const inventory = await inventoryClosing(companyId);
 
+  // Subledger bank openings: cash/bank only — not every current asset (AR/inventory/GST).
   const bankCash = bsAccounts.filter(
     (b) =>
       b.accountType === "asset" &&
-      (b.subType === "current_asset" || /cash|bank/i.test(b.accountName) || /cash|bank/i.test(b.accountCode)),
+      (/cash|bank/i.test(b.accountName) || /cash|bank/i.test(b.accountCode)),
   );
   const fixedAssets = bsAccounts.filter(
-    (b) => b.accountType === "asset" && (b.subType === "fixed_asset" || /fixed|ppe|asset/i.test(b.subType)),
+    (b) => b.accountType === "asset" && (b.subType === "fixed_asset" || /fixed|ppe/i.test(b.subType || "")),
   );
 
   const summary = {
@@ -510,7 +536,24 @@ export async function generateOpeningBalancesIdempotent(opts: {
     .limit(1);
   if (!newFy) throw new Error("New financial year not found");
   if (newFy.openingBalancesGenerated) {
-    return { alreadyGenerated: true, financialYear: newFy };
+    const [existingLine] = await db
+      .select({ id: glOpeningBalancesTable.id })
+      .from(glOpeningBalancesTable)
+      .where(eq(glOpeningBalancesTable.financialYearId, newFyId))
+      .limit(1);
+    const [existingCustomer] = await db
+      .select({ id: customerOpeningBalancesTable.id })
+      .from(customerOpeningBalancesTable)
+      .where(eq(customerOpeningBalancesTable.financialYearId, newFyId))
+      .limit(1);
+    const [existingVendor] = await db
+      .select({ id: vendorOpeningBalancesTable.id })
+      .from(vendorOpeningBalancesTable)
+      .where(eq(vendorOpeningBalancesTable.financialYearId, newFyId))
+      .limit(1);
+    if (existingLine || existingCustomer || existingVendor) {
+      return { alreadyGenerated: true, financialYear: newFy };
+    }
   }
 
   const preview = await previewOpeningBalances(companyId, previousFyId);
@@ -647,6 +690,73 @@ export async function generateOpeningBalancesIdempotent(opts: {
     .where(eq(financialYearsTable.id, newFyId))
     .limit(1);
   return { alreadyGenerated: false, financialYear: updated, preview };
+}
+
+export async function openingSummary(companyId: number, financialYearId: number) {
+  const gl = await db
+    .select()
+    .from(glOpeningBalancesTable)
+    .where(and(eq(glOpeningBalancesTable.companyId, companyId), eq(glOpeningBalancesTable.financialYearId, financialYearId)));
+  const customers = await db
+    .select()
+    .from(customerOpeningBalancesTable)
+    .where(and(eq(customerOpeningBalancesTable.companyId, companyId), eq(customerOpeningBalancesTable.financialYearId, financialYearId)));
+  const vendors = await db
+    .select()
+    .from(vendorOpeningBalancesTable)
+    .where(and(eq(vendorOpeningBalancesTable.companyId, companyId), eq(vendorOpeningBalancesTable.financialYearId, financialYearId)));
+  const receivables = customers.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+  const payables = vendors.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+  return {
+    generated: gl.length > 0 || customers.length > 0 || vendors.length > 0,
+    receivables,
+    payables,
+    lines: gl.map((row) => ({
+      accountCode: row.accountCode,
+      accountName: row.accountName,
+      accountType: row.accountType,
+      debit: Number(row.debit) || 0,
+      credit: Number(row.credit) || 0,
+    })),
+  };
+}
+
+/** Create the carried-forward balances when the new year was activated without them. */
+export async function ensureOpeningBalances(companyId: number, financialYearId: number, userId: number) {
+  const [fy] = await db
+    .select()
+    .from(financialYearsTable)
+    .where(and(eq(financialYearsTable.id, financialYearId), eq(financialYearsTable.companyId, companyId)))
+    .limit(1);
+  if (!fy) return null;
+  const years = await db
+    .select()
+    .from(financialYearsTable)
+    .where(eq(financialYearsTable.companyId, companyId))
+    .orderBy(asc(financialYearsTable.startDate));
+  const prev = years.filter((year) => year.endDate < fy.startDate).sort((a, b) => b.endDate.localeCompare(a.endDate))[0];
+  if (!prev || prev.status !== "closed") return openingSummary(companyId, financialYearId);
+
+  let summary = await openingSummary(companyId, financialYearId);
+  if (fy.openingBalancesGenerated && summary.generated) return summary;
+
+  if (fy.openingBalancesGenerated && !summary.generated) {
+    const preview = await previewOpeningBalances(companyId, prev.id);
+    const hasAmounts = preview.glLines.length > 0 || preview.customers.length > 0 || preview.vendors.length > 0;
+    if (!hasAmounts) return summary;
+    await db
+      .update(financialYearsTable)
+      .set({ openingBalancesGenerated: false, openingJournalEntryId: null })
+      .where(eq(financialYearsTable.id, financialYearId));
+  }
+
+  await generateOpeningBalancesIdempotent({
+    companyId,
+    previousFyId: prev.id,
+    newFyId: financialYearId,
+    userId,
+  });
+  return openingSummary(companyId, financialYearId);
 }
 
 export { CLOSED_MSG };

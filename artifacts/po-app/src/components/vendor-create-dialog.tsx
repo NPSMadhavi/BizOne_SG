@@ -35,7 +35,7 @@ interface Vendor {
 
 const blank = () => ({
   name: "", address: "", postalCode: "", country: "Singapore", contactPerson: "",
-  contactEmail: "", phone: "", currency: "SGD", gstRegistered: false, gstNo: "", isActive: true,
+  contactEmail: "", phone: "", currency: "SGD", gstRegistered: false, gstNo: "", usageType: "general" as const, isActive: true,
 });
 
 interface Props {
@@ -43,6 +43,7 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   onSuccess: (vendor: Vendor) => void;
   initialName?: string;
+  usageType?: "general" | "manpower";
 }
 
 async function createVendor(data: Partial<Vendor>): Promise<Vendor> {
@@ -56,7 +57,7 @@ async function createVendor(data: Partial<Vendor>): Promise<Vendor> {
   return res.json();
 }
 
-export function VendorCreateDialog({ open, onOpenChange, onSuccess, initialName = "" }: Props) {
+export function VendorCreateDialog({ open, onOpenChange, onSuccess, initialName = "", usageType = "general" }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { selectedCompany } = useAuth();
@@ -70,7 +71,7 @@ export function VendorCreateDialog({ open, onOpenChange, onSuccess, initialName 
 
   // Reset form when dialog opens
   const handleOpenChange = (v: boolean) => {
-    if (v) setForm({ ...blank(), name: initialName });
+    if (v) setForm({ ...blank(), name: initialName, usageType });
     onOpenChange(v);
   };
 

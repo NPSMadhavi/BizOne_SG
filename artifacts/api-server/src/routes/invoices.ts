@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import {
   db,
+  pool,
   invoicesTable,
   invoicePaymentsTable,
   usersTable,
@@ -11,12 +12,17 @@ import {
   salesOrdersTable,
   warehousesTable,
 } from "@workspace/db";
-import { eq, desc, inArray, ilike, and } from "drizzle-orm";
+import { eq, desc, inArray, ilike, and, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { postInvoiceJE, reverseInvoiceJE } from "../lib/invoice-auto-post.js";
 import { postARPaymentJE, reverseARPaymentJE } from "../lib/invoice-payment-je.js";
 import { assertPeriodWritable } from "../lib/financial-year.js";
+import {
+  getCreditNoteTotalsByInvoice,
+  getCreditNoteTotalForInvoice,
+  recomputeInvoiceStatusWithCredits,
+} from "../lib/invoice-credits.js";
 import {
   deductInvoiceStock,
   restoreInvoiceStock,
@@ -25,6 +31,7 @@ import {
   alignInvoiceItemsToIssuedWarehouse,
 } from "../lib/invoice-stock.js";
 import { resolveWarehouseId } from "../lib/inventory-service.js";
+import { softDeleteById } from "../lib/soft-delete.js";
 
 declare module "express-session" {
   interface SessionData {
@@ -37,6 +44,17 @@ declare module "express-session" {
 }
 
 const router: IRouter = Router();
+
+async function ensureManpowerDetails(): Promise<void> {
+  try {
+    await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+    await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_treatment text NOT NULL DEFAULT 'standard_rated'`);
+    await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gst_tax_code text NOT NULL DEFAULT 'SR'`);
+  } catch (error: any) {
+    if (error?.code === "42P01") return;
+    throw error;
+  }
+}
 
 function isInventoriableItemType(type?: string | null): boolean {
   const t = String(type || "").toLowerCase();
@@ -261,14 +279,15 @@ async function createDeliveryOrderFromInvoice(invoice: any, userId: number): Pro
 
 router.get("/invoices/stats", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const companyId = req.session.companyId;
   const userId = req.session.userId!;
   const isAdmin = req.session.isAdmin ?? false;
   const isExternal = req.session.userRole === "external";
 
   const all = companyId
-    ? await db.select().from(invoicesTable).where(eq(invoicesTable.companyId, companyId))
-    : await db.select().from(invoicesTable);
+    ? await db.select().from(invoicesTable).where(and(eq(invoicesTable.companyId, companyId), sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`))
+    : await db.select().from(invoicesTable).where(sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`);
   const visible = visibilityFilter(all, userId, isAdmin, isExternal);
   const confirmedInvoices = visible.filter(x => x.status === "confirmed");
   res.json({
@@ -283,14 +302,15 @@ router.get("/invoices/stats", async (req, res): Promise<void> => {
 
 router.get("/invoices", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const companyId = req.session.companyId;
   const userId = req.session.userId!;
   const isAdmin = req.session.isAdmin ?? false;
   const isExternal = req.session.userRole === "external";
 
   const docs = companyId
-    ? await db.select().from(invoicesTable).where(eq(invoicesTable.companyId, companyId)).orderBy(desc(invoicesTable.createdAt))
-    : await db.select().from(invoicesTable).orderBy(desc(invoicesTable.createdAt));
+    ? await db.select().from(invoicesTable).where(and(eq(invoicesTable.companyId, companyId), sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`)).orderBy(desc(invoicesTable.createdAt))
+    : await db.select().from(invoicesTable).where(sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`).orderBy(desc(invoicesTable.createdAt));
 
   const visible = visibilityFilter(docs, userId, isAdmin, isExternal).map(parseDoc);
 
@@ -305,10 +325,14 @@ router.get("/invoices", async (req, res): Promise<void> => {
     }
   }
 
+  const creditsByInvoice = await getCreditNoteTotalsByInvoice(companyId, visible.map((d) => d.invNumber));
   const withBalances = visible.map(d => {
     const paidAmount = paymentsByInvoice[d.id] ?? 0;
-    const balance = ["cancelled", "void"].includes(d.status) ? 0 : Math.max(0, d.totalAmount - paidAmount);
-    return { ...d, paidAmount, balance };
+    const creditNoteAmount = creditsByInvoice[String(d.invNumber || "").trim().toUpperCase()] ?? 0;
+    const netTotalAmount = Math.max(0, d.totalAmount - creditNoteAmount);
+    const balance = ["cancelled", "void"].includes(d.status) ? 0 : Math.max(0, d.totalAmount - creditNoteAmount - paidAmount);
+    return { ...d, paidAmount, creditNoteAmount, netTotalAmount, balance };
+    // balance returned above
   });
 
   res.json(await withUsernames(withBalances));
@@ -317,14 +341,16 @@ router.get("/invoices", async (req, res): Promise<void> => {
 router.post("/invoices", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
   if (!requireCompany(req, res)) return;
+  await ensureManpowerDetails();
   const companyId = req.session.companyId!;
 
   const {
     customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, deliveryDate, paymentTerms, salesPerson, notes, items, tax,
-    currency, discountAmount, isPrivate, status, poRefNo, exchangeRate,
+    currency, discountAmount, isPrivate, status, poRefNo, soId, soNumber, exchangeRate, manpowerDetails,
     createDeliveryOrder,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+    gstTreatment, gstTaxCode,
   } = req.body;
 
   if (!customerName || !items) { res.status(400).json({ error: "customerName and items are required" }); return; }
@@ -360,12 +386,17 @@ router.post("/invoices", async (req, res): Promise<void> => {
         exchangeRate: parseFloat(exchangeRate ?? "1").toFixed(6) as any,
         isPrivate: isPrivate === true,
         poRefNo: poRefNo || null,
+        soId: soId ? Number(soId) : null,
+        soNumber: soNumber || null,
         subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2), tax: taxAmt.toFixed(2),
         totalAmount: totalAmount.toFixed(2), status: createdStatus, createdBy: req.session.userId!,
         termsAndConditions: termsAndConditions || null,
         deliveryInstructions: deliveryInstructions || null,
         customerNote: customerNote || null,
         authorisedSignature: authorisedSignature || null,
+        manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
+        gstTreatment: gstTreatment || (taxAmt > 0 ? "standard_rated" : "zero_rated"),
+        gstTaxCode: gstTaxCode || (taxAmt > 0 ? "SR" : "ZR"),
       }).returning();
 
       // Tax Invoice with cube-picked stock always reduces warehouse qty on confirm.
@@ -458,14 +489,19 @@ router.post("/invoices", async (req, res): Promise<void> => {
         subtotal: doc.subtotal,
         discountAmount: doc.discountAmount,
         tax: doc.tax,
+        currency: doc.currency,
+        exchangeRate: (doc as any).exchangeRate,
       },
       req.session.userId!,
       req.log,
     );
   }
 
+  const [custInv] = doc.customerName && doc.companyId
+    ? await db.select({ invoiceTerms: customersTable.invoiceTerms }).from(customersTable).where(and(eq(customersTable.companyId, doc.companyId), ilike(customersTable.name, doc.customerName)))
+    : [];
   logAudit({ req, action: "create", entityType: "invoice", entityId: doc.id, entityLabel: doc.invNumber });
-  res.status(201).json({ ...parseDoc(doc), deliveryOrderNumber, stockApply });
+  res.status(201).json({ ...parseDoc(doc), customerInvoiceTerms: custInv?.invoiceTerms || null, deliveryOrderNumber, stockApply });
 });
 
 async function getPaymentsForInvoice(invoiceId: number) {
@@ -479,20 +515,21 @@ function parsePayment(p: any) {
 }
 
 async function recomputeInvoiceStatus(invoiceId: number): Promise<void> {
-  const [inv] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, invoiceId));
-  if (!inv || inv.status === "void" || inv.status === "draft") return;
+  await recomputeInvoiceStatusWithCredits(invoiceId);
+  return;
+
 
   const payments = await getPaymentsForInvoice(invoiceId);
   const paidAmount = payments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0);
-  const totalAmount = parseFloat(inv.totalAmount ?? "0");
+
 
   let newStatus: string;
-  if (paidAmount >= totalAmount - 0.005) newStatus = "paid";
-  else if (paidAmount > 0.004) newStatus = "partial";
-  else newStatus = inv.status === "sent" ? "sent" : "confirmed";
+  // dead code removed
 
-  if (newStatus !== inv.status) {
-    await db.update(invoicesTable).set({ status: newStatus }).where(eq(invoicesTable.id, invoiceId));
+
+
+  // status synced by recomputeInvoiceStatusWithCredits
+  if (false) {
   }
 }
 
@@ -501,22 +538,29 @@ async function getInvoicePaymentSnapshot(invoiceId: number) {
   if (!doc) return null;
   const payments = await getPaymentsForInvoice(invoiceId);
   const paidAmount = payments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0);
+
   const totalAmount = parseFloat(doc.totalAmount ?? "0");
-  const balance = Math.max(0, totalAmount - paidAmount);
+  const creditNoteAmount = await getCreditNoteTotalForInvoice(doc.companyId, doc.invNumber);
+
+  const netTotalAmount = Math.max(0, totalAmount - creditNoteAmount);
+  const balance = ["cancelled", "void"].includes(doc.status) ? 0 : Math.max(0, totalAmount - creditNoteAmount - paidAmount);
   return {
     ...parseDoc(doc),
     payments: payments.map(parsePayment),
     paidAmount,
+    creditNoteAmount,
+    netTotalAmount,
     balance,
   };
 }
 
 router.get("/invoices/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
-  const [doc] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, id));
+  const [doc] = await db.select().from(invoicesTable).where(and(eq(invoicesTable.id, id), sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`));
   if (!doc) { res.status(404).json({ error: "Invoice not found" }); return; }
 
   const userId = req.session.userId!;
@@ -531,27 +575,39 @@ router.get("/invoices/:id", async (req, res): Promise<void> => {
 
   const payments = await getPaymentsForInvoice(id);
   const paidAmount = payments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0);
-  const totalAmount = parseFloat(doc.totalAmount ?? "0");
-  const balance = Math.max(0, totalAmount - paidAmount);
 
+  const totalAmount = parseFloat(doc.totalAmount ?? "0");
+  const creditNoteAmount = await getCreditNoteTotalForInvoice(doc.companyId, doc.invNumber);
+
+  const netTotalAmount = Math.max(0, totalAmount - creditNoteAmount);
+  const balance = ["cancelled", "void"].includes(doc.status) ? 0 : Math.max(0, totalAmount - creditNoteAmount - paidAmount);
+
+  const [custInv] = doc.customerName && doc.companyId
+    ? await db.select({ invoiceTerms: customersTable.invoiceTerms }).from(customersTable).where(and(eq(customersTable.companyId, doc.companyId), ilike(customersTable.name, doc.customerName)))
+    : [];
   res.json({
     ...parseDoc(doc),
+    customerInvoiceTerms: custInv?.invoiceTerms || null,
     payments: payments.map(parsePayment),
     paidAmount,
+    creditNoteAmount,
+    netTotalAmount,
     balance,
   });
 });
 
 router.put("/invoices/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  await ensureManpowerDetails();
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
   const {
     customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, deliveryDate, paymentTerms, salesPerson, notes, items, tax, status,
-    currency, discountAmount, isPrivate, poRefNo, exchangeRate, createDeliveryOrder,
+    currency, discountAmount, isPrivate, poRefNo, soId, soNumber, exchangeRate, createDeliveryOrder, manpowerDetails,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+    gstTreatment, gstTaxCode,
   } = req.body;
 
   const subtotal = (items as any[]).reduce((s: number, item: any) => (item.type === "section" || item.isFoc) ? s : s + parseFloat(item.amount || "0"), 0);
@@ -566,6 +622,8 @@ router.put("/invoices/:id", async (req, res): Promise<void> => {
     subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2),
     tax: taxAmt.toFixed(2), totalAmount: totalAmount.toFixed(2),
     poRefNo: poRefNo ?? null,
+    soId: soId !== undefined ? (soId ? Number(soId) : null) : undefined,
+    soNumber: soNumber !== undefined ? (soNumber || null) : undefined,
   };
   if (currency !== undefined) updateData.currency = currency;
   if (exchangeRate !== undefined) updateData.exchangeRate = parseFloat(exchangeRate).toFixed(6);
@@ -575,9 +633,24 @@ router.put("/invoices/:id", async (req, res): Promise<void> => {
   if (deliveryInstructions !== undefined) updateData.deliveryInstructions = deliveryInstructions || null;
   if (customerNote !== undefined) updateData.customerNote = customerNote || null;
   if (authorisedSignature !== undefined) updateData.authorisedSignature = authorisedSignature || null;
+  if (gstTreatment !== undefined) updateData.gstTreatment = gstTreatment || "standard_rated";
+  if (gstTaxCode !== undefined) updateData.gstTaxCode = gstTaxCode || "SR";
+  if (gstTreatment === undefined && gstTaxCode === undefined) {
+    updateData.gstTreatment = taxAmt > 0 ? "standard_rated" : "zero_rated";
+    updateData.gstTaxCode = taxAmt > 0 ? "SR" : "ZR";
+  }
 
   const [existing] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, id));
   if (!existing) { res.status(404).json({ error: "Invoice not found" }); return; }
+  updateData.manpowerDetails = manpowerDetails !== undefined
+    ? (manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null)
+    : existing.manpowerDetails ?? null;
+  const existingDate = String(existing.issueDate || "").slice(0, 10);
+  const nextIssue = String(issueDate || existing.issueDate || "").slice(0, 10);
+  const periodCheck = await assertPeriodWritable(existing.companyId, existingDate);
+  if (!periodCheck.ok) { res.status(periodCheck.status).json({ error: periodCheck.error }); return; }
+  const nextPeriod = await assertPeriodWritable(existing.companyId, nextIssue);
+  if (!nextPeriod.ok) { res.status(nextPeriod.status).json({ error: nextPeriod.error }); return; }
 
   // Only mark modified when saving an invoice that was already confirmed (not first draft→confirmed save).
   const wasAlreadyConfirmed = !["draft"].includes(String(existing.status));
@@ -689,7 +762,7 @@ router.put("/invoices/:id", async (req, res): Promise<void> => {
       req.log.error({ err: autoDoErr }, "Auto-DO / serial reservation failed (non-fatal)");
     }
 
-    // Auto-post IRAS-compliant journal entry for Singapore companies
+    // Auto-post IRAS-compliant journal entry for Singapore companies (amounts in SGD)
     await postInvoiceJE(
       {
         id: updated.id,
@@ -701,14 +774,19 @@ router.put("/invoices/:id", async (req, res): Promise<void> => {
         subtotal: updated.subtotal,
         discountAmount: updated.discountAmount,
         tax: updated.tax,
+        currency: updated.currency,
+        exchangeRate: (updated as any).exchangeRate,
       },
       req.session.userId!,
       req.log,
     );
   }
 
+  const [custInv] = updated.customerName && updated.companyId
+    ? await db.select({ invoiceTerms: customersTable.invoiceTerms }).from(customersTable).where(and(eq(customersTable.companyId, updated.companyId), ilike(customersTable.name, updated.customerName)))
+    : [];
   logAudit({ req, action: isNewlyConfirmed ? "status:confirmed" : "update", entityType: "invoice", entityId: id, entityLabel: updated.invNumber });
-  res.json({ ...parseDoc(updated), deliveryOrderNumber, stockApply });
+  res.json({ ...parseDoc(updated), customerInvoiceTerms: custInv?.invoiceTerms || null, deliveryOrderNumber, stockApply });
 });
 
 router.post("/invoices/:id/void", async (req, res): Promise<void> => {
@@ -773,8 +851,11 @@ router.post("/invoices/:id/knock-off", async (req, res): Promise<void> => {
   const companyId = existing.companyId;
   const existingPayments = await getPaymentsForInvoice(id);
   const alreadyPaid = existingPayments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0);
+
   const totalAmount = parseFloat(existing.totalAmount ?? "0");
-  const balance = Math.max(0, totalAmount - alreadyPaid);
+  const creditNoteAmount = await getCreditNoteTotalForInvoice(companyId, existing.invNumber);
+
+  const balance = Math.max(0, totalAmount - creditNoteAmount - alreadyPaid);
 
   const today = new Date().toISOString().split("T")[0];
 
@@ -790,7 +871,10 @@ router.post("/invoices/:id/knock-off", async (req, res): Promise<void> => {
     }).returning();
 
     await postARPaymentJE(
-      { id: payment.id, invoiceId: id, companyId, paymentDate: today, amount: balance, reference: "Knocked off" },
+      {
+        id: payment.id, invoiceId: id, companyId, paymentDate: today, amount: balance, reference: "Knocked off",
+        currency: existing.currency, exchangeRate: (existing as any).exchangeRate,
+      },
       existing.invNumber, existing.customerName, req.session.userId!, req.log,
     );
   }
@@ -871,7 +955,10 @@ router.post("/invoices/:id/payments", async (req, res): Promise<void> => {
   }).returning();
 
   await postARPaymentJE(
-    { id: payment.id, invoiceId: id, companyId, paymentDate, amount: amtNum, reference: reference || null },
+    {
+      id: payment.id, invoiceId: id, companyId, paymentDate, amount: amtNum, reference: reference || null,
+      currency: inv.currency, exchangeRate: (inv as any).exchangeRate,
+    },
     inv.invNumber, inv.customerName, req.session.userId!, req.log,
   );
 
@@ -928,9 +1015,11 @@ router.delete("/invoices/:id", async (req, res): Promise<void> => {
   if (!canDelete) { res.status(403).json({ error: "Only administrators or accountants can delete invoices." }); return; }
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const [existing] = await db.select({ id: invoicesTable.id, status: invoicesTable.status, invNumber: invoicesTable.invNumber, companyId: invoicesTable.companyId })
-    .from(invoicesTable).where(eq(invoicesTable.id, id));
+  const [existing] = await db.select({ id: invoicesTable.id, status: invoicesTable.status, invNumber: invoicesTable.invNumber, companyId: invoicesTable.companyId, issueDate: invoicesTable.issueDate })
+    .from(invoicesTable).where(and(eq(invoicesTable.id, id), sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`));
   if (!existing) { res.status(404).json({ error: "Invoice not found" }); return; }
+  const deletePeriod = await assertPeriodWritable(existing.companyId, String(existing.issueDate || "").slice(0, 10));
+  if (!deletePeriod.ok) { res.status(deletePeriod.status).json({ error: deletePeriod.error }); return; }
   if (existing.status !== "draft") { res.status(400).json({ error: "Only draft invoices can be deleted. Confirmed invoices must be Voided." }); return; }
 
   try {
@@ -945,7 +1034,8 @@ router.delete("/invoices/:id", async (req, res): Promise<void> => {
     req.log.error({ err: stockErr }, "Failed to restore stock for deleted invoice");
   }
 
-  await db.delete(invoicesTable).where(eq(invoicesTable.id, id));
+  const ok = await softDeleteById(pool, "invoices", { id, companyId: existing.companyId });
+  if (!ok) { res.status(404).json({ error: "Invoice not found" }); return; }
 
   // Clear reverse links on sales orders so convert can be retried
   try {

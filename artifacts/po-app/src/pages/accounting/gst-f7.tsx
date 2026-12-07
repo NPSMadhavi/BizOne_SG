@@ -1,4 +1,5 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
+import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,8 +33,8 @@ const BOX_LABELS: Record<number, string> = {
   1: "Total value of standard-rated supplies",
   2: "Total value of zero-rated supplies",
   3: "Total value of exempt supplies",
-  4: "Total value of taxable purchases",
-  5: "Total value of out-of-scope supplies",
+  4: "Total value of (1) + (2) + (3)",
+  5: "Total value of taxable purchases",
   6: "Output tax due",
   7: "Less: Input tax and refunds claimed",
   8: "Net GST to be paid / claimed",
@@ -49,6 +50,7 @@ function fmtDateLong(d: string | null) {
 
 interface QuarterPickerProps {
   label: string;
+  years: number[];
   year: number; setYear: (y: number) => void;
   quarter: number; setQuarter: (q: number) => void;
   useCustom: boolean; setUseCustom: (v: boolean) => void;
@@ -56,7 +58,7 @@ interface QuarterPickerProps {
   customTo: string; setCustomTo: (v: string) => void;
 }
 
-function QuarterPicker({ label, year, setYear, quarter, setQuarter, useCustom, setUseCustom, customFrom, setCustomFrom, customTo, setCustomTo }: QuarterPickerProps) {
+function QuarterPicker({ label, years, year, setYear, quarter, setQuarter, useCustom, setUseCustom, customFrom, setCustomFrom, customTo, setCustomTo }: QuarterPickerProps) {
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -69,7 +71,7 @@ function QuarterPicker({ label, year, setYear, quarter, setQuarter, useCustom, s
             value={year}
             onChange={e => { setYear(Number(e.target.value)); setUseCustom(false); }}
           >
-            {[YEAR - 2, YEAR - 1, YEAR, YEAR + 1].map(y => <option key={y} value={y}>{y}</option>)}
+            {years.map(y => <option key={y} value={y}>{y}</option>)}
           </select>
           <div className="flex gap-1.5">
             {QUARTERS.map((q, i) => (
@@ -122,6 +124,8 @@ function QuarterPicker({ label, year, setYear, quarter, setQuarter, useCustom, s
 
 export default function GstF7Page() {
   const { selectedCompany } = useAuth();
+  const workingYear = useWorkingYearBounds();
+  const yearChoices = Array.from(new Set([workingYear.year, YEAR - 2, YEAR - 1, YEAR, YEAR + 1])).sort((a, b) => a - b);
 
   const [origYear, setOrigYear]     = useState(YEAR);
   const [origQ, setOrigQ]           = useState(Math.max(0, CURRENT_Q - 1));
@@ -134,6 +138,13 @@ export default function GstF7Page() {
   const [amdCustom, setAmdCustom]   = useState(false);
   const [amdFrom, setAmdFrom]       = useState("");
   const [amdTo, setAmdTo]           = useState("");
+  useEffect(() => {
+    if (!workingYear.active) return;
+    setOrigYear(workingYear.year);
+    setAmdYear(workingYear.year);
+    setOrigCustom(false);
+    setAmdCustom(false);
+  }, [workingYear.active, workingYear.year]);
 
   const [pdfLoading, setPdfLoading] = useState(false);
 
@@ -192,6 +203,7 @@ export default function GstF7Page() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <QuarterPicker
           label="Original Period (as submitted)"
+          years={yearChoices}
           year={origYear} setYear={setOrigYear}
           quarter={origQ} setQuarter={setOrigQ}
           useCustom={origCustom} setUseCustom={setOrigCustom}
@@ -200,6 +212,7 @@ export default function GstF7Page() {
         />
         <QuarterPicker
           label="Amended Period (corrected data)"
+          years={yearChoices}
           year={amdYear} setYear={setAmdYear}
           quarter={amdQ} setQuarter={setAmdQ}
           useCustom={amdCustom} setUseCustom={setAmdCustom}
@@ -252,8 +265,8 @@ export default function GstF7Page() {
                 </thead>
                 <tbody>
                   {[
-                    { section: "PART I — VALUE OF SUPPLIES", boxes: [1, 2, 3, 5] },
-                    { section: "PART II — PURCHASES & IMPORTS", boxes: [4] },
+                    { section: "PART I — VALUE OF SUPPLIES", boxes: [1, 2, 3, 4] },
+                    { section: "PART II — PURCHASES & IMPORTS", boxes: [5] },
                     { section: "PART III — GST COMPUTATION", boxes: [6, 7, 8] },
                   ].map(({ section, boxes: sboxes }) => (
                     <Fragment key={section}>
@@ -274,7 +287,7 @@ export default function GstF7Page() {
                             <td className={cn("px-4 py-3", isB8 ? "font-bold" : "font-medium")}>{BOX_LABELS[n]}</td>
                             <td className="text-right px-4 py-3 font-mono text-sm tabular-nums text-muted-foreground">{fmtAmt(orig)}</td>
                             <td className="text-right px-4 py-3 font-mono text-sm tabular-nums">{fmtAmt(amd)}</td>
-                            <td className={cn("text-right px-4 py-3 font-mono tabular-nums font-semibold", isB8 ? "text-base" : "text-sm", !hasDiff ? "text-muted-foreground/40" : diff > 0 ? "text-amber-700" : "text-emerald-700")}>
+                            <td className={cn("text-right px-4 py-3 font-mono tabular-nums font-semibold text-gray-900", isB8 ? "text-base" : "text-sm", !hasDiff && "text-muted-foreground/40")}>
                               {hasDiff ? (diff > 0 ? `+${fmtAmt(diff)}` : `−${fmtAmt(diff)}`) : "—"}
                             </td>
                           </tr>
@@ -287,9 +300,7 @@ export default function GstF7Page() {
                   <tr className="bg-[#1a365d] text-white">
                     <td colSpan={4} className="px-4 py-3 text-xs font-bold uppercase tracking-wider opacity-70">Net Adjustment (Box 8 difference)</td>
                     <td className={cn("text-right px-4 py-3 font-mono text-base font-bold tabular-nums",
-                      (data.delta.box8 ?? 0) > 0.005 ? "text-amber-300"
-                      : (data.delta.box8 ?? 0) < -0.005 ? "text-emerald-300"
-                      : "text-white/40"
+                      Math.abs(data.delta.box8 ?? 0) < 0.005 ? "text-white/40" : "text-white"
                     )}>
                       {Math.abs(data.delta.box8 ?? 0) < 0.005
                         ? "No change"

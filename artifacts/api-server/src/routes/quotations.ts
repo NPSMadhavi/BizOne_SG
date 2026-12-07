@@ -1,9 +1,11 @@
 import { Router, type IRouter } from "express";
-import { db, quotationsTable, invoicesTable, proformaInvoicesTable, vendorInvoicesTable, usersTable, customersTable } from "@workspace/db";
-import { eq, desc, inArray, ilike, and, lt, isNotNull, notInArray } from "drizzle-orm";
+import { db, pool, quotationsTable, invoicesTable, proformaInvoicesTable, vendorInvoicesTable, usersTable, customersTable } from "@workspace/db";
+import { eq, desc, inArray, ilike, and, lt, isNotNull, notInArray, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { postVendorInvoiceJE } from "../lib/vendor-invoice-auto-post.js";
+import { softDeleteById } from "../lib/soft-delete.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 declare module "express-session" {
   interface SessionData {
@@ -14,6 +16,15 @@ declare module "express-session" {
 }
 
 const router: IRouter = Router();
+
+async function ensureManpowerDetails(): Promise<void> {
+  try {
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+  } catch (error: any) {
+    if (error?.code === "42P01") return;
+    throw error;
+  }
+}
 
 function requireAuth(req: any, res: any): boolean {
   if (!req.session.userId) { res.status(401).json({ error: "Not authenticated" }); return false; }
@@ -89,11 +100,12 @@ router.get("/quotations/stats", async (req, res): Promise<void> => {
   const isAdmin = req.session.isAdmin ?? false;
   const isExternal = req.session.userRole === "external";
 
+  await ensureManpowerDetails();
   await expireOverdueQuotations(companyId);
 
   const all = companyId
-    ? await db.select().from(quotationsTable).where(eq(quotationsTable.companyId, companyId))
-    : await db.select().from(quotationsTable);
+    ? await db.select().from(quotationsTable).where(and(eq(quotationsTable.companyId, companyId), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`))
+    : await db.select().from(quotationsTable).where(sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`);
   const visible = visibilityFilter(all, userId, isAdmin, isExternal);
   res.json({
     total: visible.length,
@@ -111,11 +123,12 @@ router.get("/quotations", async (req, res): Promise<void> => {
   const isAdmin = req.session.isAdmin ?? false;
   const isExternal = req.session.userRole === "external";
 
+  await ensureManpowerDetails();
   await expireOverdueQuotations(companyId);
 
   const docs = companyId
-    ? await db.select().from(quotationsTable).where(eq(quotationsTable.companyId, companyId)).orderBy(desc(quotationsTable.createdAt))
-    : await db.select().from(quotationsTable).orderBy(desc(quotationsTable.createdAt));
+    ? await db.select().from(quotationsTable).where(and(eq(quotationsTable.companyId, companyId), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`)).orderBy(desc(quotationsTable.createdAt))
+    : await db.select().from(quotationsTable).where(sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`).orderBy(desc(quotationsTable.createdAt));
   const visible = visibilityFilter(docs, userId, isAdmin, isExternal).map(parseDoc);
   res.json(await withUsernames(visible));
 });
@@ -130,9 +143,11 @@ router.post("/quotations", async (req, res): Promise<void> => {
     deliveryAddress, issueDate, validUntil, deliveryDate, paymentTerms, salesPerson, notes, items, tax,
     currency, discountAmount, isPrivate, status,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+    manpowerDetails,
   } = req.body;
 
   if (!customerName || !items) { res.status(400).json({ error: "customerName and items are required" }); return; }
+  await ensureManpowerDetails();
 
   const subtotal = (items as any[]).reduce((s: number, item: any) => (item.type === "section" || item.isFoc) ? s : s + parseFloat(item.amount || "0"), 0);
   const docDiscount = Number(discountAmount) || 0;
@@ -148,6 +163,7 @@ router.post("/quotations", async (req, res): Promise<void> => {
 
   try {
     const qtNumber = await nextDocNumber("qt", companyId);
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.salesQuotation);
 
     const [doc] = await db.insert(quotationsTable).values({
       qtNumber, companyId: req.session.companyId!, customerName, customerAddress, customerContact,
@@ -160,14 +176,28 @@ router.post("/quotations", async (req, res): Promise<void> => {
       subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2), tax: taxAmt.toFixed(2),
       totalAmount: totalAmount.toFixed(2), status: createdStatus, createdBy: req.session.userId!,
       termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+      manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
+      ...attachment,
     }).returning();
     await upsertCustomerByName(companyId, customerName, customerAddress, customerContact, customerContactEmail);
+    const [custQt] = customerName && companyId
+      ? await db.select({ quotationTerms: customersTable.quotationTerms }).from(customersTable).where(and(eq(customersTable.companyId, companyId), ilike(customersTable.name, customerName)))
+      : [];
     logAudit({ req, action: "create", entityType: "quotation", entityId: doc.id, entityLabel: doc.qtNumber });
-    res.status(201).json(parseDoc(doc));
+    res.status(201).json({ ...parseDoc(doc), customerQuotationTerms: custQt?.quotationTerms || null });
   } catch (error: any) {
     console.error("Error creating quotation:", error);
     res.status(500).json({ error: error.message || "Failed to create quotation" });
   }
+});
+
+router.get("/quotations/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(quotationsTable).where(eq(quotationsTable.id, id));
+  if (!doc) { res.status(404).json({ error: "Quotation not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.salesQuotation, doc.attachmentName);
 });
 
 router.get("/quotations/:id", async (req, res): Promise<void> => {
@@ -175,12 +205,13 @@ router.get("/quotations/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
-  const [existing] = await db.select().from(quotationsTable).where(eq(quotationsTable.id, id));
+  await ensureManpowerDetails();
+  const [existing] = await db.select().from(quotationsTable).where(and(eq(quotationsTable.id, id), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`));
   if (!existing) { res.status(404).json({ error: "Quotation not found" }); return; }
 
   await expireOverdueQuotations(existing.companyId);
 
-  const [doc] = await db.select().from(quotationsTable).where(eq(quotationsTable.id, id));
+  const [doc] = await db.select().from(quotationsTable).where(and(eq(quotationsTable.id, id), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`));
   if (!doc) { res.status(404).json({ error: "Quotation not found" }); return; }
 
   const userId = req.session.userId!;
@@ -211,6 +242,7 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
+  await ensureManpowerDetails();
   const [existing] = await db.select().from(quotationsTable).where(eq(quotationsTable.id, id));
   if (!existing) { res.status(404).json({ error: "Quotation not found" }); return; }
 
@@ -219,6 +251,7 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
     deliveryAddress, issueDate, validUntil, deliveryDate, paymentTerms, salesPerson, notes, items, tax, status,
     currency, discountAmount, isPrivate,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+    manpowerDetails,
   } = req.body;
 
   const subtotal = (items as any[]).reduce((s: number, item: any) => (item.type === "section" || item.isFoc) ? s : s + parseFloat(item.amount || "0"), 0);
@@ -234,6 +267,9 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
     subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2),
     tax: taxAmt.toFixed(2), totalAmount: totalAmount.toFixed(2),
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
+    manpowerDetails: manpowerDetails !== undefined
+      ? (manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null)
+      : existing.manpowerDetails ?? null,
   };
   if (currency !== undefined) updateData.currency = currency;
   if (isPrivate !== undefined) updateData.isPrivate = isPrivate === true;
@@ -253,10 +289,15 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
     updateData.status = status;
   }
 
+  Object.assign(updateData, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.salesQuotation, existing.attachmentPath));
+
   const [updated] = await db.update(quotationsTable).set(updateData).where(eq(quotationsTable.id, id)).returning();
   if (!updated) { res.status(404).json({ error: "Quotation not found" }); return; }
+  const [custQt] = updated.customerName && updated.companyId
+    ? await db.select({ quotationTerms: customersTable.quotationTerms }).from(customersTable).where(and(eq(customersTable.companyId, updated.companyId), ilike(customersTable.name, updated.customerName)))
+    : [];
   logAudit({ req, action: updateData.status ? `status:${updateData.status}` : "update", entityType: "quotation", entityId: id, entityLabel: updated.qtNumber });
-  res.json(parseDoc(updated));
+  res.json({ ...parseDoc(updated), customerQuotationTerms: custQt?.quotationTerms || null });
 });
 
 router.post("/quotations/:id/mark-sent", async (req, res): Promise<void> => {
@@ -365,6 +406,9 @@ router.post("/quotations/:id/convert-to-vendor-invoice", async (req, res): Promi
       gstAmount: tax.toFixed(2),
       gstInclusive: false,
       exchangeRate: "1.000000",
+      manpowerDetails: (qt as any).manpowerDetails && typeof (qt as any).manpowerDetails === "object"
+        ? { workLocation: (qt as any).manpowerDetails.workLocation || "" }
+        : null,
       createdBy: userId,
     }).returning();
 
@@ -472,6 +516,7 @@ router.post("/quotations/:id/convert", async (req, res): Promise<void> => {
       poRefNo: qt.qtNumber,
       status: "draft",
       isPrivate: qt.isPrivate ?? false,
+      manpowerDetails: (qt as any).manpowerDetails && typeof (qt as any).manpowerDetails === "object" ? (qt as any).manpowerDetails : null,
       createdBy: userId,
     }).returning();
     logAudit({ req, action: "convert-to-invoice", entityType: "quotation", entityId: id, entityLabel: qt.qtNumber });
@@ -485,8 +530,16 @@ router.delete("/quotations/:id", async (req, res): Promise<void> => {
   const isExternal = req.session.userRole === "external";
   if (!isAdmin) { res.status(403).json({ error: "Only administrators can delete quotations" }); return; }
   const id = parseInt(req.params.id);
-  const [deleted] = await db.delete(quotationsTable).where(eq(quotationsTable.id, id)).returning();
-  logAudit({ req, action: "delete", entityType: "quotation", entityId: id, entityLabel: deleted?.qtNumber });
+  const companyId = req.session.companyId;
+  const [existing] = await db.select().from(quotationsTable).where(and(
+    eq(quotationsTable.id, id),
+    sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`,
+    ...(companyId ? [eq(quotationsTable.companyId, companyId)] : []),
+  ));
+  if (!existing) { res.status(404).json({ error: "Quotation not found" }); return; }
+  const ok = await softDeleteById(pool, "quotations", { id, companyId: existing.companyId });
+  if (!ok) { res.status(404).json({ error: "Quotation not found" }); return; }
+  logAudit({ req, action: "delete", entityType: "quotation", entityId: id, entityLabel: existing.qtNumber });
   res.json({ success: true });
 });
 

@@ -11,6 +11,7 @@ import {
 import { migrateOperationsOnPool } from "../migrate-operations-tables.js";
 import { migrateWmsOnPool } from "../migrate-wms-tables.js";
 import { ensureFullTenantSchema } from "./apply-full-tenant-schema.js";
+import { ensureSoftDeleteColumns } from "./soft-delete.js";
 
 const prepared = new Map<string, Promise<pg.Pool | null>>();
 const pools = new Map<string, pg.Pool>();
@@ -18,6 +19,8 @@ const pools = new Map<string, pg.Pool>();
 const companyDbNameCache = new Map<number, string>();
 /** database_name → already ran heavy schema heal this process */
 const schemaHealed = new Set<string>();
+/** `${databaseName}:${companyId}` → already checked master for business rows to copy */
+const tenantBusinessBackfillDone = new Set<string>();
 /** database_name → dropped FKs that reference companies(id) (tenant DBs only) */
 const companyFksDropped = new Set<string>();
 /** `${databaseName}:${companyId}` → company stub row confirmed */
@@ -26,7 +29,7 @@ const companyRowEnsured = new Set<string>();
  * database_name → inventory/customers/stock_items heal applied this process.
  * Bump INVENTORY_HEAL_VERSION when adding new columns so older process caches re-run.
  */
-const INVENTORY_HEAL_VERSION = 3;
+const INVENTORY_HEAL_VERSION = 4;
 const inventorySchemaHealed = new Set<string>();
 /**
  * Bump when adding document tables (PQ/SO/VI/GRN/…) so fast-path tenants re-create missing relations.
@@ -412,6 +415,9 @@ async function healTenantInventorySchema(pool: pg.Pool, databaseName: string): P
     `ALTER TABLE customers ADD COLUMN IF NOT EXISTS currency text DEFAULT 'SGD'`,
     `ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit_enabled boolean NOT NULL DEFAULT false`,
     `ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit numeric(15,2)`,
+    `ALTER TABLE customers ADD COLUMN IF NOT EXISTS per_hour_amount numeric(15,2)`,
+    `ALTER TABLE customers ADD COLUMN IF NOT EXISTS usage_type text NOT NULL DEFAULT 'general'`,
+    `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS usage_type text NOT NULL DEFAULT 'general'`,
     // warehouses
     `ALTER TABLE warehouses ADD COLUMN IF NOT EXISTS state text`,
     `ALTER TABLE warehouses ADD COLUMN IF NOT EXISTS pin_code text`,
@@ -508,6 +514,43 @@ async function healTenantInventorySchema(pool: pg.Pool, databaseName: string): P
     });
   }
   inventorySchemaHealed.add(healKey);
+}
+
+/**
+ * True when this company database already has the tables and columns the app needs.
+ * Avoids replaying schema-postgres.sql (500+ statements) on every API restart,
+ * which was blocking the first page load for 30–45 seconds.
+ */
+async function tenantSchemaCurrent(pool: pg.Pool): Promise<boolean> {
+  try {
+    const result = await pool.query<{ ok: boolean }>(
+      `SELECT (
+         to_regclass('public.quotations') IS NOT NULL
+         AND to_regclass('public.invoices') IS NOT NULL
+         AND to_regclass('public.purchase_orders') IS NOT NULL
+         AND to_regclass('public.sales_orders') IS NOT NULL
+         AND to_regclass('public.employees') IS NOT NULL
+         AND to_regclass('public.stock_items') IS NOT NULL
+         AND to_regclass('public.journal_entries') IS NOT NULL
+         AND to_regclass('public.expenses') IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'income_records' AND column_name = 'exchange_rate'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'customers' AND column_name = 'usage_type'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'is_deleted'
+         )
+       ) AS ok`,
+    );
+    return Boolean(result.rows[0]?.ok);
+  } catch {
+    return false;
+  }
 }
 
 /** Ensure purchase/sales document tables exist even when tenantLooksReady short-circuits. */
@@ -665,6 +708,69 @@ async function dropTenantCompanyForeignKeys(
   companyFksDropped.add(databaseName);
 }
 
+function databaseNameFromUrl(databaseUrl: string): string {
+  try {
+    return decodeURIComponent(new URL(databaseUrl).pathname.replace(/^\//, ""));
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Deployments often load employees and documents into the server database
+ * (DATABASE_URL) while the app reads the company's own database. If that
+ * company database has no employees and the server database does, copy the
+ * company's rows across once. ON CONFLICT DO NOTHING keeps existing tenant rows.
+ */
+async function backfillEmptyTenantFromMaster(
+  pool: pg.Pool,
+  databaseUrl: string,
+  tenantUrl: string,
+  databaseName: string,
+  companyId: number,
+): Promise<void> {
+  const key = `${databaseName}:${companyId}`;
+  if (tenantBusinessBackfillDone.has(key)) return;
+  if (databaseNameFromUrl(databaseUrl) === databaseName) {
+    tenantBusinessBackfillDone.add(key);
+    return;
+  }
+
+  let tenantEmployees = 0;
+  try {
+    const result = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM employees WHERE company_id = $1`,
+      [companyId],
+    );
+    tenantEmployees = result.rows[0]?.n ?? 0;
+  } catch {
+    tenantBusinessBackfillDone.add(key);
+    return;
+  }
+  if (tenantEmployees > 0) {
+    tenantBusinessBackfillDone.add(key);
+    return;
+  }
+
+  const masterEmployees = await withClient(databaseUrl, async (client) => {
+    const result = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM employees WHERE company_id = $1`,
+      [companyId],
+    ).catch(() => ({ rows: [{ n: 0 }] }));
+    return Number(result.rows[0]?.n ?? 0);
+  });
+  if (masterEmployees <= 0) {
+    tenantBusinessBackfillDone.add(key);
+    return;
+  }
+
+  console.log(
+    `[company-database] copying ${masterEmployees} employees and related rows into ${databaseName} for company ${companyId}`,
+  );
+  await copyCompany(databaseUrl, tenantUrl, companyId);
+  tenantBusinessBackfillDone.add(key);
+}
+
 async function prepareCompanyPool(databaseUrl: string, databaseName: string, companyId: number): Promise<pg.Pool> {
   const tenantUrl = databaseUrlFor(databaseUrl, databaseName);
 
@@ -682,12 +788,22 @@ async function prepareCompanyPool(databaseUrl: string, databaseName: string, com
   await dropTenantCompanyForeignKeys(pool, databaseName);
   await ensureTenantCompanyRow(pool, databaseUrl, databaseName, companyId);
   await ensureTenantUsersAndRoles(pool, databaseUrl, companyId);
-  // Warehouses/customers columns are often missing on older tenants — heal even on fast path.
-  await healTenantInventorySchema(pool, databaseName);
-  // Document tables (PQ/PO/SO/invoices/…) — must run even when tenantLooksReady is true,
-  // otherwise Westcon-style partial tenants 500 with "relation does not exist".
-  await healTenantDocumentSchema(pool, databaseName);
-  await dropTenantCompanyForeignKeys(pool, databaseName, true);
+  // A complete tenant skips the 500-statement schema replay. Partial tenants still heal.
+  const schemaCurrent = await tenantSchemaCurrent(pool);
+  if (schemaCurrent) {
+    inventorySchemaHealed.add(`${databaseName}:v${INVENTORY_HEAL_VERSION}`);
+    documentSchemaHealed.add(`${databaseName}:docs:v${DOCUMENT_HEAL_VERSION}`);
+    schemaHealed.add(databaseName);
+  } else {
+    // Warehouses/customers columns are often missing on older tenants — heal even on fast path.
+    await healTenantInventorySchema(pool, databaseName);
+    // Document tables (PQ/PO/SO/invoices/…) — must run even when tenantLooksReady is true,
+    // otherwise Westcon-style partial tenants 500 with "relation does not exist".
+    await healTenantDocumentSchema(pool, databaseName);
+    await ensureSoftDeleteColumns(pool).catch(() => undefined);
+    await dropTenantCompanyForeignKeys(pool, databaseName, true);
+  }
+  await backfillEmptyTenantFromMaster(pool, databaseUrl, tenantUrl, databaseName, companyId);
 
   // Fast path: tenant already has company row + core tables — skip copy/DDL heal.
   if (schemaHealed.has(databaseName) || (await tenantLooksReady(pool, companyId))) {
@@ -901,6 +1017,12 @@ async function prepareCompanyPool(databaseUrl: string, databaseName: string, com
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS bc_prefix text DEFAULT 'BC'`,
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS bc_counter integer NOT NULL DEFAULT 0`,
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS bc_suffix text DEFAULT ''`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_prefix text DEFAULT 'DEP'`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_counter integer NOT NULL DEFAULT 0`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_suffix text DEFAULT ''`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_prefix text DEFAULT 'TS'`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_counter integer NOT NULL DEFAULT 0`,
+    `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_suffix text DEFAULT ''`,
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS allow_negative_stock boolean NOT NULL DEFAULT false`,
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS auto_deduct_on_do boolean NOT NULL DEFAULT false`,
     `ALTER TABLE settings ADD COLUMN IF NOT EXISTS low_stock_warning numeric(15,3) DEFAULT 0`,

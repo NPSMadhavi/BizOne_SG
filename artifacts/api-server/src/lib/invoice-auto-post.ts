@@ -19,6 +19,7 @@ import { eq, and, sql } from "drizzle-orm";
 import { ensureAccountsSeeded } from "./accounts-seed.js";
 import { isSingaporeCountry } from "./singapore.js";
 import { assertPeriodWritable } from "./financial-year.js";
+import { toSgd } from "./exchange-rate.js";
 
 interface InvoiceSnap {
   id: number;
@@ -26,10 +27,12 @@ interface InvoiceSnap {
   invNumber: string;
   customerName: string;
   issueDate?: string | null;
-  totalAmount: string;   // dollar amount incl. GST
+  totalAmount: string;   // document currency amount incl. GST
   subtotal: string;      // sum of line items before overall discount
   discountAmount: string;// overall invoice discount
-  tax: string;           // GST dollar amount (NOT the %)
+  tax: string;           // GST amount in document currency
+  currency?: string | null;
+  exchangeRate?: string | number | null;
 }
 
 async function isSingapore(companyId: number): Promise<boolean> {
@@ -87,17 +90,20 @@ export async function postInvoiceJE(invoice: InvoiceSnap, userId: number, log?: 
     return;
   }
 
-  const totalAmt   = parseFloat(invoice.totalAmount)    || 0;
-  const subtotalAmt= parseFloat(invoice.subtotal)        || 0;
-  const discAmt    = parseFloat(invoice.discountAmount)  || 0;
+  const cur = invoice.currency;
+  const fx = invoice.exchangeRate;
+  // Ledger always in SGD so Trial Balance / BS / P&L / Cash Flow stay consistent
+  const totalAmt   = toSgd(invoice.totalAmount, cur, fx);
+  const subtotalAmt= toSgd(invoice.subtotal, cur, fx);
+  const discAmt    = toSgd(invoice.discountAmount, cur, fx);
   const taxableAmt = parseFloat((subtotalAmt - discAmt).toFixed(2));
-  const gstAmt     = parseFloat(invoice.tax)             || 0; // already in dollars
+  const gstAmt     = toSgd(invoice.tax, cur, fx);
 
   const desc = `Invoice ${invNumber} — ${customerName}`;
 
   const lines: Array<{ accountId: number; description: string; debit: string; credit: string }> = [];
 
-  // DR: Trade Debtors — full receivable (incl. GST)
+  // DR: Trade Debtors — full receivable (incl. GST) in SGD
   lines.push({ accountId: arAcct.id, description: desc, debit: totalAmt.toFixed(2), credit: "0.00" });
 
   if (gstAmt > 0.004 && gstAcct) {
@@ -153,18 +159,22 @@ export async function backfillInvoiceJEs(
   const rows = await db.execute<{
     id: number; inv_number: string; customer_name: string; issue_date: string | null;
     total_amount: string; subtotal: string; discount_amount: string; tax: string;
+    currency: string | null; exchange_rate: string | null;
   }>(
     sql.raw(`
       SELECT i.id, i.inv_number, i.customer_name, i.issue_date,
-             i.total_amount, i.subtotal, i.discount_amount, i.tax
+             i.total_amount, i.subtotal, i.discount_amount, i.tax,
+             i.currency, i.exchange_rate
       FROM invoices i
       WHERE i.company_id = ${companyId}
+        AND COALESCE(i.is_deleted, 0) = 0
         AND i.status NOT IN ('draft','void')
         AND NOT EXISTS (
           SELECT 1 FROM journal_entries je
           WHERE je.company_id = ${companyId}
             AND je.ref_type = 'invoice'
             AND je.ref_id = i.id
+            AND COALESCE(je.is_deleted, 0) = 0
         )
     `)
   );
@@ -182,6 +192,8 @@ export async function backfillInvoiceJEs(
         subtotal: r.subtotal,
         discountAmount: r.discount_amount,
         tax: r.tax,
+        currency: r.currency,
+        exchangeRate: r.exchange_rate,
       }, userId, log);
       posted++;
     } catch (err) {
@@ -192,73 +204,24 @@ export async function backfillInvoiceJEs(
 }
 
 /**
- * Called when a confirmed invoice is voided.
- * Creates a reversing journal entry and marks the original as reversed.
+ * Called when a confirmed invoice is voided/deleted.
+ * Soft-removes JE(s) from statements — does NOT post a VOID reverse entry.
  * Safe to call multiple times — idempotent.
  */
 export async function reverseInvoiceJE(
   invoice: Pick<InvoiceSnap, "id" | "companyId" | "invNumber" | "customerName">,
-  userId: number,
+  _userId: number,
   log?: any,
 ): Promise<void> {
-  const { id, companyId, invNumber, customerName } = invoice;
+  const { id, companyId } = invoice;
 
   if (!(await isSingapore(companyId))) return;
 
-  // Find the original posted JE
-  const [original] = await db.select()
-    .from(journalEntriesTable)
-    .where(and(
-      eq(journalEntriesTable.companyId, companyId),
-      eq(journalEntriesTable.refType, "invoice"),
-      eq(journalEntriesTable.refId, id),
-    ))
-    .limit(1);
-
-  // Nothing to reverse if no JE was ever posted (e.g. voiding a draft)
-  if (!original || original.status === "reversed") return;
-
-  // Idempotency: skip if a reversal already exists
-  const [existingReversal] = await db.select({ id: journalEntriesTable.id })
-    .from(journalEntriesTable)
-    .where(eq(journalEntriesTable.reversalOfId, original.id))
-    .limit(1);
-  if (existingReversal) return;
-
-  const originalLines = await db.select()
-    .from(journalLinesTable)
-    .where(eq(journalLinesTable.journalEntryId, original.id));
-
-  const today = new Date().toISOString().split("T")[0];
-
-  try {
-    const [reversal] = await db.insert(journalEntriesTable).values({
-      companyId,
-      entryDate: today,
-      description: `VOID — Invoice ${invNumber} — ${customerName}`,
-      refType: "invoice",
-      refId: id,
-      refNumber: invNumber,
-      status: "posted",
-      reversalOfId: original.id,
-      createdBy: userId,
-    }).returning();
-
-    await db.insert(journalLinesTable).values(
-      originalLines.map(l => ({
-        journalEntryId: reversal.id,
-        accountId: l.accountId,
-        description: `REVERSAL: ${l.description ?? ""}`,
-        debit: l.credit,  // flip debit ↔ credit
-        credit: l.debit,
-      }))
-    );
-
-    // Mark original as reversed
-    await db.update(journalEntriesTable)
-      .set({ status: "reversed" })
-      .where(eq(journalEntriesTable.id, original.id));
-  } catch (err) {
-    if (log) log.error({ err, invNumber }, "invoice-auto-post: reversal failed (non-fatal)");
-  }
+  const { removeJournalEntriesForRef } = await import("./journal-entry-remove.js");
+  await removeJournalEntriesForRef({
+    companyId,
+    refType: "invoice",
+    refId: id,
+    log,
+  });
 }
