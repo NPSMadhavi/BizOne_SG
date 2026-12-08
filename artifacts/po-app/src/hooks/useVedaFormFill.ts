@@ -512,7 +512,7 @@ export function openDialogFormRoot(): HTMLElement | null {
   if (typeof document === "undefined") return null;
   const dialogs = Array.from(
     document.querySelectorAll<HTMLElement>('[role="dialog"]:not([aria-hidden="true"]):not([data-state="closed"]), [aria-modal="true"]:not([aria-hidden="true"])')
-  ).filter((el) => !el.closest("[data-veda-panel]") && !el.closest("[data-veda-ignore]"));
+  ).filter((el) => el.getAttribute("data-state") !== "closed" && !el.closest("[data-veda-panel], [data-veda-ignore]"));
   const top = dialogs[dialogs.length - 1];
   if (!top || !top.querySelector("input:not([type=hidden]), textarea, select, button[role='combobox']")) return null;
   return top;
@@ -543,7 +543,7 @@ export function getActiveFormRoot(): Element | null {
   if (typeof document === "undefined") return null;
   const dialogs = Array.from(
     document.querySelectorAll<HTMLElement>('[role="dialog"]:not([aria-hidden="true"]), [aria-modal="true"]:not([aria-hidden="true"])')
-  ).filter((el) => !el.closest("[data-veda-panel]") && !el.closest("[data-veda-ignore]"));
+  ).filter((el) => el.getAttribute("data-state") !== "closed" && !el.closest("[data-veda-panel], [data-veda-ignore]"));
   if (dialogs.length > 0) return dialogs[dialogs.length - 1];
 
   return (
@@ -1104,11 +1104,23 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
 
 let _domFillChain: Promise<unknown> = Promise.resolve();
 
+export async function waitForVedaFormFill(): Promise<void> {
+  await _domFillChain.catch(() => undefined);
+}
+
 /** Human-like fill of the visible form. Serialized so two dropdowns never open at once. */
-function fillVisibleDomForm(fields: Record<string, unknown>): Promise<DomFillReport> {
+function fillVisibleDomForm(fields: Record<string, unknown>, retryMissed = false): Promise<DomFillReport> {
+  const location = window.location.href;
   const run = _domFillChain
     .catch(() => undefined)
-    .then(() => fillVisibleDomFormNow(fields));
+    .then(async () => {
+      const report = await fillVisibleDomFormNow(fields);
+      if (!retryMissed || !report.missed.length) return report;
+      await sleep(180);
+      if (location !== window.location.href) return report;
+      const retry = await fillVisibleDomFormNow(Object.fromEntries(report.missed.map((key) => [key, fields[key]])));
+      return { filled: [...report.filled, ...retry.filled], missed: retry.missed };
+    });
   _domFillChain = run;
   return run;
 }
@@ -1162,10 +1174,7 @@ export function queueVedaFormFill(fields: Record<string, unknown>) {
   window.dispatchEvent(new CustomEvent("veda:fill-form", { detail: fields }));
   // Universal human-like DOM fallback for modals/pages without useVedaFormFill
   if (_reactHookFormHandledAt === before) {
-    fillVisibleDomForm(fields);
-    window.setTimeout(() => {
-      if (_reactHookFormHandledAt === before) fillVisibleDomForm(fields);
-    }, 180);
+    void fillVisibleDomForm(fields, true);
   }
 }
 

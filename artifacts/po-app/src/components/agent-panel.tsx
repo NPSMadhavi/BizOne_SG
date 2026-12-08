@@ -746,7 +746,7 @@ function matchExplicitFormAction(text: string): "save" | "preview" | "download" 
   }
 
   if (
-    /^(?:save|submit|confirm|store)(?:\s+(?:(?:the|this|that|as)\s+)?(?:form|file|document|record|draft|changes?|details|employee|profile|entry|it|this|that|order|sales\s*order|invoice|quotation))?$/i.test(clean) ||
+    /^(?:save|submit|confirm|store)(?:\s+(?:save|submit))*(?:\s+(?:(?:the|this|that|as)\s+)?(?:form|file|document|record|draft|changes?|details|employee|profile|entry|it|this|that|order|sales\s*order|invoice|quotation))?(?:\s+(?:now|please))*$/i.test(clean) ||
     /^(?:save\s+(?:and|&)\s+preview|save\s+preview|preview\s+(?:and|&)\s+save)$/i.test(clean) ||
     clean === "save" || clean === "submit" || clean === "save now" || clean === "save draft" || clean === "save as draft" || clean === "save it" || clean === "save this" || clean === "yes save"
   ) {
@@ -1909,13 +1909,14 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
 }
 
 function cancelSpeech(opts?: { bargeIn?: boolean; abortStt?: boolean }) {
+  const wasSpeaking = _isSpeakingTts || isSpeakingNow();
   if (opts?.bargeIn) {
     _activeTtsTurnId += 1; // invalidate in-flight speak() finally tails
     recordVoiceMetric({ kind: "barge_in_stop", detail: "cancelSpeech" });
   }
   runtimeCancelSpeak(opts?.bargeIn ? "barge_in" : "cancelSpeech");
   _isSpeakingTts = false;
-  _ttsFinishedTimestamp = Date.now();
+  if (wasSpeaking) _ttsFinishedTimestamp = Date.now();
   try { _ttsFetchAbort?.abort(); } catch {}
   _ttsFetchAbort = null;
   if (opts?.abortStt || opts?.bargeIn) {
@@ -4113,13 +4114,15 @@ export function AgentPanel() {
             await speakGuidedFast(nothingMsg);
             continue;
           }
-          guidedEmployeeRef.current = null;
-          guidedSalesOrderRef.current = null;
-          guidedDocRef.current = null;
-          guidedFormPathRef.current = null;
-          queueVedaFormAction(explicitAction);
+          const started = await queueVedaFormAction(explicitAction);
+          if (started || explicitAction !== "save") {
+            guidedEmployeeRef.current = null;
+            guidedSalesOrderRef.current = null;
+            guidedDocRef.current = null;
+            guidedFormPathRef.current = null;
+          }
           const actionMsg =
-            explicitAction === "save" ? "Saving form now."
+            explicitAction === "save" ? (started ? "Saving form now." : "I couldn't submit the open form. Check that its Save button is available.")
             : explicitAction === "preview" ? "Opening preview."
             : explicitAction === "download" ? "Downloading PDF."
             : explicitAction === "browseFolder" ? "Opening folder browser."
@@ -4131,7 +4134,7 @@ export function AgentPanel() {
             { role: "user", content: command },
             { role: "assistant", content: actionMsg },
           ].slice(-16);
-          appendVoiceTurn(command, actionMsg, [explicitAction === "save" ? "submitCurrentForm" : explicitAction === "preview" ? "previewCurrentDocument" : explicitAction === "download" ? "downloadCurrentDocument" : explicitAction === "browseFolder" ? "browseFolder" : "formAction"]);
+          appendVoiceTurn(command, actionMsg, started ? [explicitAction === "save" ? "submitCurrentForm" : explicitAction === "preview" ? "previewCurrentDocument" : explicitAction === "download" ? "downloadCurrentDocument" : explicitAction === "browseFolder" ? "browseFolder" : "formAction"] : []);
           await speakGuidedFast(actionMsg);
           continue;
         }
@@ -4434,7 +4437,8 @@ export function AgentPanel() {
             // Fall through to LLM path with the same command
           } else {
           if (result.filled && !getActiveVedaForm()) {
-            window.setTimeout(() => queueVedaFormFill(result.filled!), 40);
+            if (result.done) queueVedaFormFill(result.filled);
+            else window.setTimeout(() => queueVedaFormFill(result.filled!), 40);
           }
           ambientHistoryRef.current = [
             ...ambientHistoryRef.current,
@@ -5177,7 +5181,7 @@ export function AgentPanel() {
     }
   }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance, waitForCommandOrIdle]);
 
-  const activateVedaImmediately = useCallback((followOn?: string) => {
+  const activateVedaImmediately = useCallback((followOn?: string, acknowledgedByRuntime = false) => {
     voiceTimelineMark("activate_veda", {
       followOn: followOn || null,
       convActive: convActiveRef.current,
@@ -5186,24 +5190,23 @@ export function AgentPanel() {
       micPhase: getMicPhase(),
       unlocked: isVoiceUnlocked(),
     });
-    // Chime immediately; spoken greeting follows unless a follow-on command is already present
-    playWakeChime();
+    if (!acknowledgedByRuntime) playWakeChime();
     setOpen(true);
     _userHasInteracted = true;
-    // Wake = open at once, greet briefly, then listen. Nothing old is read aloud; the last reply
-    // is spoken only when the user asks ("repeat that"). With a command already said, no greeting.
     clearPendingSpeech();
-    setConvState(followOn ? "listening" : "speaking");
-    setConvText(followOn ? followOn : "");
+    // Keep the mic open after the wake chime so a command can follow immediately.
+    const greetingText = followOn || acknowledgedByRuntime ? "" : greeting;
+    setConvState(greetingText ? "speaking" : "listening");
+    setConvText(followOn || (greetingText ? "" : "Listening…"));
     if (convActiveRef.current) {
       voiceTimelineMark("activate_restart_active_loop");
       convActiveRef.current = false;
       ambientAbortRef.current?.abort();
       cancelSpeech({ bargeIn: true });
-      setTimeout(() => runAmbientConversation(followOn ? "" : greeting, followOn), 20);
+      setTimeout(() => runAmbientConversation(greetingText, followOn), 20);
       return;
     }
-    runAmbientConversation(followOn ? "" : greeting, followOn);
+    runAmbientConversation(greetingText, followOn);
   }, [runAmbientConversation, convState, greeting]);
 
   const handleWakeWord = activateVedaImmediately;
@@ -5320,9 +5323,8 @@ export function AgentPanel() {
         }
         if (!identity.allowInterruptions && isSpeakingNow()) return;
         const run = () => {
-          if (!convActiveRef.current) activateVedaImmediately(followOn);
+          if (!convActiveRef.current) activateVedaImmediately(followOn, true);
           else if (followOn) enqueueRuntimeUtterance(followOn);
-          else activateVedaImmediately(undefined);
         };
         // Her name alone (well under a second of audio) is too short to tell voices apart
         // reliably, so a bare wake only opens her and listens; everything that DOES something
@@ -6032,20 +6034,22 @@ export function AgentPanel() {
         else if (handsFree) void speak(nothingMsg);
         return;
       }
-      guidedEmployeeRef.current = null;
-      guidedSalesOrderRef.current = null;
-      guidedDocRef.current = null;
-      guidedFormPathRef.current = null;
-      queueVedaFormAction(explicitAction);
+      const started = await queueVedaFormAction(explicitAction);
+      if (started || explicitAction !== "save") {
+        guidedEmployeeRef.current = null;
+        guidedSalesOrderRef.current = null;
+        guidedDocRef.current = null;
+        guidedFormPathRef.current = null;
+      }
       const actionMsg =
-            explicitAction === "save" ? "Saving form now."
+            explicitAction === "save" ? (started ? "Saving form now." : "I couldn't submit the open form. Check that its Save button is available.")
             : explicitAction === "preview" ? "Opening preview."
             : explicitAction === "download" ? "Downloading PDF."
             : explicitAction === "browseFolder" ? "Opening folder browser."
             : "Done.";
       setMessages(p => [...p,
         { id: uid, role: "user", content: text.trim(), fromVoice },
-        { id: aid, role: "assistant", content: actionMsg, complete: true, toolCalls: [explicitAction === "save" ? "submitCurrentForm" : explicitAction === "preview" ? "previewCurrentDocument" : explicitAction === "download" ? "downloadCurrentDocument" : explicitAction === "browseFolder" ? "browseFolder" : "formAction"] },
+        { id: aid, role: "assistant", content: actionMsg, complete: true, toolCalls: started ? [explicitAction === "save" ? "submitCurrentForm" : explicitAction === "preview" ? "previewCurrentDocument" : explicitAction === "download" ? "downloadCurrentDocument" : explicitAction === "browseFolder" ? "browseFolder" : "formAction"] : [] },
       ]);
       setInput("");
       if (fromVoice) await reply(actionMsg);
@@ -6585,7 +6589,8 @@ export function AgentPanel() {
       setInput("");
       const result = await applyGuidedDocumentAnswer(session, answerText);
       if (result.filled) {
-        window.setTimeout(() => dispatchVedaFormFill(result.filled!), 40);
+        if (result.done) dispatchVedaFormFill(result.filled);
+        else window.setTimeout(() => dispatchVedaFormFill(result.filled!), 40);
       }
       setMessages(p => [...p,
         { id: uid, role: "user", content: answerText, fromVoice },

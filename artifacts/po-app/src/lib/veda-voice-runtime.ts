@@ -815,6 +815,7 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
 
 export function cancelSpeak(reason = "cancel"): void {
   voiceTimelineMark("tts_cancel", { reason });
+  const wasSpeaking = _isSpeaking || (typeof window !== "undefined" && Boolean(window.speechSynthesis?.speaking));
   _speakGen += 1;
   try { _ttsAbort?.abort(); } catch { /* ignore */ }
   _ttsAbort = null;
@@ -827,7 +828,7 @@ export function cancelSpeak(reason = "cancel"): void {
   _gatewayAudio = null;
   try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
   setSpeakingFlag(false);
-  _ttsFinishedAt = Date.now();
+  if (wasSpeaking) _ttsFinishedAt = Date.now();
 }
 
 function pauseRecognition(reason: string) {
@@ -861,32 +862,40 @@ function ensureRecognition() {
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = _lang;
-    rec.maxAlternatives = 3;
+    rec.maxAlternatives = 8;
     _rec = rec;
     // No second microphone capture: it only fed the voice check, which is off (anyone's voice is taken).
     let buf = "";
     let lastFinalAt = 0;
+    let pendingWake = "";
+    let pendingWakeIndex = -1;
+    let activatedWakeIndex = -1;
+    let wakeCommandDelivered = false;
+
+    const activateWake = (text: string, followOn: string | undefined, resultIndex: number) => {
+      if (_silenceTimer) clearTimeout(_silenceTimer);
+      _silenceTimer = null;
+      pendingWake = "";
+      if (_sessionActive) return;
+      activatedWakeIndex = resultIndex;
+      wakeCommandDelivered = Boolean(followOn);
+      voiceTimelineMark("wake_match", { transcript: text.slice(0, 80), followOn: followOn || null });
+      _sessionActive = true;
+      clearPendingSpeech();
+      playWakeChime();
+      setPhase(followOn ? "THINKING" : "LISTENING", followOn ? "wake_with_command" : "wake");
+      _callbacks.onWake?.(followOn);
+    };
 
     const flushUtterance = () => {
       const text = buf.trim();
       buf = "";
-      const dropReason = text ? classifyTranscriptEcho(text) : null;
+      const match = (_callbacks.matchWake || defaultMatchWake)(text);
+      const dropReason = text && (!match.hit || match.followOn) ? classifyTranscriptEcho(text) : null;
       if (!text || dropReason) {
         if (text && dropReason) {
           voiceTimelineMark("transcript_dropped", { reason: dropReason, text: text.slice(0, 80) });
         }
-        return;
-      }
-      const match = (_callbacks.matchWake || defaultMatchWake)(text);
-      if (!_sessionActive) {
-        if (!match.hit) return;
-        voiceTimelineMark("wake_match", { transcript: text.slice(0, 80), followOn: match.followOn || null });
-        _sessionActive = true;
-        clearPendingSpeech();
-        playWakeChime();
-        setPhase(match.followOn ? "THINKING" : "LISTENING", match.followOn ? "wake_with_command" : "wake");
-        // onWake gets the command too; calling onUtterance as well ran it twice.
-        _callbacks.onWake?.(match.followOn);
         return;
       }
       // Session: wake again with follow-on, or bare wake = re-ack, or plain command
@@ -908,30 +917,52 @@ function ensureRecognition() {
     };
 
     rec.onresult = (evt: any) => {
+      if (_rec !== rec) return;
       const hardSpeaking = _isSpeaking || _phase === "SPEAKING";
+      const matchWake = _callbacks.matchWake || defaultMatchWake;
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
         const res = evt.results[i];
         let text = String(res?.[0]?.transcript || "").trim();
-        // Waiting for "Veda": a soft or once-said "Veda" is often only the 2nd/3rd guess
-        // ("Vedha", "Beta" first), so check every alternative, and accept it without waiting
-        // for the final result.
-        let wakeAlt = false;
         if (!_sessionActive) {
-          const n = Math.min(res?.length || 0, 3);
-          for (let j = 0; j < n; j++) {
-            const alt = String(res?.[j]?.transcript || "").trim();
-            if (!alt || alt.split(/\s+/).length > 4) continue;
-            if (isWakeOnlyUtterance(alt) || (_callbacks.matchWake || defaultMatchWake)(alt).hit && !(_callbacks.matchWake || defaultMatchWake)(alt).followOn) {
-              text = alt;
-              wakeAlt = true;
-              break;
-            }
+          if (pendingWake && i > pendingWakeIndex && res.isFinal && text && !matchWake(text).hit && !classifyTranscriptEcho(text)) {
+            activateWake(pendingWake, text, i);
+            return;
           }
+          for (let j = 0; j < Math.min(res?.length || 0, rec.maxAlternatives); j++) {
+            const alt = String(res?.[j]?.transcript || "").trim();
+            const match = matchWake(alt);
+            if (!match.hit) continue;
+            _lastHeardAt = Date.now();
+            if (match.followOn && !classifyTranscriptEcho(alt)) {
+              if (res.isFinal) {
+                activateWake(alt, match.followOn, i);
+                return;
+              }
+              // The recognizer is extending the wake word into a command. Wait for its final.
+              if (_silenceTimer) clearTimeout(_silenceTimer);
+              _silenceTimer = null;
+              pendingWake = "";
+            } else if (!match.followOn && !_silenceTimer) {
+              // Interim revisions often repeat the same word. Keep the first deadline.
+              pendingWake = alt;
+              pendingWakeIndex = i;
+              _silenceTimer = setTimeout(() => activateWake(pendingWake, undefined, pendingWakeIndex), 90);
+            }
+            break;
+          }
+          continue;
+        }
+        if (i === activatedWakeIndex) {
+          // Ignore a duplicate final for the wake word. A revision can still add its command.
+          if (wakeCommandDelivered || !res.isFinal) continue;
+          text = matchWake(text).followOn || "";
+          wakeCommandDelivered = Boolean(text);
         }
         if (!text) continue;
 
         // Allow bare wake through the post-TTS echo tail (micBlocked); still block during hard TTS.
-        const wakeOnly = wakeAlt || isWakeOnlyUtterance(text);
+        const match = matchWake(text);
+        const wakeOnly = match.hit && !match.followOn;
         if (hardSpeaking && !wakeOnly) {
           voiceTimelineMark("transcript_dropped", { reason: "speaking", text: text.slice(0, 80) });
           continue;
@@ -980,8 +1011,10 @@ function ensureRecognition() {
     };
 
     rec.onerror = (e: any) => {
+      if (_rec !== rec) return;
       const code = String(e?.error || "unknown");
       voiceTimelineMark("sr_onerror", { error: code, phase: _phase });
+      clearTimers();
       _rec = null;
       if (code === "not-allowed" || code === "service-not-allowed") {
         _callbacks.onError?.(code, `Microphone permission blocked — allow mic for ${getAssistantName()}`);
@@ -1004,8 +1037,12 @@ function ensureRecognition() {
     };
 
     rec.onend = () => {
+      if (_rec !== rec) return;
       voiceTimelineMark("sr_onend", { desired: _recDesired, phase: _phase });
-      if (_rec === rec) _rec = null;
+      _rec = null;
+      if (_watchdogTimer) clearTimeout(_watchdogTimer);
+      _watchdogTimer = null;
+      if (_recDesired && pendingWake) activateWake(pendingWake, undefined, pendingWakeIndex);
       if (_recDesired && _phase !== "SPEAKING" && _phase !== "THINKING") {
         scheduleRestart(20);
       }
@@ -1015,6 +1052,7 @@ function ensureRecognition() {
     voiceTimelineMark("sr_start", { phase: _phase, session: _sessionActive });
   } catch (err) {
     voiceTimelineMark("sr_start_fail", { error: err instanceof Error ? err.message : String(err) });
+    killRec("start_failed");
     scheduleRestart(300);
   }
 }

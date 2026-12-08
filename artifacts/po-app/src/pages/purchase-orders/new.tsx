@@ -513,6 +513,7 @@ export default function PurchaseOrderNew() {
     onSave: () => { void form.handleSubmit(onSaveDraft, onFormInvalid)(); },
     onPreview: () => { void form.handleSubmit(onSaveAndPreview, onFormInvalid)(); },
     onDownload: () => { void form.handleSubmit(onSaveAndPreview, onFormInvalid)(); },
+    onClose: () => { setLocation("/purchase-orders"); },
   });
 
   function handlePoExtracted(data: ExtractedPoData) {
@@ -541,13 +542,6 @@ export default function PurchaseOrderNew() {
       items: mappedItems.length > 0 ? mappedItems : current.items?.length ? current.items : [blankItem],
     });
   }
-
-  useVedaFormActions({
-    onSave: () => { void form.handleSubmit((v) => onSaveDraft(v))(); },
-    onPreview: () => { void form.handleSubmit((v) => onSaveAndPreview(v))(); },
-    onDownload: () => { void form.handleSubmit((v) => onSaveAndPreview(v))(); },
-    onClose: () => { setLocation("/purchase-orders"); },
-  });
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
