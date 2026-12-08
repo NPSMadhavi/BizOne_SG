@@ -169,7 +169,6 @@ function buildInvoiceCopyPrefill(doc: any) {
     termsAndConditions: doc.termsAndConditions || "",
     deliveryInstructions: doc.deliveryInstructions || "",
     customerNote: doc.customerNote || "",
-    authorisedSignature: doc.authorisedSignature || "",
     deliveryDate: doc.deliveryDate || "",
     tax: taxPct,
     discountAmount: disc,
@@ -658,14 +657,6 @@ export default function InvoiceView() {
               <div className="border-t pt-2 mt-2">
                 <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Additional Notes</span>
                 <p className="mt-1 text-sm text-foreground whitespace-pre-line">{(doc as any).termsAndConditions}</p>
-              </div>
-            )}
-            {(doc as any).authorisedSignature && (
-              <div className="border-t pt-2 mt-2">
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide block mb-1">Authorised Signature</span>
-                <div className="border rounded bg-white p-2 w-fit max-w-[200px]">
-                  <img src={(doc as any).authorisedSignature} alt="Signature" className="max-h-16 object-contain" />
-                </div>
               </div>
             )}
           </CardContent>

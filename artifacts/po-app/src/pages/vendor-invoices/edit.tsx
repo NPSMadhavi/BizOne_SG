@@ -124,7 +124,6 @@ export default function VendorInvoiceEdit() {
     enabled: !!id,
   });
   const attachment = useVoucherAttachment({
-    label: "Upload Invoice",
     storedPath: pi?.attachmentPath,
     storedName: pi?.attachmentName,
     viewHref: id ? `/api/vendor-invoices/${id}/attachment` : undefined,

@@ -318,7 +318,7 @@ export function classifyTranscriptEcho(text: string, now = Date.now()): EchoDrop
   if (isRepeatOfRecentSpeech(t, now)) return "overlap";
 
   const age = _lastSpokenAt > 0 ? now - _lastSpokenAt : 99_999;
-  if (age < 2500 && /^(ok|okay|yes|yeah|sure|ready|listening|hi(?:\s+\w+)?[, ]+i\s*m\s+(?:here|listening)|i\s*m\s+here)[.!]?$/i.test(t)) {
+  if (age < 2500 && /^(ready|listening|hi(?:\s+\w+)?[, ]+i\s*m\s+(?:here|listening)|i\s*m\s+here)[.!]?$/i.test(t)) {
     return "overlap";
   }
   // Wake greeting echo (pre-synth phrase) — never treat the wake word itself as greeting echo

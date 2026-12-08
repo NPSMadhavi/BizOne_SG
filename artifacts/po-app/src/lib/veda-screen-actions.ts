@@ -6,10 +6,10 @@
  * Runs before navigation and before a spoken answer is typed into a form field, so a command for a
  * button is never written into an input.
  */
-import { scanControls, type ScannedControl } from "@/lib/veda-ui";
+import { findOpenDialogRoot, parseVisibleOrdinal, scanControls, type ScannedControl } from "@/lib/veda-ui";
 
 export type ScreenAction =
-  | { kind: "click"; control: ScannedControl; reason: "picker" | "create" | "open-form" | "label" | "row" };
+  | { kind: "click"; control: ScannedControl; reason: "picker" | "create" | "open-form" | "label" | "row"; editAfterOpen?: boolean };
 
 const POLITE = /^(?:(?:hey\s+)?veda|please|kindly|ok(?:ay)?|yes|yeah|so|and|now|just|can\s+you|could\s+you|would\s+you|will\s+you|i\s+want\s+to|i\s+need\s+to|i\s+wanna|let'?s|let\s+me)[,\s]+/i;
 const TRAILING = /[\s,]+(?:please|now|for\s+me|right\s+now|here|on\s+this\s+page)$/i;
@@ -84,6 +84,37 @@ export function splitOpenThenAct(raw: string): { navText: string; actText: strin
 }
 
 const compact = (s: string) => norm(s).replace(/\s+/g, "");
+
+export function findVisibleOrdinalAction(raw: string): ScreenAction | { message: string } | null {
+  const ordinal = parseVisibleOrdinal(clean(raw));
+  if (!ordinal || findOpenDialogRoot()) return null;
+  const rows = Array.from(document.querySelectorAll<HTMLElement>("main tbody tr, main [role='row'], main [data-veda-record]"))
+    .filter((row) => row.getClientRects().length > 0
+      && !row.closest('[data-veda-panel], [data-veda-ignore], [aria-hidden="true"], [role="dialog"]'))
+    .map((row) => {
+      const controls = scanControls(row);
+      const view = controls.find((control) => /^(?:view|open|details?)\b/i.test(control.name))
+        || controls.find((control) => control.kind === "a" && /^\/(?!\/)/.test(control.element.getAttribute("href") || "") && !DANGER.test(control.name));
+      const edit = controls.find((control) => /^edit\b/i.test(control.name));
+      const remove = controls.find((control) => /^(?:delete|remove)\b/i.test(control.name));
+      const clickable = row.matches('a[href], [role="link"], [data-veda-record], .cursor-pointer');
+      return { row, view, edit, remove, clickable };
+    }).filter((record) => record.clickable || record.view || record.edit || record.remove);
+  if (!rows.length) return null;
+  const record = rows.at(ordinal.index);
+  if (!record) return { message: "That position isn't visible on this page." };
+  const { row, view, edit, remove, clickable } = record;
+  const name = Array.from(row.querySelectorAll("td, [role='cell']")).map((cell) => cell.textContent?.trim()).find(Boolean)
+    || row.textContent?.trim() || "the record";
+  if (ordinal.mode === "delete") {
+    return remove ? { kind: "click", reason: "row", control: remove } : { message: "There is no Delete action for that row." };
+  }
+  if (ordinal.mode === "edit" && edit) return { kind: "click", reason: "row", control: edit };
+  const control = view || (clickable ? { id: "veda-row", name: name.slice(0, 80), element: row, kind: "row", section: "" } : undefined);
+  return control
+    ? { kind: "click", reason: "row", control, editAfterOpen: ordinal.mode === "edit" }
+    : { message: "There is no View action for that row." };
+}
 
 export function handleReportAccountCommand(raw: string): string | null {
   const text = clean(raw).replace(/[?.!]+$/, "").trim();

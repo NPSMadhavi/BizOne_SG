@@ -94,7 +94,7 @@ export default function VendorInvoiceNew() {
     }
     return [row];
   });
-  const attachment = useVoucherAttachment({ label: "Upload Invoice" });
+  const attachment = useVoucherAttachment();
   const [notes, setNotes] = useState("");
   const [customerNote, setCustomerNote] = useState("");
   const [deliveryInstructions, setDeliveryInstructions] = useState("");

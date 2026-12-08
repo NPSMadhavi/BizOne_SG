@@ -2261,7 +2261,8 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
 // ── Totals + Bank/T&C side-by-side ───────────────────────────────────────────
   const invCombinedH = Math.max(invBoxH, invBankBlockH);
   let invTotalsOnNewPage = false;
-  const invSigH = (inv as any).authorisedSignature ? 25 : 0;
+  const sigImg = options?.titleOverride ? (inv as any).authorisedSignature : undefined;
+  const invSigH = sigImg ? 25 : 0;
   if (invFinalY + 12 + invCombinedH + invSigH + FOOTER_RESERVE - 2 > pageHeight) { doc.addPage(); invCurrentY = 20; invTotalsOnNewPage = true; }
 
   // Manpower PDF subtotal: prefer line-item amounts, else billing-rates table
@@ -2336,7 +2337,6 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   renderInlineDocInfo(doc, invBlocks, marginLeft, totalsY, 125, FOOTER_RESERVE);
 
   // Bottom Right: Authorised Signature
-  const sigImg = (inv as any).authorisedSignature;
   if (sigImg && typeof sigImg === "string" && sigImg.startsWith("data:image/")) {
     try {
       const sigW = 45;

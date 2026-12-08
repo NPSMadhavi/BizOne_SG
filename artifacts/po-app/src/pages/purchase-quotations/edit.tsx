@@ -100,7 +100,6 @@ export default function PurchaseQuotationEdit() {
     query: { queryKey: getGetSettingsQueryKey() },
   });
   const attachment = useVoucherAttachment({
-    label: "Upload Quotation",
     storedPath: (doc as any)?.attachmentPath,
     storedName: (doc as any)?.attachmentName,
     viewHref: id ? `/api/purchase-quotations/${id}/attachment` : undefined,

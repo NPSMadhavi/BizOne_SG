@@ -116,7 +116,7 @@ export default function PurchaseOrderNew() {
   const [copiedFromPo, setCopiedFromPo] = useState(
     () => Boolean((window as any).__vedaPrefill?.sourcePoNumber),
   );
-  const attachment = useVoucherAttachment({ label: "Upload Purchase Order" });
+  const attachment = useVoucherAttachment();
 
   const { data: urlSourceQt } = useGetQuotation(urlQtIdNum ?? 0, {
     query: { queryKey: getGetQuotationQueryKey(urlQtIdNum ?? 0), enabled: !!urlQtIdNum },

@@ -109,7 +109,6 @@ export default function QuotationEdit() {
     query: { queryKey: getGetQuotationQueryKey(id), enabled: !!id },
   });
   const attachment = useVoucherAttachment({
-    label: "Upload Sales Quotation",
     storedPath: (doc as any)?.attachmentPath,
     storedName: (doc as any)?.attachmentName,
     viewHref: id ? `/api/quotations/${id}/attachment` : undefined,

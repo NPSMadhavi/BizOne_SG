@@ -292,7 +292,7 @@ export function buildDefaultDocumentTemplate(opts: {
         x: 14, y: 256, width: 90, height: 18,
         fontSize: 8, color: "#111827",
       }),
-      el({
+      ...(opts.reportType === "invoice" ? [] : [el({
         id: "authorised-sig-img",
         type: "image",
         field: "invoice.authorised_signature",
@@ -310,7 +310,7 @@ export function buildDefaultDocumentTemplate(opts: {
         text: "Authorised Signature",
         x: 136, y: 241, width: 45, height: 4,
         fontSize: 8, fontWeight: "bold", textAlign: "center", color: GREY,
-      }),
+      })]),
       el({
         id: "footer-line",
         type: "line",

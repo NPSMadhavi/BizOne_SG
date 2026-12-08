@@ -124,11 +124,11 @@ const BARE_ACTION_LABELS: Array<{ re: RegExp; label: string }> = [
 
 /** "pick from customers", "choose from the list", "open vendor list" → picker button label. */
 export function matchPickerCommand(command: string, party: "customer" | "vendor"): string | null {
-  const t = String(command || "").toLowerCase().replace(/^(?:veda|please|can you|could you|let me|i want to|i'll)\s+/g, "").replace(/[.!?]+$/g, "").trim();
-  const m = t.match(/^(?:open\s+(?:the\s+)?)?(?:pick|choose|select|show)\s+(?:it\s+|one\s+)?from\s+(?:the\s+)?(customers?|vendors?|suppliers?|stock|list|directory)(?:\s+list)?$/)
-    || t.match(/^(?:open|show)\s+(?:me\s+)?(?:the\s+)?(customer|vendor|supplier)s?\s+(?:list|picker|directory)$/);
+  const t = String(command || "").toLowerCase().trim().replace(/^(?:(?:veda|please|can you|could you|let me|i want to|i'll)[,\s]+)+/, "").replace(/(?:\s+(?:please|now))?[.!?]*$/, "").trim();
+  const m = t.match(/^(?:open\s+(?:the\s+)?)?(?:pick|choose|select|show)\s+(?:it\s+|one\s+)?from\s+(?:(?:the|that|this|those)\s+)?(customers?|vendors?|suppliers?|stock(?:\s+items?)?|items?|products?|inventory|list|directory)(?:\s+(?:list|picker|directory))?$/)
+    || t.match(/^(?:open|show)\s+(?:me\s+)?(?:(?:the|that|this)\s+)?(customers?|vendors?|suppliers?|stock|items?|products?)\s+(?:list|picker|directory)$/);
   if (!m) return null;
-  if (m[1] === "stock") return "Pick from stock";
+  if (/^(?:stock|item|product|inventory)/.test(m[1])) return "Pick from stock";
   const kind = /^cust/.test(m[1]) ? "customer" : /^(?:vend|supp)/.test(m[1]) ? "vendor" : party;
   return kind === "vendor" ? "Pick from Vendors" : "Pick from Customers";
 }

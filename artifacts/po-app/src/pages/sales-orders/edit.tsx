@@ -111,7 +111,6 @@ export default function SalesOrderEdit() {
     query: { queryKey: getGetSalesOrderQueryKey(id), enabled: !!id },
   });
   const attachment = useVoucherAttachment({
-    label: "Upload Sales Order",
     storedPath: (doc as any)?.attachmentPath,
     storedName: (doc as any)?.attachmentName,
     viewHref: id ? `/api/sales-orders/${id}/attachment` : undefined,

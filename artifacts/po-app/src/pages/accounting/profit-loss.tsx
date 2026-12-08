@@ -110,6 +110,7 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
       onClick={clickable ? onClick : undefined}
       data-veda-account={label}
       data-veda-account-code={code}
+      data-veda-figure={label}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       aria-label={clickable ? label : undefined}
@@ -141,7 +142,7 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
           />
         )}
       </div>
-      <span data-veda-account-amount className={cn("tabular-nums font-mono text-sm",
+      <span data-veda-account-amount data-veda-figure-value className={cn("tabular-nums font-mono text-sm",
         bold && "font-semibold",
         isZero && !bold ? "text-muted-foreground/50" : "text-gray-900",
         highlight === "green" ? "text-emerald-700 font-bold" : "",

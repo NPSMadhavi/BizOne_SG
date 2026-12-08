@@ -122,7 +122,7 @@ export async function getInvoiceReportData(invoiceId: number, companyId: number)
       customer_note: str((invoice as any).customerNote),
       delivery_instructions: str((invoice as any).deliveryInstructions),
       terms_and_conditions: str((invoice as any).termsAndConditions),
-      authorised_signature: str((invoice as any).authorisedSignature),
+      authorised_signature: "",
       subtotal: money(invoice.subtotal, currency),
       discount: money(invoice.discountAmount, currency),
       tax: money(invoice.tax, currency),

@@ -108,7 +108,7 @@ export default function QuotationNew() {
   const [discountPct, setDiscountPct] = useState(0);
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
-  const attachment = useVoucherAttachment({ label: "Upload Sales Quotation" });
+  const attachment = useVoucherAttachment();
 
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),

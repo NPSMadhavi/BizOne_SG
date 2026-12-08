@@ -10,7 +10,6 @@ import { useCreateInvoice, useGetSettings, getGetSettingsQueryKey, useListPurcha
 import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
 import { invalidateInventoryQueries } from "@/lib/invalidate-inventory";
 import { previewRunningNumber } from "@/lib/running-number";
-import { processSignatureFile, SIGNATURE_FILE_ACCEPT } from "@/lib/signature-upload";
 import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
@@ -99,7 +98,6 @@ const schema = z.object({
   termsAndConditions: z.string().optional(),
   deliveryInstructions: z.string().optional(),
   customerNote: z.string().optional(),
-  authorisedSignature: z.string().optional(),
   currency: z.string().default("SGD"),
   tax: z.coerce.number().min(0).max(100).default(9),
   discountAmount: z.coerce.number().min(0).default(0),
@@ -210,7 +208,7 @@ export default function InvoiceNew() {
     defaultValues: {
       customerName: qtParams.get("customer") || "", customerAddress: "", customerContact: "", customerContactEmail: "",
       issueDate: getToday(), deliveryDate: "", paymentTerms: "30 Days Net", poRefNo: qtParams.get("qtNumber") || "", soNumber: "", soId: null, timesheetReferenceNo: "", timesheetReferenceId: "", notes: "",
-      termsAndConditions: "", deliveryInstructions: "", customerNote: "", authorisedSignature: "",
+      termsAndConditions: "", deliveryInstructions: "", customerNote: "",
       currency: "SGD",
       tax: 0,
       discountAmount: 0,
@@ -258,7 +256,6 @@ export default function InvoiceNew() {
       termsAndConditions: (sourceQt as any).termsAndConditions || "",
       deliveryInstructions: (sourceQt as any).deliveryInstructions || "",
       customerNote: (sourceQt as any).customerNote || "",
-      authorisedSignature: (sourceQt as any).authorisedSignature || "",
       currency: (sourceQt as any).currency || "SGD",
       tax: (() => {
         const sub = Number((sourceQt as any).subtotal) || 0;
@@ -421,7 +418,6 @@ export default function InvoiceNew() {
       termsAndConditions: prefill.termsAndConditions || "",
       deliveryInstructions: prefill.deliveryInstructions || "",
       customerNote: prefill.customerNote || "",
-      authorisedSignature: prefill.authorisedSignature || "",
       issueDate: getToday(),
       deliveryDate: prefill.deliveryDate || "",
       tax: prefill.tax ?? settings?.gstRate ?? 9,
@@ -511,7 +507,6 @@ export default function InvoiceNew() {
         termsAndConditions: so.termsAndConditions || current.termsAndConditions,
         deliveryInstructions: so.deliveryInstructions || current.deliveryInstructions,
         customerNote: so.customerNote || current.customerNote,
-        authorisedSignature: so.authorisedSignature || current.authorisedSignature,
         currency: so.currency || current.currency,
         tax: isCompanyGstRegistered(selectedCompany) ? taxPct : 0,
         discountAmount: disc,
@@ -1969,41 +1964,6 @@ export default function InvoiceNew() {
                       <FormItem>
                         <FormLabel>Terms &amp; Conditions</FormLabel>
                         <FormControl><Textarea value={field.value ?? ""} onChange={field.onChange} rows={4} className="min-h-[110px] resize-y bg-[#F8FAFC]" /></FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={form.control} name="authorisedSignature" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Authorised Signature</FormLabel>
-                        <div className="min-h-[110px] rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-3">
-                          {field.value ? (
-                            <div className="flex items-start gap-3">
-                              <img src={field.value} alt="Signature" className="max-h-16 object-contain" />
-                              <Button type="button" variant="ghost" size="sm" onClick={() => field.onChange("")}>Remove</Button>
-                            </div>
-                          ) : (
-                            <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-background px-3 text-sm">
-                              <Upload className="h-4 w-4" />
-                              Upload Signature
-                              <input
-                                type="file"
-                                accept={SIGNATURE_FILE_ACCEPT}
-                                className="hidden"
-                                onChange={async (e) => {
-                                  const file = e.target.files?.[0];
-                                  e.target.value = "";
-                                  if (!file) return;
-                                  try {
-                                    field.onChange(await processSignatureFile(file));
-                                  } catch (err: any) {
-                                    toast({ title: "Signature", description: err?.message || "Could not read that file", variant: "destructive" });
-                                  }
-                                }}
-                              />
-                            </label>
-                          )}
-                          <p className="mt-2 text-[11px] text-muted-foreground">Appears at the bottom of the invoice PDF above the sign-off line.</p>
-                        </div>
                         <FormMessage />
                       </FormItem>
                     )} />

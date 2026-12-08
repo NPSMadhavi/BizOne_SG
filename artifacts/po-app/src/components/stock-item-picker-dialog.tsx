@@ -674,6 +674,7 @@ export function StockItemPickerDialog({
   return (
     <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); }}>
       <DialogContent
+        data-veda-picker={step === "items" ? "stock" : undefined}
         style={{ animation: "none", transition: "none" }}
         className={step === "qty" ? (showBatchFields ? "max-w-lg" : "max-w-md") : step === "serials" ? "max-w-5xl" : "max-w-xl"}
       >
@@ -748,6 +749,7 @@ export function StockItemPickerDialog({
                     return (
                       <TableRow
                         key={item.rowKey || String(item.id)}
+                        data-picker-item
                         className={`cursor-pointer transition-colors ${
                           isNewlyCreated
                             ? "bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100/70 dark:hover:bg-blue-900/40"

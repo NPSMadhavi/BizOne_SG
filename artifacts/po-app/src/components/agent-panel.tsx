@@ -102,13 +102,16 @@ import { getActiveVedaForm } from "@/hooks/useVedaForm";
 import { executeVedaRecordAction, queueVedaRecordAction, type VedaRecordMode } from "@/hooks/useVedaActions";
 import { queueVedaFormAction, dispatchVedaFormAction } from "@/hooks/useVedaFormActions";
 import { clickUiControl, matchPickerCommand } from "@/lib/veda-ui-click";
-import { findScreenAction, handleReportAccountCommand, splitOpenThenAct, waitForScreenAction, screenActionReply } from "@/lib/veda-screen-actions";
+import { findScreenAction, findVisibleOrdinalAction, handleReportAccountCommand, splitOpenThenAct, waitForScreenAction, screenActionReply } from "@/lib/veda-screen-actions";
+import { readVisibleFigure } from "@/lib/veda-screen-figures";
+import { classifyFormUtterance } from "@/lib/veda-form-intent";
 import { matchSectionCommand, leftoverAfterPage, waitAndClickTab } from "@/lib/veda-page-sections";
 import {
   clickControl,
   findOpenDialogRoot as findTopMostOpenDialog,
   getPendingDestructiveControl,
   handlePickerUtterance,
+  parseVisibleOrdinal,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
 import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText } from "@/lib/assistant-identity";
@@ -411,9 +414,8 @@ function resolveCandidateSelection(
 ): any | null {
   if (!candidates || candidates.length === 0) return null;
   const t = command.toLowerCase().trim();
-  if (/^(?:the\s+)?(?:first|1st|one|1)(?:\s+one)?$/i.test(t)) return candidates[0] ?? null;
-  if (/^(?:the\s+)?(?:second|2nd|two|2)(?:\s+one)?$/i.test(t)) return candidates[1] ?? null;
-  if (/^(?:the\s+)?(?:third|3rd|three|3)(?:\s+one)?$/i.test(t)) return candidates[2] ?? null;
+  const ordinal = parseVisibleOrdinal(t);
+  if (ordinal && ordinal.mode !== "delete") return candidates.at(ordinal.index) ?? null;
   if (candidates.length === 1 && /^(?:yes|yeah|that\s+one|confirm|only\s+.+)$/i.test(t)) return candidates[0];
 
   const cleanAttr = t.replace(/^(?:the\s+|only\s+|open\s+|show\s+)/i, "").replace(/\s+(?:one|record|employee)$/i, "").trim();
@@ -865,21 +867,15 @@ function matchDocViewEditAction(command: string, currentPath: string): { path: s
   const t = normalizeVoiceTranscript(String(command || "")).toLowerCase().replace(/\s+/g, " ").trim();
   const clean = t.replace(/^(?:veda|please|kindly|can\s+you|could\s+you)\s+/i, "").replace(/[.!?]+$/g, "").trim();
 
-  const isEditCmd = /^(?:edit|update|modify|change)(?:\s+(?:this|the|current)?\s*(?:form|document|invoice|quotation|quote|order|purchase\s*order|delivery\s*order|sales\s*order|voucher|project))?$/i.test(clean);
-  const isViewCmd = /^(?:view|show|see|open|display)(?:\s+(?:this|the|current)?\s*(?:form|document|invoice|quotation|quote|order|purchase\s*order|delivery\s*order|sales\s*order|voucher|project))?$/i.test(clean);
-
-  const viewMatch = currentPath.match(/^\/(invoices|quotations|sales-orders|purchase-orders|delivery-orders|purchase-quotations|proforma-invoices|vendor-invoices|projects|assets)\/(\d+)$/);
-  if (viewMatch && isEditCmd) {
-    const [, moduleName, id] = viewMatch;
-    return { path: `/${moduleName}/${id}/edit`, label: `Edit ${moduleName.replace(/-/g, " ")}` };
+  const isEditCmd = /^(?:edit|update|modify|change)(?:\s+(?:(?:this|the|current)\s+)?(?:it|form|record|document|invoice|quotation|quote|order|purchase\s*order|delivery\s*order|sales\s*order|voucher|project|credit note|debit note))?$/i.test(clean);
+  const isViewCmd = /^(?:view|show|see|open|display)(?:\s+(?:(?:this|the|current)\s+)?(?:it|form|record|document|invoice|quotation|quote|order|purchase\s*order|delivery\s*order|sales\s*order|voucher|project|credit note|debit note))?$/i.test(clean);
+  const record = currentPath.split("?")[0].match(/^(\/.+\/\d+)(\/edit)?$/);
+  if (!record) return null;
+  const [, viewPath, editing] = record;
+  if (!editing && isEditCmd && matchesAppRoute(`${viewPath}/edit`)) {
+    return { path: `${viewPath}/edit`, label: "Edit form" };
   }
-
-  const editMatch = currentPath.match(/^\/(invoices|quotations|sales-orders|purchase-orders|delivery-orders|purchase-quotations|proforma-invoices|vendor-invoices|projects|assets)\/(\d+)\/edit$/);
-  if (editMatch && isViewCmd) {
-    const [, moduleName, id] = editMatch;
-    return { path: `/${moduleName}/${id}`, label: `View ${moduleName.replace(/-/g, " ")}` };
-  }
-
+  if (editing && isViewCmd && matchesAppRoute(viewPath)) return { path: viewPath, label: "Record details" };
   return null;
 }
 
@@ -1544,7 +1540,6 @@ configureAssistantEmit({
     _ttsFinishedTimestamp = Date.now();
   },
 });
-const SHORT_AFFIRM_ECHO_RE = /^(?:ok|okay|yes|yeah|yep|yup|sure|ready|right|got it|listening|uh huh|mm+hm+|hmm+)[.!]?$/i;
 let _ttsTurnId = 0;
 let _activeTtsTurnId = 0;
 let _sttAbort: AbortController | null = null;
@@ -1690,8 +1685,6 @@ function isEchoOfAssistant(transcript: string, lastReply: string, spokenAt = _la
   const r = norm(lastReply);
   if (!t) return false;
 
-  // Mic bleed: short affirmations / crumbs right after Veda finishes speaking
-  if ((_isSpeakingTts || age < 1400) && SHORT_AFFIRM_ECHO_RE.test(t)) return true;
   // Echo of validation / guided prompts (STT often re-hears these)
   if (/(?:that\s+)?(?:e\s*mail|email)\s+isn\s*t\s+valid/i.test(t)) return true;
   if (/name\s+at\s+gmail\s+dot\s+com/i.test(t) && age < 6000) return true;
@@ -1724,7 +1717,7 @@ function isEchoOfAssistant(transcript: string, lastReply: string, spokenAt = _la
   return overlap / tTokens.length >= 0.55;
 }
 
-const KNOWN_VEDA_ACK_RE = /^(?:ready|yes|yeah|yep|ok|okay|sure|listening|okay,?\s*stopped|done|went\s*back|(?:hi|hey|love\s+you|thank\s+you)(?:\s+[\p{L}][\p{L}\p{M}'’-]{0,39})?[, ]+i\s*(?:'?m|am)\s+(?:here|listening)|i\s*(?:'?m|am)\s+here|sorr(?:y)?|sorry[,.]?\s*i\s+didn'?t\s+quite\s+catch)[.!?]?$/iu;
+const KNOWN_VEDA_ACK_RE = /^(?:ready|listening|okay,?\s*stopped|done|went\s*back|(?:hi|hey|love\s+you|thank\s+you)(?:\s+[\p{L}][\p{L}\p{M}'’-]{0,39})?[, ]+i\s*(?:'?m|am)\s+(?:here|listening)|i\s*(?:'?m|am)\s+here|sorr(?:y)?|sorry[,.]?\s*i\s+didn'?t\s+quite\s+catch)[.!?]?$/iu;
 
 function isKnownVedaEcho(text: string): boolean {
   const t = String(text || "").trim();
@@ -1784,7 +1777,6 @@ async function speak(
     // speakAssistant waits the echo tail before resolving — safe to open the mic UI now.
     if (!isStaleTtsTurn(turnId)) {
       _lastSpokenAtMs = Date.now();
-      _ttsFinishedTimestamp = Date.now();
       _isSpeakingTts = false;
       recordVoiceMetric({ kind: "tts_end", ms: Date.now() - t0, detail: signal?.aborted ? "aborted" : "done" });
     }
@@ -2008,15 +2000,14 @@ function pickBestSpeechAlternative(result: SpeechRecognitionResult | any): { tex
 }
 
 // Only clear stop intents — do NOT match "thank you" / "done" / "close" (causes false auto-stop)
-const HARD_STOP_RE =
-  /\b(stop\s+it|stop\s+veda|stop\s+talking|shut\s*up|be\s*quiet|cancel\s+that|never\s*mind|that'?s\s+all|goodbye|good\s*bye)\b/i;
-const HARD_STOP_ONLY_RE =
-  /^\s*(stop(\s+it)?|bye|goodbye|exit)\s*[.!]?\s*$/i;
-
 function isStopCommand(text: string) {
-  const t = canonicalAssistantText(String(text || "")).trim();
-  if (!t) return false;
-  return HARD_STOP_ONLY_RE.test(t) || HARD_STOP_RE.test(t);
+  const t = canonicalAssistantText(String(text || "")).replace(/^(?:(?:veda|please)[,\s]+)+/i, "").trim();
+  return /^(?:bye(?: bye)?|good\s*bye|exit|that'?s\s+all|end\s+(?:the\s+)?(?:conversation|chat))[.!?]*$/i.test(t);
+}
+
+function isPauseCommand(text: string) {
+  const t = canonicalAssistantText(String(text || "")).replace(/^(?:(?:veda|please|ok(?:ay)?)[,\s]+)+/i, "").trim();
+  return /^(?:stop(?:\s+(?:veda|it|talking|speaking|now|please))?|wait|hold on|pause|quiet|be quiet|shut up)[.!?]*$/i.test(t);
 }
 
 function isShutdownCommand(text: string): boolean {
@@ -2117,7 +2108,7 @@ function bargeInWords(transcript: string, spoken: string): string {
   const t = norm(transcript);
   const r = norm(spoken);
   if (!t) return "";
-  const shortCommand = isShutdownCommand(t) || isStopCommand(t) || PAUSE_RE.test(canonicalAssistantText(t));
+  const shortCommand = isShutdownCommand(t) || isStopCommand(t) || isPauseCommand(t) || PAUSE_RE.test(canonicalAssistantText(t));
   if (shortCommand) return (" " + r + " ").includes(" " + t + " ") ? "" : t;
   if ((" " + r + " ").includes(" " + t + " ")) return "";
   const spokenWords = new Set(r.split(/\s+/).filter(Boolean));
@@ -2197,7 +2188,7 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
         }
         heard = words;
         clearTimeout(settle);
-        settle = setTimeout(finish, final ? 40 : 350);
+        settle = setTimeout(finish, final ? 40 : (isPauseCommand(words) ? 150 : 350));
       };
       rec.onerror = (event: { error?: string }) => {
         if (event.error === "not-allowed" || event.error === "service-not-allowed") finish();
@@ -2342,14 +2333,12 @@ async function guidedAskNext(
 
   let text = "";
   try {
-    if (listenFn) {
-      text = await listenFn(safeInterim, combined);
-    } else {
-      text = await listenForCommand(safeInterim, combined, {
+    do {
+      text = listenFn ? await listenFn(safeInterim, combined) : await listenForCommand(safeInterim, combined, {
         silenceMs,
         choiceOptions: choiceOptions || null,
       });
-    }
+    } while (!combined.aborted && isPauseCommand(text));
   } finally {
     clearPendingAssistantListen();
   }
@@ -3027,7 +3016,6 @@ function listenForCommand(
   signal?: AbortSignal,
   opts?: {
     silenceMs?: number;
-    lastTranscript?: string;
     onNoSpeech?: () => void;
     choiceOptions?: Array<{ value: string; label: string }> | null;
   },
@@ -3094,7 +3082,7 @@ function listenForCommand(
       if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
       if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
       cleanupRec();
-      const cleaned = stripTtsEcho(String(text || "").trim(), _lastTtsSpokenText);
+      const cleaned = String(text || "").trim();
       if (!cleaned && sawNoSpeech) opts?.onNoSpeech?.();
       resolve(cleaned);
     };
@@ -3156,9 +3144,6 @@ function listenForCommand(
               if (isLikelyNoise(t) && !finalText) {
                 continue;
               }
-              if (opts?.lastTranscript && t.toLowerCase() === opts.lastTranscript.toLowerCase()) {
-                continue;
-              }
               if (finalText && (finalText.toLowerCase() === t.toLowerCase() || finalText.toLowerCase().endsWith(t.toLowerCase()))) {
                 continue;
               }
@@ -3171,7 +3156,7 @@ function listenForCommand(
               latestText = finalText;
               console.info("[VEDA-DEBUG][STT]", { source: "SpeechRecognition", lang: getSpeechLang(), conf: bestConf, raw: t, finalText });
               onInterim(finalText);
-              if (isStopCommand(finalText)) {
+              if (isStopCommand(finalText) || isPauseCommand(finalText) || isShutdownCommand(finalText)) {
                 done(finalText);
                 return;
               }
@@ -3182,7 +3167,7 @@ function listenForCommand(
               interimText = t;
               latestText = (finalText ? `${finalText} ${t}` : t).trim();
               onInterim(latestText);
-              if (isStopCommand(t)) {
+              if (isStopCommand(t) || isPauseCommand(t) || isShutdownCommand(t)) {
                 done(normalizeVoiceTranscript(t));
                 return;
               }
@@ -3889,21 +3874,21 @@ export function AgentPanel() {
           window.dispatchEvent(new Event("veda:shutdown"));
           break;
         }
+        if (isPauseCommand(command)) {
+          cancelSpeech();
+          setConvState("listening");
+          setConvText("Listening…");
+          enterListening(true);
+          continue;
+        }
         if (ctrl.signal.aborted || !convActiveRef.current) break;
 
         command = normalizeVoiceTranscript(command);
-        // Said over Veda: the barge-in listener already removed her echo — keep every word.
-        if (!fromBargeIn) command = stripTtsEcho(command, _lastTtsSpokenText);
         const sttNameFix = correctSttNameTokens(command, inferEntityFromPath(resolveAgentPath()));
         if (sttNameFix.suggestion && sttNameFix.confidence >= 0.8) {
           command = sttNameFix.text;
         }
 
-        // Never drop a barge-in follow-up — that is how ChatGPT/Google continue mid-speech.
-        if (!fromBargeIn && (isSpeakingRef.current || _isSpeakingTts)) {
-          voiceTimelineMark("transcript_dropped", { reason: "while_speaking_flag", text: command.slice(0, 80) });
-          continue;
-        }
         if (!command.trim() || isLikelyNoise(command)) {
           // Keep listening — ignore empty / room noise / wake-only (do NOT auto-stop)
           voiceTimelineMark("transcript_dropped", { reason: "noise", text: command.slice(0, 80) });
@@ -3933,15 +3918,6 @@ export function AgentPanel() {
           setConvText("");
           await speakInterruptible(last || "There is nothing to repeat yet.");
           continue;
-        }
-        // Extra guard: bare ok/yes in the post-TTS window is almost always self-hearing
-        {
-          const sinceTts = _ttsFinishedTimestamp > 0 ? Date.now() - _ttsFinishedTimestamp : 99_999;
-          if (sinceTts < 1600 && SHORT_AFFIRM_ECHO_RE.test(command.trim())) {
-            voiceTimelineMark("transcript_dropped", { reason: "post_tts_affirmation", text: command.slice(0, 40), sinceTts });
-            console.info("[VEDA-DEBUG][STT] Discarded post-TTS affirmation echo:", command);
-            continue;
-          }
         }
         const nowMs = Date.now();
         if (!shouldAcceptTranscript(command, lastTranscriptRef.current, nowMs)) {
@@ -4217,7 +4193,16 @@ export function AgentPanel() {
           }
         }
 
-        // Focus-record follow-ups BEFORE navigation / control matching ("her details", "open it", "the first one")
+        if (parseVisibleOrdinal(canonicalAssistantText(command))) {
+          const selected = await runScreenAction(command, ctrl.signal);
+          if (selected.handled && selected.message) {
+            appendVoiceTurn(command, selected.message, ["clickControl"]);
+            await speakInterruptible(selected.message);
+            continue;
+          }
+        }
+
+        // Focus-record follow-ups before general navigation and control matching.
         {
           const lastAmbientEarly = [...ambientHistoryRef.current].reverse().find(m => m.role === "assistant")?.content || "";
           const followEarly = focusFollowUp(command, lastAmbientEarly);
@@ -4237,11 +4222,12 @@ export function AgentPanel() {
             await speakInterruptible(openedMsg);
             continue;
           }
-          if (selectedEarly && /^(?:the\s+)?(?:first|1st|second|2nd|third|3rd)(?:\s+one)?/i.test(command.trim())) {
+          const ordinal = parseVisibleOrdinal(canonicalAssistantText(command));
+          if (selectedEarly && ordinal && ordinal.mode !== "delete") {
             const ent = lastCandidatesRef.current.entity || "employees";
             focusRecordRef.current = { entity: ent, id: selectedEarly.id, name: selectedEarly.name };
             lastCandidatesRef.current.rows = [];
-            handleRecordEvent({ type: "open_record", entity: ent, id: selectedEarly.id, mode: "view", name: selectedEarly.name });
+            handleRecordEvent({ type: "open_record", entity: ent, id: selectedEarly.id, mode: ordinal.mode, name: selectedEarly.name });
             const openedMsg = `Opened ${selectedEarly.name}'s details.`;
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
@@ -4901,10 +4887,7 @@ export function AgentPanel() {
         const agentPath = resolveAgentPath();
         const uiHandled = await tryUiControlOrPicker(command, true);
         if (uiHandled) continue;
-        if (formFillMode) {
-          const filled = await tryStructuredFormFill(command);
-          if (filled) continue;
-        }
+        if (await tryStructuredFormFill(command, true, formFillMode)) continue;
 
         let response = "";
         let didNavigate = false;
@@ -5846,7 +5829,39 @@ export function AgentPanel() {
    * Runs before navigation and before a guided answer, so a button command is never typed into a field.
    */
   const runScreenAction = useCallback(async (text: string, signal?: AbortSignal): Promise<{ handled: boolean; message?: string }> => {
-    const report = handleReportAccountCommand(text);
+    const command = canonicalAssistantText(text);
+    const picker = matchPickerCommand(command, guidedDocPartyFromPath(resolveAgentPath()));
+    if (picker) {
+      const action = findScreenAction(`click ${picker}`);
+      const party = /vendors/i.test(picker) ? /vendor|supplier/i : /customers/i.test(picker) ? /customer|client/i : /stock|item|product/i;
+      const res = action && party.test(action.control.name) ? clickControl(action.control) : null;
+      return { handled: true, message: res?.ok ? "Opened the picker. Say a name or position." : `I don't see a ${picker} button on this form.` };
+    }
+    const picked = handlePickerUtterance(command);
+    if (picked.handled) return { handled: true, message: picked.message };
+
+    const ordinal = findVisibleOrdinalAction(command);
+    if (ordinal) {
+      if ("message" in ordinal) return { handled: true, message: ordinal.message };
+      const before = window.location.href;
+      const res = clickControl(ordinal.control);
+      if (res.ok && ordinal.editAfterOpen) {
+        for (let i = 0; i < 25 && !signal?.aborted && before === window.location.href && !findTopMostOpenDialog(); i++) {
+          await new Promise((resolve) => window.setTimeout(resolve, 80));
+        }
+        if (signal?.aborted) return { handled: true };
+        if (before !== window.location.href || findTopMostOpenDialog()) {
+          const edit = await waitForScreenAction("click edit", 2500, signal);
+          if (edit && /^edit\b/i.test(edit.control.name)) {
+            return { handled: true, message: clickControl(edit.control).message };
+          }
+        }
+        return { handled: true, message: "I opened the record, but it has no available Edit action." };
+      }
+      return { handled: true, message: res.ok ? screenActionReply(ordinal, res.message) : res.message };
+    }
+
+    const report = readVisibleFigure(command) || handleReportAccountCommand(command);
     if (report) return { handled: true, message: report };
     const dropdown = await showFormDropdown(text);
     if (dropdown) return { handled: true, message: dropdown };
@@ -5893,33 +5908,40 @@ export function AgentPanel() {
     await afterClick(act, res);
     logNavTrace({ transcript: text, resolver: "screen_action", label: act.control.name, reason: act.reason, ok: res.ok });
     return { handled: true, message: res.ok ? screenActionReply(act, res.message) : res.message };
-  }, [hasModuleAccess, navigate]);
+  }, [hasModuleAccess, navigate, resolveAgentPath]);
 
-  const tryStructuredFormFill = useCallback(async (transcript: string): Promise<boolean> => {
+  const tryStructuredFormFill = useCallback(async (transcript: string, fromVoice: boolean, allowExtraction: boolean): Promise<boolean> => {
     const fields = scanVisibleFormFields();
     if (fields.length === 0) return false;
     try {
-      const r = await fetch(`${BASE}/api/agent/extract-form-field`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ transcript, fields }),
+      const intent = classifyFormUtterance(canonicalAssistantText(transcript).replace(/^veda[,\s]+/i, ""), {
+        fields: fields.map(({ name, label }) => ({ key: name, label })),
       });
-      if (!r.ok) return false;
-      const data = await r.json().catch(() => ({ field: null, value: null }));
+      let data = { field: intent.targetFieldKey, value: intent.valueText };
+      if (intent.intent !== "UPDATE_SPECIFIC_FIELD" || !data.field || !data.value) {
+        if (!allowExtraction) return false;
+        const r = await fetch(`${BASE}/api/agent/extract-form-field`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ transcript, fields }),
+        });
+        if (!r.ok) return false;
+        data = await r.json().catch(() => ({}));
+      }
       if (!data?.field || !data?.value) return false;
       const applied = await applyStructuredFormFill(String(data.field), String(data.value));
       if (!applied) {
         const fieldList = fields.slice(0, 6).map(f => f.label).join(", ");
         const errMsg = `I couldn't fill "${data.field}". Fields here are: ${fieldList}.`;
-        setMessages(p => [...p, { id: `u-${Date.now()}`, role: "user", content: transcript, fromVoice: true }, { id: `a-${Date.now() + 1}`, role: "assistant", content: errMsg, complete: true }]);
-        if (handsFree || panelListening) void speak(errMsg);
+        setMessages(p => [...p, { id: `u-${Date.now()}`, role: "user", content: transcript, fromVoice }, { id: `a-${Date.now() + 1}`, role: "assistant", content: errMsg, complete: true }]);
+        if (handsFree || panelListening) void speakGuidedFast(errMsg);
         return true;
       }
       setLastFillChip(applied);
       const confirmMsg = `Set ${applied.label} to ${applied.newValue}.`;
-      setMessages(p => [...p, { id: `u-${Date.now()}`, role: "user", content: transcript, fromVoice: true }, { id: `a-${Date.now() + 1}`, role: "assistant", content: confirmMsg, complete: true, toolCalls: ["fillCurrentForm"] }]);
-      if (handsFree || panelListening) void speak(confirmMsg);
+      setMessages(p => [...p, { id: `u-${Date.now()}`, role: "user", content: transcript, fromVoice }, { id: `a-${Date.now() + 1}`, role: "assistant", content: confirmMsg, complete: true, toolCalls: ["fillCurrentForm"] }]);
+      if (handsFree || panelListening) await speakGuidedFast(confirmMsg);
       return true;
     } catch {
       return false;
@@ -5935,7 +5957,7 @@ export function AgentPanel() {
         isSpeakingRef.current = false;
         _isSpeakingTts = false;
         if (!fromVoice) {
-          if (result.answer) activateVedaRef.current(result.answer);
+          if (result.answer || !result.stop) activateVedaRef.current(result.answer, true);
           return;
         }
         // Empty string = pause ("wait"); keep listening. "stop" ends voice mode via mic loop.
@@ -5950,6 +5972,14 @@ export function AgentPanel() {
     if (isShutdownCommand(answerText)) {
       setInput("");
       shutdownAssistant();
+      return;
+    }
+    if (isPauseCommand(answerText)) {
+      setInput("");
+      stopAllSentenceSpeakers();
+      cancelSpeech({ bargeIn: true });
+      if (!panelListenAbortRef.current && !convActiveRef.current) activateVedaRef.current(undefined, true);
+      else if (convActiveRef.current) enterListening(true);
       return;
     }
     const pendingClose = pendingCloseDiscardRef.current;
@@ -6098,6 +6128,20 @@ export function AgentPanel() {
       if (fromVoice) await reply(msg);
       else if (handsFree) void reply(msg);
       return;
+    }
+
+    if (!isGuidedKickoff && parseVisibleOrdinal(canonicalAssistantText(text))) {
+      const selected = await runScreenAction(text);
+      if (selected.handled && selected.message) {
+        setMessages(p => [...p,
+          { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
+          { id: `a-${Date.now() + 1}`, role: "assistant", content: selected.message!, complete: true, toolCalls: ["clickControl"] },
+        ]);
+        setInput("");
+        if (fromVoice) await reply(selected.message);
+        else if (handsFree) void reply(selected.message);
+        return;
+      }
     }
 
     // Record follow-ups ("show me the details", "that customer again", "the currency", "yes, open"):
@@ -6613,9 +6657,9 @@ export function AgentPanel() {
       return;
     }
 
-    if (fromVoice && formFillMode) {
-      const filled = await tryStructuredFormFill(answerText);
-      if (filled) return;
+    if (await tryStructuredFormFill(answerText, fromVoice, fromVoice && formFillMode)) {
+      setInput("");
+      return;
     }
     if (!_responseGen.allowSubmit(`${fromVoice ? "v" : "t"}:${answerText}`)) {
       setThinking(false);
@@ -6880,9 +6924,8 @@ export function AgentPanel() {
       while (!ctrl.signal.aborted) {
         setConvState("listening");
         setConvText("");
-        const interrupted = panelInterrupt.current;
+        const interrupted = panelInterrupt.current || takePendingBargeAnswer();
         const t = interrupted || await listenForCommand(text => setConvText(text), ctrl.signal, {
-          lastTranscript: lastSpokenWordsRef.current,
           onNoSpeech: () => setVoiceError("I didn't hear anything, tap the mic and try again"),
         });
         if (ctrl.signal.aborted) break;
@@ -6893,7 +6936,15 @@ export function AgentPanel() {
           continue;
         }
         lastSpokenWordsRef.current = trimmed;
-        if (/^(?:stop|exit|quit|bye|goodbye|cancel|turn\s+off\s+voice|stop\s+listening)$/i.test(trimmed)) {
+        if (isShutdownCommand(trimmed)) {
+          shutdownAssistant();
+          break;
+        }
+        if (!interrupted && isPauseCommand(trimmed)) {
+          cancelSpeech({ bargeIn: true });
+          continue;
+        }
+        if ((interrupted && trimmed === "stop") || isStopCommand(trimmed)) {
           await speak("Voice mode stopped.");
           break;
         }

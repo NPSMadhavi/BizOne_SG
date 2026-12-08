@@ -1,0 +1,4 @@
+# Install torch/torchaudio from the CPU index first (see README.md), then these.
+speechbrain==1.1.2
+soundfile
+numpy

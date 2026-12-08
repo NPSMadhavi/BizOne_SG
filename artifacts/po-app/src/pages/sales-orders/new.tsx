@@ -113,7 +113,7 @@ export default function SalesOrderNew() {
   const lastLoadedQtRef = useRef<string>("");
   const [discountPct, setDiscountPct] = useState(0);
   const submittingRef = useRef(false);
-  const attachment = useVoucherAttachment({ label: "Upload Sales Order" });
+  const attachment = useVoucherAttachment();
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
 

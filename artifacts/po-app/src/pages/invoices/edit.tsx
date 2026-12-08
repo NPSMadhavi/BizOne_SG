@@ -26,12 +26,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
-import { Trash2, Save, Eye, Lock, Package, Plus, Layers, AlignLeft, AlignCenter, Upload, Sparkles, FileInput, ArrowLeft, X, AlertTriangle, RefreshCw } from "lucide-react";
+import { Trash2, Save, Eye, Lock, Package, Plus, Layers, AlignLeft, AlignCenter, Sparkles, FileInput, ArrowLeft, X, AlertTriangle, RefreshCw } from "lucide-react";
 import { ImportFromPODialog } from "@/components/import-from-po-dialog";
 import type { InvoiceImportItem } from "@/components/import-from-po-dialog";
 import { cn, plainText } from "@/lib/utils";
 import { withReturnTo } from "@/lib/return-to";
-import { processSignatureFile, SIGNATURE_FILE_ACCEPT } from "@/lib/signature-upload";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SerialPickerDialog } from "@/components/serial-picker-dialog";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
@@ -101,7 +100,6 @@ const schema = z.object({
   termsAndConditions: z.string().optional(),
   deliveryInstructions: z.string().optional(),
   customerNote: z.string().optional(),
-  authorisedSignature: z.string().optional(),
   currency: z.string().default("SGD"),
   status: z.enum(["draft", "confirmed", "cancelled", "sent", "void", "partial", "paid"]),
   tax: z.coerce.number().min(0).max(100).default(9),
@@ -200,7 +198,7 @@ export default function InvoiceEdit() {
     defaultValues: {
       customerName: "", customerAddress: "", customerContact: "", customerContactEmail: "",
       issueDate: "", deliveryDate: "", paymentTerms: "", poRefNo: "", soNumber: "", soId: null, timesheetReferenceNo: "", timesheetReferenceId: "", notes: "",
-      termsAndConditions: "", deliveryInstructions: "", customerNote: "", authorisedSignature: "",
+      termsAndConditions: "", deliveryInstructions: "", customerNote: "",
       currency: "SGD", status: "draft", tax: 9,
       discountAmount: 0,
       isPrivate: false,
@@ -236,7 +234,6 @@ export default function InvoiceEdit() {
         termsAndConditions: (doc as any).termsAndConditions || "",
         deliveryInstructions: (doc as any).deliveryInstructions || "",
         customerNote: (doc as any).customerNote || "",
-        authorisedSignature: (doc as any).authorisedSignature || "",
         currency: doc.currency || "SGD",
         status: doc.status as any,
         tax: isCompanyGstRegistered(selectedCompany) ? derivedTaxPct : 0,
@@ -384,7 +381,6 @@ export default function InvoiceEdit() {
         termsAndConditions: so.termsAndConditions || current.termsAndConditions,
         deliveryInstructions: so.deliveryInstructions || current.deliveryInstructions,
         customerNote: so.customerNote || current.customerNote,
-        authorisedSignature: so.authorisedSignature || current.authorisedSignature,
         currency: so.currency || current.currency,
         tax: isCompanyGstRegistered(selectedCompany) ? taxPct : 0,
         discountAmount: disc,
@@ -1681,41 +1677,6 @@ export default function InvoiceEdit() {
                       <FormItem>
                         <FormLabel>Terms &amp; Conditions</FormLabel>
                         <FormControl><Textarea value={field.value ?? ""} onChange={field.onChange} rows={4} className="min-h-[110px] resize-y bg-[#F8FAFC]" /></FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={form.control} name="authorisedSignature" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Authorised Signature</FormLabel>
-                        <div className="min-h-[110px] rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-3">
-                          {field.value ? (
-                            <div className="flex items-start gap-3">
-                              <img src={field.value} alt="Signature" className="max-h-16 object-contain" />
-                              <Button type="button" variant="ghost" size="sm" onClick={() => field.onChange("")}>Remove</Button>
-                            </div>
-                          ) : (
-                            <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-background px-3 text-sm">
-                              <Upload className="h-4 w-4" />
-                              Upload Signature
-                              <input
-                                type="file"
-                                accept={SIGNATURE_FILE_ACCEPT}
-                                className="hidden"
-                                onChange={async (e) => {
-                                  const file = e.target.files?.[0];
-                                  e.target.value = "";
-                                  if (!file) return;
-                                  try {
-                                    field.onChange(await processSignatureFile(file));
-                                  } catch (err: any) {
-                                    toast({ title: "Signature", description: err?.message || "Could not read that file", variant: "destructive" });
-                                  }
-                                }}
-                              />
-                            </label>
-                          )}
-                          <p className="mt-2 text-[11px] text-muted-foreground">Appears at the bottom of the invoice PDF above the sign-off line.</p>
-                        </div>
                         <FormMessage />
                       </FormItem>
                     )} />

@@ -116,7 +116,7 @@ export default function PurchaseQuotationNew() {
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
-  const attachment = useVoucherAttachment({ label: "Upload Quotation" });
+  const attachment = useVoucherAttachment();
 
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
