@@ -48,6 +48,7 @@ import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
 import { tryDeterministicReadTurn, TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
 import { focusPromptLine, parseFocusHint, resolveFocus, tryRecordFocusTurn } from "../lib/veda-record-focus.js";
 import { createAgentRun, isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
+import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
 import {
   brainMessage,
   brainOwner,
@@ -1077,17 +1078,21 @@ async function executeTool(
             return { error: access.error, denied: true, reason: access.reason, txnMode };
           }
         }
-        const path = registryList || NAV_KEY_TO_PATH[requestedKey];
-        if (path) {
+        const listPath = registryList || NAV_KEY_TO_PATH[requestedKey];
+        // A key and a fuller path ("employees" + "/employees/new"): follow the path below.
+        const keyed = listPath ? resolveKeyedNavPath(listPath, args.path) : null;
+        if (keyed && !keyed.followPath) {
           return {
             _navigate: true,
             key: requestedKey,
-            path,
+            path: keyed.path,
+            ...(keyed.ignoredPath ? { ignoredPath: keyed.ignoredPath } : {}),
             txnMode,
             prefill: args.prefill || null,
             reason: args.reason || "",
           };
         }
+        if (keyed?.followPath) args = { ...args, path: keyed.path };
       }
       let navPath = String(args.path || "").trim();
       if (!navPath.startsWith("/")) navPath = `/${navPath}`;
@@ -2199,9 +2204,16 @@ async function emitExecutedTool(
         match: (a) => !navPath || a.path === navPath || Boolean(a.ok),
       })
       : null;
+    const ignoredPath = typeof toolResult.ignoredPath === "string" ? toolResult.ignoredPath : "";
     toolResult = {
       navigated: true,
       path: toolResult.path,
+      // The page that actually opened is `path`; a path that was asked for but not used is named,
+      // so the reply never claims more than this.
+      ...(ignoredPath ? {
+        notOpened: ignoredPath,
+        note: `Opened ${toolResult.path}, not ${ignoredPath}. For a page under it, call again with the full path (e.g. ${toolResult.path}${ignoredPath}).`,
+      } : {}),
       success: toolResult.success,
       summary: toolResult.summary,
       updatedFields: toolResult.updatedFields,
