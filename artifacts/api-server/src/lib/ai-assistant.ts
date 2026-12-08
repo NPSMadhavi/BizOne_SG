@@ -45,7 +45,7 @@ export type AssistantConfig = {
   allowInterruptions: boolean;
 };
 
-const DEFAULTS: AssistantConfig = {
+export const ASSISTANT_DEFAULTS: AssistantConfig = {
   agentName: "Veda",
   wakeWord: "",
   aliases: [],
@@ -186,7 +186,7 @@ export function canonicalAssistantText(raw: string, config: Pick<AssistantConfig
 export async function getCompanyAssistant(companyId: number): Promise<AssistantConfig> {
   await ensureAiAssistantTables();
   const result = await getAssistantPool().query(`SELECT * FROM company_ai_assistants WHERE company_id = $1`, [companyId]);
-  return result.rows[0] ? asConfig(result.rows[0]) : { ...DEFAULTS };
+  return result.rows[0] ? asConfig(result.rows[0]) : { ...ASSISTANT_DEFAULTS };
 }
 
 export async function saveCompanyAssistant(companyId: number, userId: number, patch: Partial<AssistantConfig>): Promise<AssistantConfig> {

@@ -15,6 +15,7 @@ import {
   speakerEngineReady,
   verifySpeaker,
   VOICE_ENGINE_MISSING,
+  ASSISTANT_DEFAULTS,
 } from "../lib/ai-assistant.js";
 
 const router = Router();
@@ -57,13 +58,22 @@ function isAdmin(req: any): boolean {
 router.get("/ai-assistant", async (req, res): Promise<void> => {
   const ids = sessionIds(req, res);
   if (!ids) return;
-  const config = await getCompanyAssistant(ids.companyId);
+  let config;
+  try {
+    config = await getCompanyAssistant(ids.companyId);
+  } catch (err: any) {
+    // No assistant database on this server (AI_ASSISTANT_DATABASE_URL unset or unreachable):
+    // the assistant still works with its default name, it just cannot save settings.
+    console.error("[ai-assistant] settings unavailable:", err?.message || err);
+    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true });
+    return;
+  }
   // Samples saved while the speaker service was down are learnt now (one at a time).
   await enrollStoredVoices(ids.companyId).catch(() => undefined);
   const [speakers, voices, voiceEngineReady] = await Promise.all([
-    listSpeakers(ids.companyId),
-    listVoices(ids.companyId),
-    speakerEngineReady(),
+    listSpeakers(ids.companyId).catch(() => []),
+    listVoices(ids.companyId).catch(() => []),
+    speakerEngineReady().catch(() => false),
   ]);
   res.json({ ...config, speakers, voices, voiceEngineReady });
 });

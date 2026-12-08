@@ -63,6 +63,7 @@ export function AiAssistantSettings() {
   const [saved, setSaved] = useState(EMPTY);
   const [voices, setVoices] = useState<VoiceRow[]>([]);
   const [engineReady, setEngineReady] = useState<boolean | null>(null);
+  const [settingsUnavailable, setSettingsUnavailable] = useState(false);
   const [steps, setSteps] = useState<VoiceStep[]>(EMPTY_STEPS);
   const [level, setLevel] = useState(0);
   const [elapsed, setElapsed] = useState(0);
@@ -74,6 +75,7 @@ export function AiAssistantSettings() {
     const res = await fetch("/api/ai-assistant", { credentials: "include" });
     if (!res.ok) return;
     const data = await res.json();
+    setSettingsUnavailable(data.settingsUnavailable === true);
     const agentName = data.agentName || "Veda";
     const next = {
       agentName,
@@ -313,6 +315,13 @@ export function AiAssistantSettings() {
           </div>
         </div>
 
+        {settingsUnavailable && (
+          <div className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Assistant settings can't be saved on this server yet (its assistant database isn't set up). The default name is used.</span>
+          </div>
+        )}
+
         {/* ── Name and wake word ── */}
         <div className="grid gap-5 sm:grid-cols-2 sm:gap-12">
           <div className="space-y-2">
@@ -410,7 +419,7 @@ export function AiAssistantSettings() {
 
         {/* ── Save ── */}
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" disabled={busy || !dirty} onClick={() => void saveAll()}>
+          <Button type="button" disabled={busy || !dirty || settingsUnavailable} onClick={() => void saveAll()}>
             <Save className="mr-1 h-4 w-4" /> {saving ? "Saving…" : "Save"}
           </Button>
           {isAdmin && (
