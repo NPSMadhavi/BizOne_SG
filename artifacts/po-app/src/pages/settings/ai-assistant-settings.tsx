@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, AudioLines, Bot, Check, Lock, Mic, Play, RotateCcw, Save, Square, UserRound, X,
+  AlertTriangle, AudioLines, Bot, Check, Mic, Play, RotateCcw, Save, Square, UserRound, X,
 } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import {
@@ -12,7 +12,6 @@ import { holdMicrophone } from "@/lib/veda-voice-runtime";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -45,7 +44,9 @@ const EMPTY = {
 };
 
 /** Seconds per recording. The same sentence each time makes the three easy to compare. */
-const SAMPLE_SECONDS = 7;
+const SAMPLE_SECONDS = 3;
+/** Voice recording is hidden for now: the assistant acts on anyone's voice. Set true to bring it back. */
+const SHOW_VOICE_RECORDING = false;
 const EMPTY_STEPS: VoiceStep[] = [{ status: "empty" }, { status: "empty" }, { status: "empty" }];
 
 const STEP_LOOK = [
@@ -67,7 +68,6 @@ export function AiAssistantSettings() {
   const [elapsed, setElapsed] = useState(0);
   const [savingVoice, setSavingVoice] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [lockBusy, setLockBusy] = useState(false);
   const playing = useRef<HTMLAudioElement | null>(null);
 
   async function load() {
@@ -115,7 +115,7 @@ export function AiAssistantSettings() {
 
 
   const name = form.agentName.trim() || "Veda";
-  const phrase = `${form.wakeWord.trim() || `Hey ${name}`}, open today's invoices and show me this month's sales summary.`;
+  const phrase = `${form.wakeWord.trim() || `Hey ${name}`}, open today's invoices.`;
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
   const recordingIndex = steps.findIndex((s) => s.status === "recording");
   const checking = steps.some((s) => s.status === "checking");
@@ -169,7 +169,7 @@ export function AiAssistantSettings() {
       clip = await recordVoiceSample(SAMPLE_SECONDS, (time, rms) => {
         setElapsed(time);
         setLevel(Math.min(100, rms * 400));
-      }, 4);
+      }, 2.5);
     } catch (err: any) {
       patchStep(i, { status: "empty" });
       toast({ title: `${STEP_LOOK[i].label} was not recorded`, description: err.message, variant: "destructive" });
@@ -231,39 +231,10 @@ export function AiAssistantSettings() {
         return;
       }
       toast({ title: "Recording complete", description: data.message || "Your voice is saved." });
-      // Recording a voice does not switch the voice lock on: that is the "Only my recorded voice"
-      // switch below, so voice commands never stop working just because a voice was recorded.
-      if (!data.enrolled) {
-        toast({ title: "Voice lock not available yet", description: "Your recordings are saved; they are learnt when the speaker service runs." });
-      }
       setSteps((s) => s.map((step) => ({ ...step, stored: true })));
       await loadVoicesOnly();
     } finally {
       setSavingVoice(false);
-    }
-  }
-
-  /** Voice lock on/off, saved at once. Off always works; on needs a learnt voice and the server's voice recognition. */
-  async function setVoiceLock(on: boolean) {
-    const mode: VoiceAccessMode = on ? "personal" : "standard";
-    if (mode === saved.voiceAccessMode) return;
-    setLockBusy(true);
-    try {
-      const res = await putConfig({ ...saved, voiceAccessMode: mode });
-      const cfg = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast({ title: "Voice lock not changed", description: cfg.error || "Please try again.", variant: "destructive" });
-        return;
-      }
-      setAssistantIdentity(cfg);
-      setSaved((v) => ({ ...v, voiceAccessMode: mode }));
-      setForm((f) => ({ ...f, voiceAccessMode: mode }));
-      toast({
-        title: on ? "Voice lock on" : "Voice lock off",
-        description: on ? `${name} now acts only on your voice.` : `${name} now acts on any voice it hears.`,
-      });
-    } finally {
-      setLockBusy(false);
     }
   }
 
@@ -289,14 +260,8 @@ export function AiAssistantSettings() {
     try {
       if (isAdmin) {
         const put = putConfig;
-        let res = await put(form);
-        let data = await res.json().catch(() => ({}));
-        if (res.status === 409 && form.voiceAccessMode !== saved.voiceAccessMode) {
-          // The voice lock can't be turned on yet: save everything else, keep voice access as it was.
-          problems.push(data.error || "Voice access was not changed.");
-          res = await put({ ...form, voiceAccessMode: saved.voiceAccessMode });
-          data = await res.json().catch(() => ({}));
-        }
+        const res = await put(form);
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
           setAssistantIdentity(data);
           done.push(`${data.agentName} settings saved`);
@@ -344,7 +309,7 @@ export function AiAssistantSettings() {
           <div className="h-12 w-px bg-blue-200" />
           <div>
             <h2 className="text-2xl font-semibold tracking-tight text-slate-900">AI Assistant</h2>
-            <p className="text-sm text-slate-500">Configure your AI assistant and voice settings</p>
+            <p className="text-sm text-slate-500">Configure your AI assistant's name and wake word</p>
           </div>
         </div>
 
@@ -374,7 +339,8 @@ export function AiAssistantSettings() {
         </div>
         {!isAdmin && <p className="-mt-4 text-xs text-slate-500">Only a company administrator can change the name and wake word.</p>}
 
-        {/* ── Voice recording ── */}
+        {/* ── Voice recording (hidden: the assistant takes anyone's voice) ── */}
+        {SHOW_VOICE_RECORDING && (
         <section className="rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/70 via-white to-sky-50/70 p-5 sm:p-7">
           <div className="flex items-start gap-4">
             <AudioLines className="mt-0.5 h-8 w-8 shrink-0 text-teal-600" />
@@ -392,7 +358,7 @@ export function AiAssistantSettings() {
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>
                 The server's voice recognition isn't running, so recordings are compared on this device. They are saved
-                and used for the voice lock as soon as the service runs.
+                and learnt as soon as the service runs.
               </span>
             </div>
           )}
@@ -440,33 +406,6 @@ export function AiAssistantSettings() {
             )}
           </div>
         </section>
-
-        {/* ── Voice lock ── */}
-        {isAdmin && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-5">
-            <div className="flex items-start gap-4">
-              <Lock className="mt-0.5 h-6 w-6 shrink-0 text-slate-600" />
-              <div className="min-w-0 flex-1">
-                <Label htmlFor="ai-voice-lock" className="text-base font-semibold text-slate-900">Only my recorded voice</Label>
-                <p className="text-sm text-slate-600">
-                  When on, {name} carries out spoken commands only from your recorded voice. Typed chat always works.
-                </p>
-                {saved.voiceAccessMode !== "standard" && engineReady === false && (
-                  <p className="mt-2 flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                    The server's voice recognition isn't running, so every spoken command is blocked. Turn this off to use
-                    your voice until it runs.
-                  </p>
-                )}
-              </div>
-              <Switch
-                id="ai-voice-lock"
-                checked={saved.voiceAccessMode !== "standard"}
-                disabled={lockBusy || busy}
-                onCheckedChange={(on) => void setVoiceLock(on)}
-              />
-            </div>
-          </section>
         )}
 
         {/* ── Save ── */}

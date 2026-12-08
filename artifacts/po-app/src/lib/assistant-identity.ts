@@ -84,8 +84,9 @@ function sanitizeAliases(value: unknown, name: string): string[] {
   return out;
 }
 
-function normalizeMode(value: unknown): VoiceAccessMode {
-  return value === "personal" || value === "restricted" ? value : "standard";
+/** The voice lock was removed: any voice may give spoken commands, whatever was saved before. */
+function normalizeMode(_value: unknown): VoiceAccessMode {
+  return "standard";
 }
 
 function escapeRe(value: string): string {

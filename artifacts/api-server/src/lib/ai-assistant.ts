@@ -143,13 +143,13 @@ export function ensureAiAssistantTables(): Promise<void> {
 
 function asConfig(row: any): AssistantConfig {
   const aliases = Array.isArray(row?.aliases) ? row.aliases : [];
-  const mode = row?.voice_access_mode;
   return {
     agentName: String(row?.agent_name || "Veda").slice(0, 40),
     wakeWord: String(row?.wake_word || "").slice(0, 60),
     aliases: aliases.map((item: unknown) => String(item)).slice(0, 12),
     speakingVoice: String(row?.speaking_voice || ""),
-    voiceAccessMode: mode === "personal" || mode === "restricted" ? mode : "standard",
+    // The voice lock was removed: spoken commands are never blocked by voice, whatever was saved.
+    voiceAccessMode: "standard",
     continuousListening: row?.continuous_listening !== false,
     allowInterruptions: row?.allow_interruptions !== false,
   };
@@ -271,7 +271,7 @@ export async function saveVoiceSamples(opts: {
   const samples = Array.isArray(opts.samples) ? opts.samples.slice(0, 3) : [];
   if (samples.length < 3) throw Object.assign(new Error("Record three voice samples."), { status: 400 });
   const durations = samples.map(wavDurationMs);
-  if (durations.some((ms) => ms < 3000)) throw Object.assign(new Error("Each voice sample must be at least 3 seconds."), { status: 400 });
+  if (durations.some((ms) => ms < 2500)) throw Object.assign(new Error("Each voice sample must be about 3 seconds."), { status: 400 });
   await ensureAiAssistantTables();
   const client = await getAssistantPool().connect();
   try {
