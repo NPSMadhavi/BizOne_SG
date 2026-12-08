@@ -560,8 +560,26 @@ export default function CreditNoteNew() {
                 </table>
               </div>
 
-              {/* Totals */}
-              <div className="flex justify-end p-4 border-t border-gray-200">
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <FormField control={form.control} name="notes" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Internal Notes</FormLabel>
+                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+            </CardContent>
+          </Card>
+
+          {/* Totals — bottom, same placement as Debit Note preview */}
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex justify-end">
                 <div className="w-72 space-y-2 text-sm">
                   <div className="flex justify-between text-gray-600">
                     <span>Subtotal</span>
@@ -583,19 +601,6 @@ export default function CreditNoteNew() {
                   </div>
                 </div>
               </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
             </CardContent>
           </Card>
 

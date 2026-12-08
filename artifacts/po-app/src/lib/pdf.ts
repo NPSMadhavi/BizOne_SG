@@ -1651,14 +1651,13 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   const qtBillingOtRate = Number(String(qtBillingRates[1]?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
 
   const qtIsManpower = !!(
-    (qtMd && typeof qtMd === "object" && (
-      qtMd.source || qtMd.otSupplierRate || qtMd.customerRate || qtMd.supplierRate || qtMd.weekdayOtRate
+    qtMd && typeof qtMd === "object" && (
+      qtMd.otSupplierRate || qtMd.customerRate || qtMd.supplierRate || qtMd.weekdayOtRate
+      || qtMd.designation || qtMd.workerNames || qtMd.employeeNames
       || qtBillingNormalRate > 0 || qtBillingOtRate > 0 || qtBillingRates.length > 0
-    )) ||
-    String((qt as any).qtNumber || "").startsWith("PQ") ||
-    String((qt as any).poNumber || "").startsWith("PO") ||
-    String((qt as any).soNumber || "").startsWith("SO") ||
-    (Array.isArray(qt.items) && qt.items.some((it: any) => it.uom?.toLowerCase?.() === "hourly" || /hour/i.test(it.uom || "")))
+      || (qtMd.source === "supplier" && (qtMd.workers || qtMd.hours || qtMd.billingType))
+      || qtMd.source === "customer"
+    )
   );
 
   const qtGstFallback =
@@ -2939,21 +2938,23 @@ export async function generateBalanceSheet_PDF(
 
   drawAccountingHeader(doc, logo, "BALANCE SHEET", `As at: ${fmtDate(asOf)}`, balanced ? "Status: Balanced ✓" : "Status: Out of balance", info);
 
-  const fmtBsAmt = (n: number) => {
+  const fmtBsAmt = (n: number, normal: "dr" | "cr" = "dr") => {
     const abs = Math.abs(n); const s = fmtNum(abs);
-    return n < 0 ? `(${s})` : s;
+    if (Math.abs(n) < 0.005) return "0.00";
+    const tag = n >= 0 ? (normal === "dr" ? "Dr" : "Cr") : (normal === "dr" ? "Cr" : "Dr");
+    return `${s} ${tag}`;
   };
 
   // Build a single combined table with section labels
   const tableHeaders = ["Code", "Description", "Amount (SGD)"];
   const tableBody: any[][] = [];
 
-  const addSection = (label: string, rows: BSPDFAccount[], subtotalLabel: string, subtotal: number, isGrand = false) => {
+  const addSection = (label: string, rows: BSPDFAccount[], subtotalLabel: string, subtotal: number, normal: "dr" | "cr", isGrand = false) => {
     tableBody.push([label, "", ""]);
     rows.filter(r => Math.abs(r.amount) > 0.005).forEach(r => {
-      tableBody.push([r.code, r.name, fmtBsAmt(r.amount)]);
+      tableBody.push([r.code, r.name, fmtBsAmt(r.amount, normal)]);
     });
-    tableBody.push(["", isGrand ? subtotalLabel.toUpperCase() : subtotalLabel, fmtBsAmt(subtotal)]);
+    tableBody.push(["", isGrand ? subtotalLabel.toUpperCase() : subtotalLabel, fmtBsAmt(subtotal, normal)]);
   };
 
   const isNonCurrentOrFixedAsset = (a: any) =>
@@ -2970,23 +2971,23 @@ export async function generateBalanceSheet_PDF(
   const ncLiab = liabilities.filter(a => a.subType === "non_current_liability");
 
   tableBody.push(["ASSETS", "", ""]);
-  addSection("Non-Current Assets", ncAssets, "Total Non-Current Assets", ncAssets.reduce((s, a) => s + a.amount, 0));
-  addSection("Current Assets", curAssets, "Total Current Assets", curAssets.reduce((s, a) => s + a.amount, 0));
-  tableBody.push(["", "TOTAL ASSETS", fmtBsAmt(totalAssets)]);
+  addSection("Non-Current Assets", ncAssets, "Total Non-Current Assets", ncAssets.reduce((s, a) => s + a.amount, 0), "dr");
+  addSection("Current Assets", curAssets, "Total Current Assets", curAssets.reduce((s, a) => s + a.amount, 0), "dr");
+  tableBody.push(["", "TOTAL ASSETS", fmtBsAmt(totalAssets, "dr")]);
 
   tableBody.push(["", "", ""]);
-  tableBody.push(["LIABILITIES & EQUITY", "", ""]);
-  addSection("Current Liabilities", curLiab, "Total Current Liabilities", curLiab.reduce((s, a) => s + a.amount, 0));
-  addSection("Non-Current Liabilities", ncLiab, "Total Non-Current Liabilities", ncLiab.reduce((s, a) => s + a.amount, 0));
-  tableBody.push(["", "Total Liabilities", fmtBsAmt(totalLiabilities)]);
+  tableBody.push(["EQUITY & LIABILITIES", "", ""]);
+  addSection("Current Liabilities", curLiab, "Total Current Liabilities", curLiab.reduce((s, a) => s + a.amount, 0), "cr");
+  addSection("Non-Current Liabilities", ncLiab, "Total Non-Current Liabilities", ncLiab.reduce((s, a) => s + a.amount, 0), "cr");
+  tableBody.push(["", "Total Liabilities", fmtBsAmt(totalLiabilities, "cr")]);
 
   tableBody.push(["Equity", "", ""]);
   equity.filter(e => Math.abs(e.amount) > 0.005).forEach(e => {
-    tableBody.push([e.code, e.name, fmtBsAmt(e.amount)]);
+    tableBody.push([e.code, e.name, fmtBsAmt(e.amount, "cr")]);
   });
-  tableBody.push(["", "Retained Earnings (P&L)", fmtBsAmt(retainedEarnings)]);
-  tableBody.push(["", "Total Equity", fmtBsAmt(totalEquity)]);
-  tableBody.push(["", "TOTAL LIABILITIES & EQUITY", fmtBsAmt(totalLiabilitiesAndEquity)]);
+  tableBody.push(["", "Profit/(Loss) for the Period", fmtBsAmt(retainedEarnings, "cr")]);
+  tableBody.push(["", "Total Equity", fmtBsAmt(totalEquity, "cr")]);
+  tableBody.push(["", "TOTAL EQUITY & LIABILITIES", fmtBsAmt(totalLiabilitiesAndEquity, "cr")]);
 
   const totalLEIdx = tableBody.length - 1;
   const totalAssetsIdx = tableBody.findIndex(r => r[1] === "TOTAL ASSETS");
@@ -3258,28 +3259,33 @@ export async function generateProfitLoss_PDF(
   drawAccountingHeader(doc, logo, "PROFIT & LOSS", `Period: ${periodStr}`, "", info);
 
   const tableBody: any[][] = [];
-  const fmtBs = (n: number) => { const s = fmtNum(Math.abs(n)); return n < 0 ? `(${s})` : s; };
-
-  const addGroup = (label: string, rows: PnlPDFAccount[], subtotalLabel: string, subtotal: number) => {
-    tableBody.push([`— ${label.toUpperCase()} —`, "", ""]);
-    rows.forEach(r => tableBody.push([r.code, r.name, fmtBs(r.amount)]));
-    if (rows.length === 0) tableBody.push(["", "No entries", "—"]);
-    tableBody.push(["", subtotalLabel, fmtBs(subtotal)]);
+  const fmtPl = (n: number, normal: "dr" | "cr" = "cr") => {
+    const s = fmtNum(Math.abs(n));
+    if (Math.abs(n) < 0.005) return `0.00 ${normal === "dr" ? "Dr" : "Cr"}`;
+    const tag = n >= 0 ? (normal === "dr" ? "Dr" : "Cr") : (normal === "dr" ? "Cr" : "Dr");
+    return `$${s} ${tag}`;
   };
 
-  addGroup("Revenue", [...data.revenue, ...data.otherIncome], "Total Revenue", data.totalRevenue);
-  addGroup("Cost of Sales", data.costOfSales, "Total Cost of Sales", data.totalCostOfSales);
+  const addGroup = (label: string, rows: PnlPDFAccount[], subtotalLabel: string, subtotal: number, normal: "dr" | "cr") => {
+    tableBody.push([`— ${label.toUpperCase()} —`, "", ""]);
+    rows.forEach(r => tableBody.push([r.code, r.name, fmtPl(r.amount, normal)]));
+    if (rows.length === 0) tableBody.push(["", "No entries", "—"]);
+    tableBody.push(["", subtotalLabel, fmtPl(subtotal, normal)]);
+  };
+
+  addGroup("Revenue", [...data.revenue, ...data.otherIncome], "Total Revenue", data.totalRevenue, "cr");
+  addGroup("Cost of Sales", data.costOfSales, "Total Cost of Sales", data.totalCostOfSales, "dr");
 
   // Gross profit separator
-  tableBody.push(["GROSS PROFIT", "", fmtBs(data.grossProfit)]);
+  tableBody.push(["GROSS PROFIT", "", fmtPl(data.grossProfit, "cr")]);
 
-  addGroup("Operating Expenses", data.operatingExpenses, "Total Operating Expenses", data.totalOperatingExpenses);
-  tableBody.push(["OPERATING PROFIT", "", fmtBs(data.operatingProfit)]);
+  addGroup("Operating Expenses", data.operatingExpenses, "Total Operating Expenses", data.totalOperatingExpenses, "dr");
+  tableBody.push(["OPERATING PROFIT", "", fmtPl(data.operatingProfit, "cr")]);
 
   if (Math.abs(data.incomeTax) > 0.005) {
-    tableBody.push(["7300", "Income Tax Expense", fmtBs(data.incomeTax)]);
+    tableBody.push(["7300", "Income Tax Expense", fmtPl(data.incomeTax, "dr")]);
   }
-  tableBody.push([data.netProfit >= 0 ? "NET PROFIT" : "NET LOSS", "", fmtBs(data.netProfit)]);
+  tableBody.push([data.netProfit >= 0 ? "NET PROFIT" : "NET LOSS", "", fmtPl(data.netProfit, "cr")]);
   const netIdx = tableBody.length - 1;
 
   const grossIdx = tableBody.findIndex(r => r[0] === "GROSS PROFIT");
@@ -4015,6 +4021,15 @@ export async function generateCreditNote_PDF(
     return row;
   });
 
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const docDiscount = Number(cn.discountAmount) || 0;
+  const cnTotalsRows = 3 + (docDiscount > 0 ? 1 : 0);
+  const cnBoxH = cnTotalsRows * 7 + 10;
+  const cnNotesH = cn.notes
+    ? 10 + doc.splitTextToSize(String(cn.notes), marginRight - marginLeft - 20).length * 4.5
+    : 0;
+  const cnCombinedH = Math.max(cnBoxH, cnNotesH);
+
   (doc as any).autoTable({
     startY: tableStartY,
     head: [headers],
@@ -4023,42 +4038,52 @@ export async function generateCreditNote_PDF(
     headStyles: { fillColor: [220, 38, 38], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5 },
     bodyStyles: { fontSize: 9 },
     alternateRowStyles: { fillColor: [255, 245, 245] },
-    margin: { left: marginLeft, right: 14, bottom: 40 },
+    margin: { left: marginLeft, right: 14, bottom: FOOTER_RESERVE + cnCombinedH + 8 },
     didDrawPage: () => {},
   });
 
-  const afterTable = (doc as any).lastAutoTable.finalY + 8;
-  const docDiscount = Number(cn.discountAmount) || 0;
-  const valueX = marginRight;
-  const labelX = marginRight - 35;
-  let ty = afterTable;
+  const cnFinalY = (doc as any).lastAutoTable.finalY;
+  let cnTotalsOnNewPage = false;
+  if (cnFinalY + 12 + cnCombinedH + FOOTER_RESERVE > pageHeight) {
+    doc.addPage();
+    cnTotalsOnNewPage = true;
+  }
+  const labelX = 146;
+  const valueX = marginRight - 4;
+  const cnPinnedY = pageHeight - FOOTER_RESERVE - cnCombinedH - 4;
+  const totalsY = cnTotalsOnNewPage ? 20 : Math.max(cnFinalY + 12, cnPinnedY);
 
+  doc.setFillColor(255, 245, 245);
+  doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, cnBoxH, 2, 2, "F");
+
+  let ty = totalsY;
   doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
-  doc.text("Subtotal:", labelX, ty, { align: "right" });
+  doc.text("Subtotal:", labelX, ty);
   doc.text(fmtMoney(cnCurrency, cn.subtotal), valueX, ty, { align: "right" });
   ty += 7;
   if (docDiscount > 0) {
-    doc.text("Discount:", labelX, ty, { align: "right" });
-    doc.text(`- ${fmtMoney(cnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(180, 0, 0);
+    doc.text("Discount:", labelX, ty);
+    doc.text(`-${fmtMoney(cnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(80, 80, 80);
     ty += 7;
   }
-  doc.text(`GST (${Number(cn.taxRate).toFixed(1)}%):`, labelX, ty, { align: "right" });
+  doc.text(`GST (${Number(cn.taxRate).toFixed(1)}%):`, labelX, ty);
   doc.text(fmtMoney(cnCurrency, cn.tax), valueX, ty, { align: "right" });
-  ty += 2;
-  doc.setDrawColor(220, 38, 38); doc.setLineWidth(0.4);
-  doc.line(labelX - 10, ty, marginRight, ty);
-  ty += 5;
-  doc.setFontSize(11); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(220, 38, 38);
-  doc.text("Credit Total:", labelX, ty, { align: "right" });
+  ty += 3;
+  doc.setDrawColor(220, 38, 38); doc.setLineWidth(0.3);
+  doc.line(labelX, ty, marginRight, ty);
+  ty += 7;
+  doc.setFontSize(9.5); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(220, 38, 38);
+  doc.text("Credit Total:", labelX, ty);
   doc.text(fmtMoney(cnCurrency, cn.totalAmount), valueX, ty, { align: "right" });
 
   if (cn.notes) {
-    ty += 14;
     doc.setFontSize(9); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(80, 80, 80);
-    doc.text("Notes:", marginLeft, ty);
+    doc.text("Notes:", marginLeft, totalsY);
     doc.setFont(PDF_FONT, "normal"); doc.setTextColor(60, 60, 60);
-    const noteLines = doc.splitTextToSize(cn.notes, marginRight - marginLeft - 20);
-    doc.text(noteLines, marginLeft + 18, ty);
+    const noteLines = doc.splitTextToSize(String(cn.notes), 120);
+    doc.text(noteLines, marginLeft, totalsY + 5);
   }
 
   buildDocFooter(doc, "Credit Note");
@@ -4164,6 +4189,15 @@ export async function generateDebitNote_PDF(
     return row;
   });
 
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const docDiscount = Number(dn.discountAmount) || 0;
+  const dnTotalsRows = 3 + (docDiscount > 0 ? 1 : 0);
+  const dnBoxH = dnTotalsRows * 7 + 10;
+  const dnNotesH = dn.notes
+    ? 10 + doc.splitTextToSize(String(dn.notes), marginRight - marginLeft - 20).length * 4.5
+    : 0;
+  const dnCombinedH = Math.max(dnBoxH, dnNotesH);
+
   (doc as any).autoTable({
     startY: tableStartY,
     head: [headers],
@@ -4172,42 +4206,52 @@ export async function generateDebitNote_PDF(
     headStyles: { fillColor: [234, 88, 12], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5 },
     bodyStyles: { fontSize: 9 },
     alternateRowStyles: { fillColor: [255, 247, 237] },
-    margin: { left: marginLeft, right: 14, bottom: 40 },
+    margin: { left: marginLeft, right: 14, bottom: FOOTER_RESERVE + dnCombinedH + 8 },
     didDrawPage: () => {},
   });
 
-  const afterTable = (doc as any).lastAutoTable.finalY + 8;
-  const docDiscount = Number(dn.discountAmount) || 0;
-  const valueX = marginRight;
-  const labelX = marginRight - 35;
-  let ty = afterTable;
+  const dnFinalY = (doc as any).lastAutoTable.finalY;
+  let dnTotalsOnNewPage = false;
+  if (dnFinalY + 12 + dnCombinedH + FOOTER_RESERVE > pageHeight) {
+    doc.addPage();
+    dnTotalsOnNewPage = true;
+  }
+  const labelX = 146;
+  const valueX = marginRight - 4;
+  const dnPinnedY = pageHeight - FOOTER_RESERVE - dnCombinedH - 4;
+  const totalsY = dnTotalsOnNewPage ? 20 : Math.max(dnFinalY + 12, dnPinnedY);
 
+  doc.setFillColor(255, 247, 237);
+  doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, dnBoxH, 2, 2, "F");
+
+  let ty = totalsY;
   doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
-  doc.text("Subtotal:", labelX, ty, { align: "right" });
+  doc.text("Subtotal:", labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.subtotal), valueX, ty, { align: "right" });
   ty += 7;
   if (docDiscount > 0) {
-    doc.text("Discount:", labelX, ty, { align: "right" });
-    doc.text(`- ${fmtMoney(dnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(180, 0, 0);
+    doc.text("Discount:", labelX, ty);
+    doc.text(`-${fmtMoney(dnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(80, 80, 80);
     ty += 7;
   }
-  doc.text(`GST (${Number(dn.taxRate).toFixed(1)}%):`, labelX, ty, { align: "right" });
+  doc.text(`GST (${Number(dn.taxRate).toFixed(1)}%):`, labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.tax), valueX, ty, { align: "right" });
-  ty += 2;
-  doc.setDrawColor(234, 88, 12); doc.setLineWidth(0.4);
-  doc.line(labelX - 10, ty, marginRight, ty);
-  ty += 5;
-  doc.setFontSize(11); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(234, 88, 12);
-  doc.text("Debit Total:", labelX, ty, { align: "right" });
+  ty += 3;
+  doc.setDrawColor(234, 88, 12); doc.setLineWidth(0.3);
+  doc.line(labelX, ty, marginRight, ty);
+  ty += 7;
+  doc.setFontSize(9.5); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(234, 88, 12);
+  doc.text("Debit Total:", labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.totalAmount), valueX, ty, { align: "right" });
 
   if (dn.notes) {
-    ty += 14;
     doc.setFontSize(9); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(80, 80, 80);
-    doc.text("Notes:", marginLeft, ty);
+    doc.text("Notes:", marginLeft, totalsY);
     doc.setFont(PDF_FONT, "normal"); doc.setTextColor(60, 60, 60);
-    const noteLines = doc.splitTextToSize(dn.notes, marginRight - marginLeft - 20);
-    doc.text(noteLines, marginLeft + 18, ty);
+    const noteLines = doc.splitTextToSize(String(dn.notes), 120);
+    doc.text(noteLines, marginLeft, totalsY + 5);
   }
 
   buildDocFooter(doc, "Debit Note");

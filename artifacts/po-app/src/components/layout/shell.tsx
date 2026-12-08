@@ -585,7 +585,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     }
   }, [location]);
 
-  // After Transactions / Manpower expand, scroll active module (Tax Invoice, Credit Note, …) into view
+  // Only after a route change: once the matching group auto-opens, bring the
+  // active nav item into view. Do NOT depend on openGroup / txnBranch — clicking
+  // Core Accounting (or any accordion) must not jump the sidebar scroll.
   React.useEffect(() => {
     if (collapsed) return;
     const id = window.setTimeout(() => {
@@ -593,7 +595,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       if (el) scrollSidebarNavIntoView(el);
     }, 180);
     return () => window.clearTimeout(id);
-  }, [location, openGroup, txnBranch.manpower, txnBranch.general, collapsed]);
+  }, [location, collapsed]);
 
   React.useEffect(() => {
     setMobileOpen(false);
@@ -697,7 +699,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <NavItem
             href="/payroll/ir8a"
             icon={FileText}
-            active={location === "/payroll/ir8a" || location.startsWith("/payroll/ir8a/")}
+            active={
+              (location === "/payroll/ir8a" || location.startsWith("/payroll/ir8a/")) &&
+              !location.startsWith("/payroll/ir8a/employers")
+            }
             inGroup
           >
             IR8A
@@ -1015,7 +1020,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
             Stock Reports
           </NavItem>
         )}
-        {hasModuleAccess("sales_person_wise_report") && (
+        {/* Hidden from sidebar — keep route/module access intact */}
+        {false && hasModuleAccess("sales_person_wise_report") && (
           <NavItem
             href="/inventory/sales-person-wise-report"
             icon={UserCheck}

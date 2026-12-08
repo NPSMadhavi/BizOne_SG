@@ -28,6 +28,7 @@ function TransactionPage({
   const [open, setOpen] = useState(false);
   const [header, setHeader] = useState<any>({});
   const [lines, setLines] = useState<Line[]>([{ stockItemId: "", quantity: "", unitCost: "" }]);
+  const [saving, setSaving] = useState(false);
   const { data: items = [] } = useListStockItems({} as any);
 
   async function load() {
@@ -41,6 +42,8 @@ function TransactionPage({
   const { page, setPage, totalPages, paginatedItems } = usePagination(rows);
 
   async function save() {
+    if (saving) return;
+    setSaving(true);
     try {
       let payload: any;
       if (title.includes("Adjustment")) {
@@ -67,6 +70,7 @@ function TransactionPage({
       setOpen(false); setLines([{ stockItemId: "", quantity: "", unitCost: "" }]); setHeader({});
       load();
     } catch (e: any) { toast({ title: "Error", description: e.message, variant: "destructive" }); }
+    finally { setSaving(false); }
   }
 
   const numCol = title.includes("Issue") ? "ginNumber" : title.includes("Receipt") ? "grnNumber" : "adjustmentNumber";
@@ -162,7 +166,7 @@ function TransactionPage({
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={save}>Save</Button>
+            <Button onClick={save} disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

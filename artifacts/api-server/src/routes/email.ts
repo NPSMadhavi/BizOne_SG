@@ -1,10 +1,11 @@
 import { Router, type Request } from "express";
 import multer from "multer";
-import { db, settingsTable, companiesTable, purchaseOrdersTable } from "@workspace/db";
+import { companyDbContext, db, masterDb, settingsTable, companiesTable, purchaseOrdersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { resolveSmtpSettings, createMailTransporter } from "../lib/smtp.js";
 import { findApprovalByToken } from "../lib/timesheet-approvals-store.js";
+import { openCompanyPool } from "../lib/company-database.js";
 
 const emailUpload = multer({
   storage: multer.memoryStorage(),
@@ -229,7 +230,14 @@ router.post("/send-email", emailUpload.any(), async (req, res): Promise<void> =>
     return;
   }
 
-  const settingsRows = await db.select().from(settingsTable).where(eq(settingsTable.companyId, companyId)).limit(1);
+  // Multer reads the upload outside the company database context, so reopen it here.
+  const tenantPool = await openCompanyPool(companyId);
+  const inCompanyDb = <T>(fn: () => Promise<T>) =>
+    tenantPool ? companyDbContext.run(tenantPool, fn) : fn();
+
+  const settingsRows = await inCompanyDb(() =>
+    db.select().from(settingsTable).where(eq(settingsTable.companyId, companyId)).limit(1),
+  );
   const settings = resolveSmtpSettings(settingsRows[0]);
 
   if (!settings) {
@@ -241,7 +249,7 @@ router.post("/send-email", emailUpload.any(), async (req, res): Promise<void> =>
   let companyName = "RSV Infotech";
   let isSingapore = true;
   if (companyId) {
-    const companyRows = await db.select({ name: companiesTable.name, country: companiesTable.country })
+    const companyRows = await masterDb.select({ name: companiesTable.name, country: companiesTable.country })
       .from(companiesTable)
       .where(eq(companiesTable.id, companyId))
       .limit(1);
@@ -257,11 +265,15 @@ router.post("/send-email", emailUpload.any(), async (req, res): Promise<void> =>
     // If this is a PO email, generate/reuse an ACK token and build the ACK URL
     let ackUrl: string | undefined;
     if (poId) {
-      const [poRow] = await db.select().from(purchaseOrdersTable).where(eq(purchaseOrdersTable.id, poId)).limit(1);
+      const [poRow] = await inCompanyDb(() =>
+        db.select().from(purchaseOrdersTable).where(eq(purchaseOrdersTable.id, poId)).limit(1),
+      );
       if (poRow) {
         const token = (poRow as any).ackToken || randomUUID();
         if (!(poRow as any).ackToken) {
-          await db.update(purchaseOrdersTable).set({ ackToken: token } as any).where(eq(purchaseOrdersTable.id, poId));
+          await inCompanyDb(() =>
+            db.update(purchaseOrdersTable).set({ ackToken: token } as any).where(eq(purchaseOrdersTable.id, poId)),
+          );
         }
         const host = req.get("x-forwarded-host") || req.get("host") || "localhost";
         const proto = req.get("x-forwarded-proto") || "https";

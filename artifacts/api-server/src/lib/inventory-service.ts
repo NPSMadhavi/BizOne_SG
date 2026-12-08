@@ -605,7 +605,7 @@ function classifyMovementQty(
     if (qtyOut > 0) return { ...z, salesReturn: qtyOut };
   }
 
-  // Purchases / inbound receipts
+  // Purchases / inbound receipts (duplicates collapsed before ledger summary)
   if (t === "goods_receipt" || t === "purchase_order" || t === "grn" || t === "vendor_invoice") {
     return { ...z, received: qtyIn > 0 ? qtyIn : qtyOut };
   }

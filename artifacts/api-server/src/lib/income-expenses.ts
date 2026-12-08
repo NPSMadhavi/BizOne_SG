@@ -1,16 +1,51 @@
 /**
- * Income & Expenses — derived only from posted journal entries.
- * Does not invent new postings; GST / BS / transfer / capital / loan principal
- * are excluded from income/expense totals per Singapore bookkeeping rules.
+ * Income & Expenses — cash & bank view from posted journal entries.
+ * Only journals that touch Cash or Bank are included (receivables / payables /
+ * depreciation accruals without cash movement are excluded). GST / BS /
+ * transfer / capital / loan principal stay out of income/expense totals.
  */
 import { db, accountsTable, journalEntriesTable, journalLinesTable } from "@workspace/db";
 import { and, asc, eq, sql } from "drizzle-orm";
 
 const CASH_CODES = new Set(["1000", "1030"]);
 const BANK_CODES = new Set(["1010", "1020"]);
-const CASH_BANK_CODES = new Set([...CASH_CODES, ...BANK_CODES]);
-/** GST control accounts — never income/expense */
+/** GST / AR / AP / inventory — never treated as cash or bank */
+const NON_CASH_BANK_CODES = new Set([
+  "1100", "1110", "1111", "1112", "1113", "1120", "1200", "1300", "1400",
+  "2000", "2010", "2011", "2012", "2013", "2040", "2050",
+]);
 const GST_CODES = new Set(["1110", "1111", "1112", "1113", "2010", "2011", "2012", "2013"]);
+
+type AcctRef = { code: string; name: string; type?: string | null; subType?: string | null };
+
+function isCashAccount(acct: AcctRef | undefined | null): boolean {
+  if (!acct?.code) return false;
+  if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
+  if (CASH_CODES.has(acct.code)) return true;
+  const n = String(acct.name || "");
+  if (/cash\s*at\s*bank|\bbank\b/i.test(n)) return false;
+  return /petty\s*cash|^cash\b|cash\s*(on\s*hand|&|and)\s*cash|cash\s*equivalents/i.test(n);
+}
+
+function isBankAccount(acct: AcctRef | undefined | null): boolean {
+  if (!acct?.code) return false;
+  if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
+  if (BANK_CODES.has(acct.code)) return true;
+  if (isCashAccount(acct)) return false;
+  const n = String(acct.name || "");
+  // Custom bank GL accounts (Bank Reconciliation / Chart of Accounts)
+  if (/cash\s*at\s*bank|\bbank\b|uob|ocbc|dbs|posb|maybank|hsbc|citi|standard\s*chartered|giro|cheque|checking|savings|xxxx|account\s*no/i.test(n)) {
+    return true;
+  }
+  if (/^\d{4,}$/.test(acct.code) && /bank|uob|ocbc|dbs/i.test(n)) return true;
+  // Asset accounts labelled like cash/bank opening balances helper
+  if ((acct.type === "asset" || !acct.type) && /\bbank\b/i.test(n)) return true;
+  return false;
+}
+
+function isCashOrBankAccount(acct: AcctRef | undefined | null): boolean {
+  return isCashAccount(acct) || isBankAccount(acct);
+}
 
 const REF_SOURCE: Record<string, string> = {
   invoice: "Sales Invoice",
@@ -143,10 +178,11 @@ async function loadPostedEntries(companyId: number, fromDate: string | null, toD
 }
 
 async function loadAccounts(companyId: number) {
+  // Include inactive — JE lines may still point at them; dropping them drops cash/bank detection.
   const rows = await db
     .select()
     .from(accountsTable)
-    .where(and(eq(accountsTable.companyId, companyId), eq(accountsTable.isActive, true)));
+    .where(eq(accountsTable.companyId, companyId));
   const byId = new Map(rows.map((a) => [a.id, a]));
   const byCode = new Map(rows.map((a) => [a.code, a]));
   return { rows, byId, byCode };
@@ -154,13 +190,10 @@ async function loadAccounts(companyId: number) {
 
 function isPureCashBankTransfer(
   lines: { accountId: number; debit: string | null; credit: string | null }[],
-  byId: Map<number, { code: string }>,
+  byId: Map<number, AcctRef>,
 ): boolean {
   if (lines.length === 0) return false;
-  return lines.every((l) => {
-    const code = byId.get(l.accountId)?.code;
-    return code && CASH_BANK_CODES.has(code);
-  });
+  return lines.every((l) => isCashOrBankAccount(byId.get(l.accountId)));
 }
 
 export async function buildIncomeExpenseTransactions(
@@ -196,83 +229,149 @@ export async function buildIncomeExpenseTransactions(
 
   for (const entry of entries) {
     const lines = linesByEntry.get(entry.id) || [];
+    // Pure non-cash accruals (depreciation, unpaid invoices, etc.) — no cash movement.
+    if (entry.refType === "asset_depreciation") continue;
     if (isPureCashBankTransfer(lines, byId)) continue;
 
     let hasCash = false;
     let hasBank = false;
+    let cashBankNet = 0; // debit − credit across cash/bank lines (money in > 0)
     for (const l of lines) {
-      const code = byId.get(l.accountId)?.code;
-      if (!code) continue;
-      if (CASH_CODES.has(code)) hasCash = true;
-      if (BANK_CODES.has(code)) hasBank = true;
+      const acct = byId.get(l.accountId);
+      if (!acct) continue;
+      if (isCashAccount(acct)) {
+        hasCash = true;
+        cashBankNet += (parseFloat(l.debit ?? "0") || 0) - (parseFloat(l.credit ?? "0") || 0);
+      } else if (isBankAccount(acct)) {
+        hasBank = true;
+        cashBankNet += (parseFloat(l.debit ?? "0") || 0) - (parseFloat(l.credit ?? "0") || 0);
+      }
     }
     const paymentMethod: IePaymentMethod =
       hasCash && hasBank ? "mixed" : hasCash ? "cash" : hasBank ? "bank" : "accrual";
 
-    for (const l of lines) {
+    // Only journals that actually move Cash / Bank.
+    if (paymentMethod === "accrual" || (!hasCash && !hasBank)) continue;
+    if (Math.abs(cashBankNet) < 0.005) continue;
+
+    // Prefer P&L lines when present (cash sale / cash expense / POS).
+    const pnlLines = lines.filter((l) => {
       const acct = byId.get(l.accountId);
-      if (!acct) continue;
-      if (GST_CODES.has(acct.code)) continue;
-      if (acct.type !== "revenue" && acct.type !== "expense") continue;
+      return acct && (acct.type === "revenue" || acct.type === "expense") && !GST_CODES.has(acct.code);
+    });
 
-      const debit = parseFloat(l.debit ?? "0") || 0;
-      const credit = parseFloat(l.credit ?? "0") || 0;
+    if (pnlLines.length > 0) {
+      for (const l of pnlLines) {
+        const acct = byId.get(l.accountId)!;
+        const debit = parseFloat(l.debit ?? "0") || 0;
+        const credit = parseFloat(l.credit ?? "0") || 0;
 
-      let incomeAmount = 0;
-      let expenseAmount = 0;
-      let transactionType: IeTxnType;
+        let incomeAmount = 0;
+        let expenseAmount = 0;
+        let transactionType: IeTxnType;
 
-      if (acct.type === "revenue") {
-        const net = credit - debit; // credit increases income
-        if (Math.abs(net) < 0.005) continue;
-        if (net >= 0) {
+        if (acct.type === "revenue") {
+          const net = credit - debit;
+          if (Math.abs(net) < 0.005) continue;
           incomeAmount = round2(net);
           transactionType = "income";
         } else {
-          // revenue reversal / credit note → treat as negative income (expense side for display)
-          incomeAmount = round2(net);
-          transactionType = "income";
+          const net = debit - credit;
+          if (Math.abs(net) < 0.005) continue;
+          expenseAmount = round2(net);
+          transactionType = "expense";
         }
-      } else {
-        const net = debit - credit; // debit increases expense
-        if (Math.abs(net) < 0.005) continue;
-        expenseAmount = round2(net);
-        transactionType = "expense";
+
+        const category =
+          transactionType === "income"
+            ? mapIncomeCategory(acct.code, acct.name, acct.subType ?? null)
+            : mapExpenseCategory(acct.code, acct.name, acct.subType ?? null);
+
+        const desc = l.description || entry.description || "";
+        out.push({
+          id: `${entry.id}-${l.id}`,
+          journalEntryId: entry.id,
+          entryDate: String(entry.entryDate).slice(0, 10),
+          reference: entry.refNumber || `JE-${entry.id}`,
+          description: desc,
+          sourceModule: sourceFromRef(entry.refType),
+          party: partyFromDescription(desc, entry.refType || ""),
+          category,
+          categoryCode: acct.code,
+          transactionType,
+          paymentMethod,
+          accountCode: acct.code,
+          accountName: acct.name,
+          incomeAmount,
+          expenseAmount,
+          netAmount: round2(incomeAmount - expenseAmount),
+          status: entry.status || "posted",
+          refType: entry.refType || "manual",
+          refId: entry.refId ?? null,
+        });
       }
-
-      const category =
-        transactionType === "income"
-          ? mapIncomeCategory(acct.code, acct.name, acct.subType)
-          : mapExpenseCategory(acct.code, acct.name, acct.subType);
-
-      const desc = l.description || entry.description || "";
-      const row: IeTransaction = {
-        id: `${entry.id}-${l.id}`,
-        journalEntryId: entry.id,
-        entryDate: String(entry.entryDate).slice(0, 10),
-        reference: entry.refNumber || `JE-${entry.id}`,
-        description: desc,
-        sourceModule: sourceFromRef(entry.refType),
-        party: partyFromDescription(desc, entry.refType || ""),
-        category,
-        categoryCode: acct.code,
-        transactionType,
-        paymentMethod,
-        accountCode: acct.code,
-        accountName: acct.name,
-        incomeAmount,
-        expenseAmount,
-        netAmount: round2(incomeAmount - expenseAmount),
-        status: entry.status || "posted",
-        refType: entry.refType || "manual",
-        refId: entry.refId ?? null,
-      };
-      out.push(row);
+      continue;
     }
+
+    // No P&L lines (AR collection, AP payment, payroll net, bank fees on BS, etc.):
+    // cash-basis — money in = income, money out = expense. Label from largest contra account.
+    let contra: { code: string; name: string; type: string | null; subType: string | null; abs: number } | null = null;
+    for (const l of lines) {
+      const acct = byId.get(l.accountId);
+      if (!acct || isCashOrBankAccount(acct) || GST_CODES.has(acct.code)) continue;
+      const abs = Math.abs((parseFloat(l.debit ?? "0") || 0) - (parseFloat(l.credit ?? "0") || 0));
+      if (!contra || abs > contra.abs) {
+        contra = { code: acct.code, name: acct.name, type: acct.type, subType: acct.subType ?? null, abs };
+      }
+    }
+
+    const moneyIn = cashBankNet > 0;
+    const amount = round2(Math.abs(cashBankNet));
+    const transactionType: IeTxnType = moneyIn ? "income" : "expense";
+    const contraCode = contra?.code || (moneyIn ? "RECV" : "PAY");
+    const contraName = contra?.name || (moneyIn ? "Cash / Bank Receipt" : "Cash / Bank Payment");
+    const category = moneyIn
+      ? (contra?.type === "revenue"
+          ? mapIncomeCategory(contra.code, contra.name, contra.subType)
+          : contra?.code === "1100" || /receivable|debtor/i.test(contraName)
+            ? "Collections (AR)"
+            : "Other Cash Receipts")
+      : (contra?.type === "expense"
+          ? mapExpenseCategory(contra.code, contra.name, contra.subType)
+          : contra?.code === "2000" || /payable|creditor/i.test(contraName)
+            ? "Payments (AP)"
+            : /salary|payroll|cpf/i.test(contraName) || entry.refType === "payroll" || entry.refType === "cpf"
+              ? "Salaries and Wages"
+              : "Other Cash Payments");
+
+    const desc = entry.description || lines.map((l) => l.description).find(Boolean) || "";
+    out.push({
+      id: `${entry.id}-cashbank`,
+      journalEntryId: entry.id,
+      entryDate: String(entry.entryDate).slice(0, 10),
+      reference: entry.refNumber || `JE-${entry.id}`,
+      description: desc || `${moneyIn ? "Receipt" : "Payment"} via ${paymentMethod}`,
+      sourceModule: sourceFromRef(entry.refType),
+      party: partyFromDescription(desc, entry.refType || ""),
+      category,
+      categoryCode: contraCode,
+      transactionType,
+      paymentMethod,
+      accountCode: contraCode,
+      accountName: contraName,
+      incomeAmount: moneyIn ? amount : 0,
+      expenseAmount: moneyIn ? 0 : amount,
+      netAmount: moneyIn ? amount : -amount,
+      status: entry.status || "posted",
+      refType: entry.refType || "manual",
+      refId: entry.refId ?? null,
+    });
   }
 
   const f = filters || {};
   return out.filter((r) => {
+    // Hard rule: cash & bank only (never accrual / receivables / payables)
+    if (r.paymentMethod === "accrual") return false;
     if (f.type && f.type !== "all" && r.transactionType !== f.type) return false;
     if (f.category && f.category !== "all" && r.category !== f.category) return false;
     if (f.paymentMethod && f.paymentMethod !== "all" && r.paymentMethod !== f.paymentMethod) return false;
@@ -298,10 +397,8 @@ export async function buildCashBankFlows(
   openingBalance: number;
   closingBalance: number;
 }> {
-  const { byId, byCode } = await loadAccounts(companyId);
-  const cashBankIds = [...byCode.entries()]
-    .filter(([code]) => CASH_BANK_CODES.has(code))
-    .map(([, a]) => a.id);
+  const { byId, rows } = await loadAccounts(companyId);
+  const cashBankIds = rows.filter((a) => isCashOrBankAccount(a)).map((a) => a.id);
   if (cashBankIds.length === 0) {
     return {
       cashReceived: 0,
@@ -371,19 +468,19 @@ export async function buildCashBankFlows(
       if (isPureCashBankTransfer(lines, byId)) {
         // still affects closing balance but not "income/expense cash flows"
         for (const l of lines) {
-          const code = byId.get(l.accountId)?.code;
-          if (!code || !CASH_BANK_CODES.has(code)) continue;
+          const acct = byId.get(l.accountId);
+          if (!isCashOrBankAccount(acct)) continue;
           periodNet += (parseFloat(l.debit ?? "0") || 0) - (parseFloat(l.credit ?? "0") || 0);
         }
         continue;
       }
       for (const l of lines) {
-        const code = byId.get(l.accountId)?.code;
-        if (!code || !CASH_BANK_CODES.has(code)) continue;
+        const acct = byId.get(l.accountId);
+        if (!isCashOrBankAccount(acct)) continue;
         const debit = parseFloat(l.debit ?? "0") || 0;
         const credit = parseFloat(l.credit ?? "0") || 0;
         periodNet += debit - credit;
-        if (CASH_CODES.has(code)) {
+        if (isCashAccount(acct)) {
           cashReceived += debit;
           cashPayments += credit;
         } else {
@@ -451,10 +548,10 @@ export function summarizeTransactions(txns: IeTransaction[]) {
   const paymentBreakdown = {
     cashIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "cash").reduce((s, t) => s + t.incomeAmount, 0)),
     bankIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "bank").reduce((s, t) => s + t.incomeAmount, 0)),
-    accrualIncome: round2(txns.filter((t) => t.transactionType === "income" && (t.paymentMethod === "accrual" || t.paymentMethod === "mixed")).reduce((s, t) => s + t.incomeAmount, 0)),
+    accrualIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "mixed").reduce((s, t) => s + t.incomeAmount, 0)),
     cashExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "cash").reduce((s, t) => s + t.expenseAmount, 0)),
     bankExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "bank").reduce((s, t) => s + t.expenseAmount, 0)),
-    accrualExpense: round2(txns.filter((t) => t.transactionType === "expense" && (t.paymentMethod === "accrual" || t.paymentMethod === "mixed")).reduce((s, t) => s + t.expenseAmount, 0)),
+    accrualExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "mixed").reduce((s, t) => s + t.expenseAmount, 0)),
   };
 
   return {

@@ -431,7 +431,7 @@ export default function StockItemFormPage() {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const { canManage } = useAuth();
   const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-  const returnTo = searchParams?.get("returnTo") || (typeof window !== "undefined" ? sessionStorage.getItem("bizone_stock_picker_return_url") : null);
+  const returnTo = "/stock";
 
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [customUoms, setCustomUoms] = useState<string[]>(() => loadCustomUoms());
@@ -1028,7 +1028,6 @@ export default function StockItemFormPage() {
       toast({ title: "Error", description: "Item name is required.", variant: "destructive" });
       return;
     }
-
     const levelPricing = flushActiveLevelPricing(form);
     const retailSell = levelPricing.retail?.unitPrice;
     const resolvedUnitPrice =
@@ -1098,21 +1097,9 @@ export default function StockItemFormPage() {
         void queryClient.invalidateQueries({ queryKey: ["stock-item-purchase-prices"] });
         void queryClient.invalidateQueries({ queryKey: ["stock-item-detail"] });
         void queryClient.invalidateQueries({ queryKey: ["stock-items-picker"] });
-
-        // If returned from document picker (Purchase Quotations, PO, Vendor Invoice)
-        const searchParams = new URLSearchParams(window.location.search);
-        const returnTo = searchParams.get("returnTo") || sessionStorage.getItem("bizone_stock_picker_return_url");
-        if (returnTo) {
-          sessionStorage.removeItem("bizone_stock_picker_return_url");
-          const createdItem = created ?? { id: itemId, code: form.code, name: form.name, unitPrice: resolvedUnitPrice, uom: form.uom };
-          sessionStorage.setItem("bizone_just_created_stock_item", JSON.stringify(createdItem));
-          sessionStorage.setItem("bizone_stock_picker_reopen", "true");
-          const sep = returnTo.includes("?") ? "&" : "?";
-          const code = createdItem.code || form.code || "";
-          setLocation(`${returnTo}${sep}createdStockCode=${encodeURIComponent(code)}&createdStockId=${itemId || ""}`);
-          return;
-        }
-
+        sessionStorage.removeItem("bizone_stock_picker_return_url");
+        sessionStorage.removeItem("bizone_stock_picker_reopen");
+        sessionStorage.removeItem("bizone_just_created_stock_item");
         setLocation("/stock");
       },
       onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),

@@ -7,7 +7,7 @@ import { getExchangeRateToSGD, getExchangeRateInfo } from "../lib/exchange-rate.
 import { backfillExpenseJEs } from "../lib/expense-auto-post.js";
 import { backfillAssetDepreciationJEs } from "../lib/asset-depreciation-auto-post.js";
 import { backfillVendorInvoiceJEs, repointManpowerVendorCostOfServices } from "../lib/vendor-invoice-auto-post.js";
-import { backfillPayrollJEs, toIsoDate } from "../lib/payroll-auto-post.js";
+import { backfillPayrollJEs, reconcilePayrollSalaryPayable, toIsoDate } from "../lib/payroll-auto-post.js";
 import { rebuildForeignCurrencyJEs } from "../lib/rebuild-fx-jes.js";
 import { isSingaporeCountry, isIndiaCountry, isAccountingSupportedCountry } from "../lib/singapore.js";
 import { assertPeriodWritable, findFyForDate } from "../lib/financial-year.js";
@@ -429,6 +429,7 @@ router.get("/trial-balance", async (req, res): Promise<void> => {
   await ensureAccountsSeeded(companyId);
   try {
     await hideJournalsForDeletedSources(companyId);
+    await reconcilePayrollSalaryPayable(companyId, req.log);
     await backfillAssetDepreciationJEs(companyId, req.session.userId!);
     // Ensure foreign-currency docs are posted to the ledger in SGD
     await rebuildForeignCurrencyJEs(companyId, req.session.userId!, req.log);

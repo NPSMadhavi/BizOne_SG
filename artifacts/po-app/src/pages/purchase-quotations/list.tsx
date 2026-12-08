@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Link, useLocation } from "wouter";
 import { filterDocsByManpowerScope, isManpowerPath } from "@/lib/doc-manpower";
-import { Search, Plus, MailCheck, CheckCircle2, MoreHorizontal, Eye, Pencil, ShoppingBag, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
+import { Search, Plus, MailCheck, CheckCircle2, MoreHorizontal, Eye, Pencil, ShoppingBag, Receipt, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { fmtDate } from "@/lib/utils";
 import { usePagination } from "@/hooks/use-pagination";
 import { ListPagination } from "@/components/list-pagination";
@@ -281,6 +281,11 @@ export default function PurchaseQuotationList() {
                           ) : (
                             <DropdownMenuItem className="gap-2" disabled>
                               <ShoppingBag className="h-4 w-4"/>Converted to Purchase Order
+                            </DropdownMenuItem>
+                          )}
+                          {["confirmed", "sent"].includes(doc.status) && (
+                            <DropdownMenuItem className="gap-2 text-emerald-700 focus:text-emerald-700" onClick={() => setLocation(`/purchase-quotations/${doc.id}`)}>
+                              <Receipt className="h-4 w-4"/>Convert to Vendor Invoice
                             </DropdownMenuItem>
                           )}
                           <DropdownMenuSeparator/>

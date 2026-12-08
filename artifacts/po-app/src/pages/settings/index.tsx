@@ -201,6 +201,7 @@ export default function Settings() {
   const [rnPO, setRnPO] = useState<RunningNumberConfig>({ prefix: "PO", counter: "0", suffix: "" });
   const [rnPQ, setRnPQ] = useState<RunningNumberConfig>({ prefix: "PQ", counter: "0", suffix: "" });
   const [rnQT, setRnQT] = useState<RunningNumberConfig>({ prefix: "QT", counter: "0", suffix: "" });
+  const [rnSO, setRnSO] = useState<RunningNumberConfig>({ prefix: "SO", counter: "0", suffix: "" });
   const [rnINV, setRnINV] = useState<RunningNumberConfig>({ prefix: "INV", counter: "0", suffix: "" });
   const [rnDO, setRnDO] = useState<RunningNumberConfig>({ prefix: "DO", counter: "0", suffix: "" });
   const [rnGRN, setRnGRN] = useState<RunningNumberConfig>({ prefix: "GRN", counter: "0", suffix: "" });
@@ -290,6 +291,7 @@ export default function Settings() {
       setRnPO({ prefix: (settings as any).poPrefix ?? "PO", counter: String((settings as any).poCounter ?? 0), suffix: (settings as any).poSuffix ?? "" });
       setRnPQ({ prefix: (settings as any).pqPrefix ?? "PQ", counter: String((settings as any).pqCounter ?? 0), suffix: (settings as any).pqSuffix ?? "" });
       setRnQT({ prefix: (settings as any).qtPrefix ?? "QT", counter: String((settings as any).qtCounter ?? 0), suffix: (settings as any).qtSuffix ?? "" });
+      setRnSO({ prefix: (settings as any).soPrefix ?? "SO", counter: String((settings as any).soCounter ?? 0), suffix: (settings as any).soSuffix ?? "" });
       setRnINV({ prefix: (settings as any).invPrefix ?? "INV", counter: String((settings as any).invCounter ?? 0), suffix: (settings as any).invSuffix ?? "" });
       setRnDO({ prefix: (settings as any).doPrefix ?? "DO", counter: String((settings as any).doCounter ?? 0), suffix: (settings as any).doSuffix ?? "" });
       setRnGRN({ prefix: (settings as any).grnPrefix ?? "GRN", counter: String((settings as any).grnCounter ?? 0), suffix: (settings as any).grnSuffix ?? "" });
@@ -404,6 +406,7 @@ export default function Settings() {
           poPrefix: rnPO.prefix, poCounter: parseInt(rnPO.counter) || 0, poSuffix: rnPO.suffix,
           pqPrefix: rnPQ.prefix, pqCounter: parseInt(rnPQ.counter) || 0, pqSuffix: rnPQ.suffix,
           qtPrefix: rnQT.prefix, qtCounter: parseInt(rnQT.counter) || 0, qtSuffix: rnQT.suffix,
+          soPrefix: rnSO.prefix, soCounter: parseInt(rnSO.counter) || 0, soSuffix: rnSO.suffix,
           invPrefix: rnINV.prefix, invCounter: parseInt(rnINV.counter) || 0, invSuffix: rnINV.suffix,
           doPrefix: rnDO.prefix, doCounter: parseInt(rnDO.counter) || 0, doSuffix: rnDO.suffix,
           grnPrefix: rnGRN.prefix, grnCounter: parseInt(rnGRN.counter) || 0, grnSuffix: rnGRN.suffix,
@@ -421,6 +424,7 @@ export default function Settings() {
           depPrefix: rnED.prefix, depCounter: parseInt(rnED.counter) || 0, depSuffix: rnED.suffix,
           tsPrefix: rnTS.prefix, tsCounter: parseInt(rnTS.counter) || 0, tsSuffix: rnTS.suffix,
           empPrefix: rnEMP.prefix, empCounter: parseInt(rnEMP.counter) || 0, empSuffix: rnEMP.suffix,
+          bcPrefix: rnBC.prefix, bcCounter: parseInt(rnBC.counter) || 0, bcSuffix: rnBC.suffix,
         } as any,
       },
       {
@@ -704,21 +708,24 @@ export default function Settings() {
                   {([
                     { label: "Purchase Quotation", state: rnPQ, setter: setRnPQ },
                     { label: "Purchase Order", state: rnPO, setter: setRnPO },
+                    { label: "Vendor Proforma Invoice", state: rnVPI, setter: setRnVPI },
+                    { label: "Goods Receipt Note (PO GRN)", state: rnGRN, setter: setRnGRN },
+                    { label: "Debit Note", state: rnDN, setter: setRnDN },
                     { label: "Quotation", state: rnQT, setter: setRnQT },
+                    { label: "Sales Order", state: rnSO, setter: setRnSO },
+                    { label: "Proforma Invoice", state: rnPI, setter: setRnPI },
                     { label: "Invoice (Tax Invoice)", state: rnINV, setter: setRnINV },
-                    // Hidden running numbers:
-                    // { label: "Delivery Order", state: rnDO, setter: setRnDO },
-                    // { label: "Goods Receipt Note (PO GRN)", state: rnGRN, setter: setRnGRN },
-                    // { label: "Credit Note", state: rnCN, setter: setRnCN },
-                    // { label: "Debit Note", state: rnDN, setter: setRnDN },
-                    // { label: "Proforma Invoice / Vendor PI", state: rnPI, setter: setRnPI },
-                    // { label: "Vendor Proforma Invoice", state: rnVPI, setter: setRnVPI },
+                    { label: "Delivery Order", state: rnDO, setter: setRnDO },
+                    { label: "Credit Note", state: rnCN, setter: setRnCN },
                     { label: "Payment / Project Voucher", state: rnPV, setter: setRnPV },
-                    // { label: "Inventory Goods Receipt (IGR)", state: rnIGR, setter: setRnIGR },
-                    // { label: "Goods Issue Note (GIN)", state: rnGIN, setter: setRnGIN },
-                    // { label: "Stock Adjustment", state: rnSA, setter: setRnSA },
-                    // { label: "Stock Item Code", state: rnSI, setter: setRnSI },
+                    { label: "Inventory Goods Receipt (IGR)", state: rnIGR, setter: setRnIGR },
+                    { label: "Goods Issue Note (GIN)", state: rnGIN, setter: setRnGIN },
+                    { label: "Stock Transfer", state: rnST, setter: setRnST },
+                    { label: "Stock Adjustment", state: rnSA, setter: setRnSA },
+                    { label: "Stock Item Code", state: rnSI, setter: setRnSI },
+                    { label: "Barcode", state: rnBC, setter: setRnBC },
                     { label: "Fixed Asset Tag", state: rnFA, setter: setRnFA },
+                    { label: "Employee Deployment", state: rnED, setter: setRnED },
                     { label: "Timesheet", state: rnTS, setter: setRnTS },
                     { label: "Employee ID", state: rnEMP, setter: setRnEMP },
                   ] as { label: string; state: RunningNumberConfig; setter: (v: RunningNumberConfig) => void }[]).map(({ label, state, setter }) => (

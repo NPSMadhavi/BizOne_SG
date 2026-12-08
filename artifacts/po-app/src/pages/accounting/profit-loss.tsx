@@ -73,6 +73,17 @@ function fmtSGD(n: number) {
   return new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", minimumFractionDigits: 2 }).format(n);
 }
 
+/** Absolute amount + Dr/Cr — no brackets. Income normal Cr, expenses normal Dr. */
+function fmtPlDrCr(n: number, normal: "dr" | "cr" = "cr") {
+  const abs = Math.abs(n);
+  const s = new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", minimumFractionDigits: 2 }).format(abs);
+  if (Math.abs(n) < 0.005) return `${s} ${normal === "dr" ? "Dr" : "Cr"}`;
+  const tag = n >= 0
+    ? (normal === "dr" ? "Dr" : "Cr")
+    : (normal === "dr" ? "Cr" : "Dr");
+  return `${s} ${tag}`;
+}
+
 function fmtDate(d: string | null) {
   if (!d) return "—";
   return new Date(d + "T00:00:00").toLocaleDateString("en-SG", { day: "2-digit", month: "short", year: "numeric" });
@@ -85,12 +96,14 @@ interface RowProps {
   bold?: boolean;
   indent?: boolean;
   highlight?: "green" | "red" | "blue" | "muted";
+  /** Income/profit = cr, expenses/COS = dr */
+  normal?: "dr" | "cr";
   clickable?: boolean;
   isExpanded?: boolean;
   onClick?: () => void;
 }
 
-function PnlRow({ label, code, amount, bold, indent, highlight, clickable, isExpanded, onClick }: RowProps) {
+function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", clickable, isExpanded, onClick }: RowProps) {
   const isZero = Math.abs(amount) < 0.005;
   return (
     <div
@@ -118,13 +131,12 @@ function PnlRow({ label, code, amount, bold, indent, highlight, clickable, isExp
       </div>
       <span className={cn("tabular-nums font-mono text-sm",
         bold && "font-semibold",
-        isZero && !bold ? "text-muted-foreground/50" : "",
-        !isZero && amount < 0 ? "text-red-600" : "",
+        isZero && !bold ? "text-muted-foreground/50" : "text-gray-900",
         highlight === "green" ? "text-emerald-700 font-bold" : "",
         highlight === "red" ? "text-red-700 font-bold" : "",
         highlight === "blue" ? "text-blue-700 font-bold" : "",
       )}>
-        {fmtSGD(amount)}
+        {fmtPlDrCr(amount, normal)}
       </span>
     </div>
   );
@@ -138,11 +150,11 @@ function SectionHeader({ title }: { title: string }) {
   );
 }
 
-function SubtotalRow({ label, amount, highlight }: { label: string; amount: number; highlight?: RowProps["highlight"] }) {
+function SubtotalRow({ label, amount, highlight, normal = "cr" }: { label: string; amount: number; highlight?: RowProps["highlight"]; normal?: "dr" | "cr" }) {
   return (
     <div className="mt-1">
       <Separator className="mb-1" />
-      <PnlRow label={label} amount={amount} bold highlight={highlight} />
+      <PnlRow label={label} amount={amount} bold highlight={highlight} normal={normal} />
     </div>
   );
 }
@@ -319,6 +331,7 @@ export default function ProfitLoss() {
                     label={a.name}
                     amount={a.amount}
                     indent
+                    normal="cr"
                     clickable
                     isExpanded={isExpanded}
                     onClick={() => toggleRow(a.code)}
@@ -401,8 +414,8 @@ export default function ProfitLoss() {
                 </div>
               );
             })}
-            {data.otherIncome.map(a => <PnlRow key={a.code} code={a.code} label={a.name} amount={a.amount} indent />)}
-            <SubtotalRow label="Total Revenue" amount={data.totalRevenue} highlight="muted" />
+            {data.otherIncome.map(a => <PnlRow key={a.code} code={a.code} label={a.name} amount={a.amount} indent normal="cr" />)}
+            <SubtotalRow label="Total Revenue" amount={data.totalRevenue} highlight="muted" normal="cr" />
 
             {(data.costOfSales.length > 0 || true) && (
               <>
@@ -417,6 +430,7 @@ export default function ProfitLoss() {
                             label={a.name}
                             amount={a.amount}
                             indent
+                            normal="dr"
                             clickable
                             isExpanded={isExpanded}
                             onClick={() => toggleRow(a.code)}
@@ -501,13 +515,13 @@ export default function ProfitLoss() {
                     })
                   : <p className="text-xs text-muted-foreground px-8 py-1 italic">No cost of sales recorded</p>
                 }
-                <SubtotalRow label="Total Cost of Sales" amount={data.totalCostOfSales} />
+                <SubtotalRow label="Total Cost of Sales" amount={data.totalCostOfSales} normal="dr" />
               </>
             )}
 
             <div className="pt-2">
               <Separator />
-              <PnlRow label="Gross Profit" amount={data.grossProfit} bold highlight={data.grossProfit >= 0 ? "green" : "red"} />
+              <PnlRow label="Gross Profit" amount={data.grossProfit} bold highlight={data.grossProfit >= 0 ? "green" : "red"} normal="cr" />
             </div>
 
             <SectionHeader title="Less: Operating Expenses" />
@@ -530,6 +544,7 @@ export default function ProfitLoss() {
                         label={a.name}
                         amount={a.amount}
                         indent
+                        normal="dr"
                         clickable
                         isExpanded={isExpanded}
                         onClick={() => toggleRow(a.code)}
@@ -677,17 +692,17 @@ export default function ProfitLoss() {
                 })
               : <p className="text-xs text-muted-foreground px-8 py-1 italic">No operating expenses recorded</p>
             }
-            <SubtotalRow label="Total Operating Expenses" amount={data.totalOperatingExpenses} />
+            <SubtotalRow label="Total Operating Expenses" amount={data.totalOperatingExpenses} normal="dr" />
 
             <div className="pt-2">
               <Separator />
-              <PnlRow label="Operating Profit (EBIT)" amount={data.operatingProfit} bold highlight={data.operatingProfit >= 0 ? "muted" : "red"} />
+              <PnlRow label="Operating Profit (EBIT)" amount={data.operatingProfit} bold highlight={data.operatingProfit >= 0 ? "muted" : "red"} normal="cr" />
             </div>
 
             {data.incomeTax !== 0 && (
               <>
                 <SectionHeader title="Less: Income Tax" />
-                <PnlRow code="7300" label="Income Tax Expense" amount={data.incomeTax} indent />
+                <PnlRow code="7300" label="Income Tax Expense" amount={data.incomeTax} indent normal="dr" />
               </>
             )}
 
@@ -698,6 +713,7 @@ export default function ProfitLoss() {
                 label={data.netProfit >= 0 ? "Net Profit After Tax" : "Net Loss After Tax"}
                 amount={data.netProfit} bold
                 highlight={data.netProfit >= 0 ? "green" : "red"}
+                normal="cr"
               />
             </div>
 

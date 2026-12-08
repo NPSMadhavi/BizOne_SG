@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Trash2, Pencil, Eye, Lock, Mail, ShoppingBag } from "lucide-react";
+import { ArrowLeft, Trash2, Pencil, Eye, Lock, Mail, ShoppingBag, Receipt } from "lucide-react";
 import { fmtDate } from "@/lib/utils";
 import { generatePurchaseQuotation_PDF } from "@/lib/pdf";
 import { PdfPreviewModal, isSentToExternal } from "@/components/pdf-preview-modal";
@@ -77,11 +77,11 @@ export default function PurchaseQuotationView() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: getGetPurchaseQuotationQueryKey(id) }),
         qc.invalidateQueries({ queryKey: getListPurchaseQuotationsQueryKey() }),
-        qc.invalidateQueries({ queryKey: ["vendor-invoices"] }),
+        invalidateDocumentList(qc, "vendor-invoices"),
       ]);
 
       toast({ title: "Vendor Invoice Created", description: `${result.number} created successfully.` });
-      setLocation(`/vendor-invoices/${result.id}`);
+      setLocation(`/vendor-invoices/${result.id}/edit`);
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -210,10 +210,18 @@ export default function PurchaseQuotationView() {
           </Button>
           <Button
             variant="outline"
+            className="gap-2 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+            onClick={handleConvertToVendorInvoice}
+            disabled={!!converting || !canConvert}
+            title={!canConvert ? "Confirm the purchase quotation before converting" : undefined}
+          >
+            {converting === "vendor-invoice" ? <span className="h-4 w-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" /> : <Receipt className="h-4 w-4" />}
+            Convert to Vendor Invoice
+          </Button>
+          <Button
+            variant="outline"
             className="gap-2"
             onClick={() => setLocation(`/purchase-quotations/${id}/edit`)}
-            disabled={(doc as any).status === "sent"}
-            title={(doc as any).status === "sent" ? "Purchase quotation has been sent — editing is disabled" : undefined}
           >
             <Pencil className="h-4 w-4" />Edit
           </Button>
@@ -398,7 +406,7 @@ export default function PurchaseQuotationView() {
           currency: (doc as any).currency || "SGD",
           totalAmount: Number(doc.totalAmount) || 0,
         }}
-        onEdit={(doc as any).status === "sent" ? undefined : () => { setPreviewOpen(false); setLocation(`/purchase-quotations/${id}/edit`); }}
+        onEdit={() => { setPreviewOpen(false); setLocation(`/purchase-quotations/${id}/edit`); }}
         askMarkSentOnClose
         markSentUrl={`/api/purchase-quotations/${id}/mark-sent`}
         onMarkAsSentExternal={async () => {

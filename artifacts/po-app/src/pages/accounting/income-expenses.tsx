@@ -248,6 +248,14 @@ export default function IncomeExpensesPage() {
     staleTime: 30_000,
   });
 
+  // Cash & Bank only — drop accrual / AR / AP / depreciation if API ever returns them
+  const cashBankTxns = useMemo(
+    () => (txnData?.transactions || []).filter((t) =>
+      t.paymentMethod === "cash" || t.paymentMethod === "bank" || t.paymentMethod === "mixed"
+    ),
+    [txnData?.transactions],
+  );
+
   const tabs: { id: Tab; label: string }[] = [
     { id: "dashboard", label: "Dashboard" },
     { id: "transactions", label: "Transactions" },
@@ -293,7 +301,7 @@ export default function IncomeExpensesPage() {
     setPdfLoading(true);
     try {
       const period = { from, to };
-      const txns = txnData?.transactions || [];
+      const txns = cashBankTxns;
       const incomeTx = txns.filter((t) => t.transactionType === "income");
       const expenseTx = txns.filter((t) => t.transactionType === "expense");
 
@@ -638,7 +646,7 @@ export default function IncomeExpensesPage() {
           </div>
 
           <p className="text-xs text-gray-400">
-            {dash.transactionCount} ledger line{dash.transactionCount === 1 ? "" : "s"} · GST excluded · Cash↔Bank transfers excluded · CPF employer only as expense
+            {dash.transactionCount} cash & bank ledger line{dash.transactionCount === 1 ? "" : "s"} · Accrual / receivables / payables excluded · GST excluded · Cash↔Bank transfers excluded
           </p>
         </div>
       )}
@@ -675,10 +683,9 @@ export default function IncomeExpensesPage() {
                 <Select value={methodFilter} onValueChange={setMethodFilter}>
                   <SelectTrigger className="h-8 w-36 text-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="all">All Cash & Bank</SelectItem>
                     <SelectItem value="cash">Cash</SelectItem>
                     <SelectItem value="bank">Bank</SelectItem>
-                    <SelectItem value="accrual">Accrual</SelectItem>
                     <SelectItem value="mixed">Mixed</SelectItem>
                   </SelectContent>
                 </Select>
@@ -704,8 +711,8 @@ export default function IncomeExpensesPage() {
                 variant="outline"
                 size="sm"
                 className="h-8"
-                disabled={!txnData?.transactions.length}
-                onClick={() => exportTransactions(txnData!.transactions, `Income_Expenses_${from}_${to}.csv`)}
+                disabled={!cashBankTxns.length}
+                onClick={() => exportTransactions(cashBankTxns, `Income_Expenses_${from}_${to}.csv`)}
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 mr-1.5" /> Excel
               </Button>
@@ -717,10 +724,10 @@ export default function IncomeExpensesPage() {
             <TxnTable
               rows={
                 tab === "income"
-                  ? (txnData?.transactions || []).filter((t) => t.transactionType === "income")
+                  ? cashBankTxns.filter((t) => t.transactionType === "income")
                   : tab === "expenses"
-                    ? (txnData?.transactions || []).filter((t) => t.transactionType === "expense")
-                    : (txnData?.transactions || [])
+                    ? cashBankTxns.filter((t) => t.transactionType === "expense")
+                    : cashBankTxns
               }
               showIncome={tab !== "expenses"}
               showExpense={tab !== "income"}
@@ -846,13 +853,13 @@ export default function IncomeExpensesPage() {
                 <p className="text-xs text-gray-500 mb-1">Income</p>
                 <p className="text-xs text-gray-600">Cash <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.cashIncome || 0)}</span></p>
                 <p className="text-xs text-gray-600">Bank <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.bankIncome || 0)}</span></p>
-                <p className="text-xs text-gray-600">Accrual/Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualIncome || 0)}</span></p>
+                <p className="text-xs text-gray-600">Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualIncome || 0)}</span></p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 mb-1">Expenses</p>
                 <p className="text-xs text-gray-600">Cash <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.cashExpense || 0)}</span></p>
                 <p className="text-xs text-gray-600">Bank <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.bankExpense || 0)}</span></p>
-                <p className="text-xs text-gray-600">Accrual/Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualExpense || 0)}</span></p>
+                <p className="text-xs text-gray-600">Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualExpense || 0)}</span></p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 mb-1">Cash & Bank movements</p>
@@ -876,7 +883,7 @@ function TxnTable({
   showExpense: boolean;
 }) {
   if (rows.length === 0) {
-    return <div className="text-center py-14 text-sm text-gray-400 border border-dashed rounded-lg">No transactions in this period.</div>;
+    return <div className="text-center py-14 text-sm text-gray-400 border border-dashed rounded-lg">No cash or bank transactions in this period.</div>;
   }
   return (
     <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">

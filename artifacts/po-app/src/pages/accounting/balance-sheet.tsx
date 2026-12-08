@@ -24,10 +24,15 @@ interface BSData {
   balanced: boolean;
 }
 
-function fmtAmt(n: number) {
+/** Absolute amount + Dr/Cr — no brackets (assets normal Dr, liabilities/equity normal Cr). */
+function fmtAmt(n: number, normal: "dr" | "cr" = "dr") {
   const abs = Math.abs(n);
   const s = new Intl.NumberFormat("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs);
-  return n < 0 ? `(${s})` : s;
+  if (Math.abs(n) < 0.005) return "0.00";
+  const tag = n >= 0
+    ? (normal === "dr" ? "Dr" : "Cr")
+    : (normal === "dr" ? "Cr" : "Dr");
+  return `${s} ${tag}`;
 }
 function fmtDate(d: string) {
   return new Date(d + "T00:00:00").toLocaleDateString("en-SG", { day: "2-digit", month: "long", year: "numeric" });
@@ -81,6 +86,8 @@ interface SectionProps {
   subtotalLabel: string;
   subtotal: number;
   isGrandTotal?: boolean;
+  /** Normal balance side for Dr/Cr display (assets = dr, liabilities/equity = cr). */
+  normal?: "dr" | "cr";
   expandedRows?: Record<string, boolean>;
   onToggleRow?: (row: AcctLine) => void;
   isRowClickable?: (row: AcctLine) => boolean;
@@ -94,6 +101,7 @@ function Section({
   subtotalLabel,
   subtotal,
   isGrandTotal,
+  normal = "dr",
   expandedRows = {},
   onToggleRow,
   isRowClickable,
@@ -138,7 +146,7 @@ function Section({
                   />
                 )}
               </span>
-              <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", r.amount < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(r.amount)}</span>
+              <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(r.amount, normal)}</span>
             </div>
             {isExpanded && renderExpandedRow && (
               <div className="bg-slate-50/80 p-3 border-t border-gray-200 animate-in fade-in duration-200">
@@ -151,19 +159,19 @@ function Section({
       {active.length === 0 && <div className="px-5 py-3 text-xs text-gray-300 italic pl-[4.5rem]">No entries</div>}
       <div className={cn("flex items-baseline justify-between px-5 py-3", isGrandTotal ? "bg-gray-900 text-white" : "bg-gray-50 border-t border-gray-200")}>
         <span className={cn("text-xs font-bold uppercase tracking-wider", isGrandTotal ? "text-gray-300" : "text-gray-500")}>{subtotalLabel}</span>
-        <span className={cn("font-mono tabular-nums shrink-0 ml-6", isGrandTotal ? "text-white text-base font-bold" : subtotal < 0 ? "text-red-600 text-sm font-semibold" : "text-gray-900 text-sm font-semibold")}>
-          {fmtAmt(subtotal)}
+        <span className={cn("font-mono tabular-nums shrink-0 ml-6", isGrandTotal ? "text-white text-base font-bold" : "text-gray-900 text-sm font-semibold")}>
+          {fmtAmt(subtotal, normal)}
         </span>
       </div>
     </>
   );
 }
 
-function SubtotalBar({ label, amount }: { label: string; amount: number }) {
+function SubtotalBar({ label, amount, normal = "cr" }: { label: string; amount: number; normal?: "dr" | "cr" }) {
   return (
     <div className="flex items-baseline justify-between px-5 py-2.5 bg-gray-100 border-t-2 border-gray-200">
       <span className="text-xs font-bold uppercase tracking-wider text-gray-500">{label}</span>
-      <span className={cn("font-mono text-sm font-semibold tabular-nums ml-6", amount < 0 ? "text-red-600" : "text-gray-900")}>{fmtAmt(amount)}</span>
+      <span className="font-mono text-sm font-semibold tabular-nums ml-6 text-gray-900">{fmtAmt(amount, normal)}</span>
     </div>
   );
 }
@@ -379,7 +387,7 @@ export default function BalanceSheetPage() {
         </div>
         <div className="flex items-end gap-4 flex-wrap">
           {data && (
-            <span className={cn("text-xs font-semibold px-2.5 py-1 rounded border mb-0.5", data.balanced ? "border-green-200 text-green-700 bg-green-50" : "border-red-200 text-red-700 bg-red-50")}>
+            <span className={cn("text-xs font-semibold px-2.5 py-1 rounded border mb-0.5", data.balanced ? "border-green-200 text-green-700 bg-green-50" : "border-amber-200 text-amber-800 bg-amber-50")}>
               {data.balanced ? "Balanced ✓" : "Out of balance"}
             </span>
           )}
@@ -454,8 +462,8 @@ export default function BalanceSheetPage() {
         <>
           <p className="text-xs text-gray-400">As at {fmtDate(data.asOf)} · All amounts in SGD · Accounts with zero balance are hidden.</p>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
               <div className="px-5 py-3 border-b border-gray-200 bg-white">
                 <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Assets</h2>
               </div>
@@ -564,18 +572,18 @@ export default function BalanceSheetPage() {
                 isRowClickable={() => true}
                 renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />}
               />
-              <Section rows={[]} subtotalLabel="Total Assets" subtotal={data.totalAssets} isGrandTotal />
             </div>
 
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
               <div className="px-5 py-3 border-b border-gray-200 bg-white">
-                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Liabilities &amp; Equity</h2>
+                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Equity &amp; Liabilities</h2>
               </div>
               <Section
                 groupLabel="Current Liabilities"
                 rows={curLiab}
                 subtotalLabel="Total Current Liabilities"
                 subtotal={curLiab.reduce((s, a) => s + a.amount, 0)}
+                normal="cr"
                 expandedRows={expandedRows}
                 onToggleRow={(r) => toggleRow(r.code)}
                 isRowClickable={() => true}
@@ -871,12 +879,13 @@ export default function BalanceSheetPage() {
                 rows={ncLiab}
                 subtotalLabel="Total Non-Current Liabilities"
                 subtotal={ncLiab.reduce((s, a) => s + a.amount, 0)}
+                normal="cr"
                 expandedRows={expandedRows}
                 onToggleRow={(r) => toggleRow(r.code)}
                 isRowClickable={() => true}
                 renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />}
               />
-              <SubtotalBar label="Total Liabilities" amount={data.totalLiabilities} />
+              <SubtotalBar label="Total Liabilities" amount={data.totalLiabilities} normal="cr" />
 
               <GroupLabel label="Equity" />
               {data.equity.filter(e => Math.abs(e.amount) > 0.005).map(e => {
@@ -892,7 +901,7 @@ export default function BalanceSheetPage() {
                         <span className={cn(open && "text-blue-700 font-medium")}>{e.name}</span>
                         <ChevronDown className={cn("h-3.5 w-3.5 text-gray-400 transition-transform", open && "rotate-180 text-blue-600")} />
                       </span>
-                      <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", e.amount < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(e.amount)}</span>
+                      <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(e.amount, "cr")}</span>
                     </div>
                     {open && (
                       <div className="bg-slate-50/80 border-t border-gray-200">
@@ -904,21 +913,30 @@ export default function BalanceSheetPage() {
               })}
               <div className="flex items-baseline justify-between px-5 py-2 border-b border-gray-100 hover:bg-gray-50/60">
                 <span className="flex items-baseline gap-3 text-sm text-gray-500 italic">
-                  <span className="w-10 shrink-0" />Retained Earnings
+                  <span className="w-10 shrink-0" />Profit/(Loss) for the Period (from Profit &amp; Loss)
                 </span>
-                <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", data.retainedEarnings < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(data.retainedEarnings)}</span>
+                <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(data.retainedEarnings, "cr")}</span>
               </div>
-              <SubtotalBar label="Total Equity" amount={data.totalEquity} />
+              <SubtotalBar label="Total Equity" amount={data.totalEquity} normal="cr" />
+            </div>
+          </div>
 
-              <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900">
-                <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Liabilities &amp; Equity</span>
-                <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity)}</span>
-              </div>
+          {/* Both grand totals on one shared row so they sit exactly level */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Assets</span>
+              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalAssets, "dr")}</span>
+            </div>
+            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Equity &amp; Liabilities</span>
+              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity, "cr")}</span>
             </div>
           </div>
 
           {!data.balanced && (
-            <p className="text-xs text-red-500">Difference: {fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.</p>
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+              Difference: {fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.
+            </p>
           )}
         </>
       )}

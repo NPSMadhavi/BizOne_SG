@@ -1122,19 +1122,22 @@ async function buildReportData(
       if (!item && !st && !led) continue;
 
       const opening = Number(led?.opening) || 0;
-      // Purchase = purchases − purchase returns; Sales = sales + sales returns
-      const purchase = Number(led?.received) || 0;
       const sales = Number(led?.issued) || 0;
       const adjust =
         (Number(led?.adjustedIn) || 0) -
         (Number(led?.adjustedOut) || 0) +
         (Number(led?.transferredIn) || 0) -
         (Number(led?.transferredOut) || 0);
-      // Prefer API closing (accounts for return direction); fall back to O+P−S+A
-      const closingRaw = led?.closing != null
-        ? Number(led.closing)
-        : opening + purchase - sales + adjust;
+      // Closing always follows warehouse_stock — same source Tax Invoice checks.
+      const warehouseClosing = st != null ? Number(st.quantity) || 0 : null;
+      const closingRaw = warehouseClosing != null
+        ? warehouseClosing
+        : (led?.closing != null
+          ? Number(led.closing)
+          : opening + (Number(led?.received) || 0) - sales + adjust);
       const closing = Math.round(closingRaw * 1000) / 1000;
+      // Purchase Qty derived from live closing so report never shows double of invoice stock.
+      const purchase = Math.round((closing - opening + sales - adjust) * 1000) / 1000;
       const unitCost = Number(st?.unitPrice ?? item?.unitPrice ?? 0) || 0;
 
       if (

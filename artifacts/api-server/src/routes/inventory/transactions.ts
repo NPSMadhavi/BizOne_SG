@@ -17,6 +17,7 @@ import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { logAudit } from "../../lib/audit";
 import { nextDocNumber } from "../../lib/running-numbers.js";
 import { applyMovement, assertSufficientStock, getLedgerSummary, getWarehouseBalance, getWarehouseStockSummary, resolveWarehouseId } from "../../lib/inventory-service";
+import { collapseDuplicatePurchaseReceipts } from "../../lib/purchase-stock-once.js";
 
 const router: IRouter = Router();
 
@@ -943,6 +944,11 @@ router.get("/inventory/movements", async (req, res) => {
 
 router.get("/inventory/ledger", async (req, res) => {
   const ctx = requireSession(req, res); if (!ctx) return;
+  try {
+    await collapseDuplicatePurchaseReceipts(ctx.companyId);
+  } catch {
+    // Stock summary still loads if cleanup cannot run.
+  }
   const summary = await getLedgerSummary(ctx.companyId, {
     warehouseId: req.query.warehouseId ? parseInt(String(req.query.warehouseId)) : undefined,
     stockItemId: req.query.stockItemId ? parseInt(String(req.query.stockItemId)) : undefined,

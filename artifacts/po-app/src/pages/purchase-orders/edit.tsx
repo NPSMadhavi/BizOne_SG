@@ -340,8 +340,13 @@ export default function PurchaseOrderEdit() {
       warehouseName: (item as any).warehouseName || undefined,
     }));
 
+    // After email (sent) / confirmed: keep status — forcing draft reverses stock / blocks save when GRN exists
+    const saveStatus =
+      values.status === "sent" || values.status === "confirmed" || values.status === "cancelled"
+        ? values.status
+        : "draft";
     updateMutation.mutate(
-      { id, data: (() => { const payload: any = { ...values, status: "draft", items: itemsWithAmount, customerId: values.customerId ?? undefined, ...attachment.payload }; payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
+      { id, data: (() => { const payload: any = { ...values, status: saveStatus, items: itemsWithAmount, customerId: values.customerId ?? undefined, ...attachment.payload }; payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
       if (isManpower && payload.manpowerDetails && typeof payload.manpowerDetails === "object") {
         payload.manpowerDetails.source = payload.manpowerDetails.source || "supplier";
         payload.manpowerDetails.poDate = payload.issueDate || payload.manpowerDetails.poDate || "";
@@ -354,7 +359,7 @@ export default function PurchaseOrderEdit() {
               : old,
           );
           await invalidateDocumentList(queryClient, "purchase-orders");
-          toast({ title: "Draft saved." });
+          toast({ title: saveStatus === "draft" ? "Draft saved." : "Changes saved." });
           setLocation("/purchase-orders");
         },
         onError: (error: any) => {
@@ -405,8 +410,9 @@ export default function PurchaseOrderEdit() {
       warehouseId: Number((i as any).warehouseId) > 0 ? Number((i as any).warehouseId) : undefined,
       warehouseName: (i as any).warehouseName || undefined,
     }));
+    const previewStatus = values.status === "sent" ? "sent" : "confirmed";
     updateMutation.mutate(
-      { id, data: (() => { const payload: any = { ...values, status: "confirmed", items: itemsWithAmount, customerId: values.customerId ?? undefined, ...attachment.payload }; payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
+      { id, data: (() => { const payload: any = { ...values, status: previewStatus, items: itemsWithAmount, customerId: values.customerId ?? undefined, ...attachment.payload }; payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
       if (isManpower && payload.manpowerDetails && typeof payload.manpowerDetails === "object") {
         payload.manpowerDetails.source = payload.manpowerDetails.source || "supplier";
         payload.manpowerDetails.poDate = payload.issueDate || payload.manpowerDetails.poDate || "";
@@ -762,6 +768,7 @@ export default function PurchaseOrderEdit() {
                       >
                         <option value="draft">Draft</option>
                         <option value="confirmed">Confirmed</option>
+                        <option value="sent">Sent</option>
                         <option value="cancelled">Cancelled</option>
                       </select>
                       <FormMessage />
@@ -1080,7 +1087,7 @@ export default function PurchaseOrderEdit() {
  disabled={updateMutation.isPending}
  onClick={form.handleSubmit(onSubmit, onFormInvalid)}
             >
-              {updateMutation.isPending ? "Saving..." : <><Save className="h-4 w-4" />Save as Draft</>}
+              {updateMutation.isPending ? "Saving..." : <><Save className="h-4 w-4" />Save Changes</>}
             </Button>
             <Button
  type="button"

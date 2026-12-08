@@ -263,8 +263,7 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
         vendorInvoiceId: doc.id,
         piNumber: doc.piNumber,
         items: normalizedItems,
-        // Always post VI qty into warehouse / Item Master (never skip).
-        skipBecauseOfPo: false,
+        poIds: doc.poIds,
         userId,
       });
     } catch (stockErr: any) {
@@ -399,8 +398,7 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
         vendorInvoiceId: id,
         piNumber: updated.piNumber,
         items: (updated.items as any[]) || [],
-        // Always post VI qty into warehouse / Item Master (never skip).
-        skipBecauseOfPo: false,
+        poIds: updated.poIds,
         userId: req.session.userId,
       });
     } catch (stockErr: any) {
