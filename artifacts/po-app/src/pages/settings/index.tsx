@@ -8,13 +8,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode } from "lucide-react";
+import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot } from "lucide-react";
+import { AiAssistantSettings } from "@/pages/settings/ai-assistant-settings";
 import { Badge } from "@/components/ui/badge";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { Switch } from "@/components/ui/switch";
 import { useGetSettings, useUpdateSettings, getGetSettingsQueryKey, useListCompanies, getListCompaniesQueryKey, getGetMeQueryKey } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+import { useSearch } from "wouter";
+import { SETTINGS_TABS } from "@/lib/veda-page-sections";
 
 type RunningNumberConfig = {
   prefix: string;
@@ -40,6 +43,25 @@ export default function Settings() {
   const { user, logout, isAdmin, selectedCompany } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  // The open tab follows the address (/settings?tab=ai-assistant), so a link or the assistant
+  // ("open AI assistant settings") can open a tab directly. Admin-only tabs fall back to Tax.
+  const search = useSearch();
+  const tabFromUrl = (() => {
+    const wanted = new URLSearchParams(search).get("tab");
+    const known = SETTINGS_TABS.find((t) => t.value === wanted);
+    return known && (!known.adminOnly || isAdmin) ? known.value : null;
+  })();
+  const [activeTab, setActiveTab] = useState<string>(tabFromUrl || "tax");
+  useEffect(() => {
+    if (tabFromUrl) setActiveTab(tabFromUrl);
+  }, [tabFromUrl]);
+  const changeTab = (value: string) => {
+    setActiveTab(value);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", value);
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params.toString()}`);
+  };
 
   const [gstInput, setGstInput] = useState<string>("");
   const [gstEditing, setGstEditing] = useState(false);
@@ -531,7 +553,7 @@ export default function Settings() {
         </div>
       )}
 
-      <Tabs defaultValue="tax">
+      <Tabs value={activeTab} onValueChange={changeTab}>
         <TabsList className="w-full justify-start border-b rounded-none bg-transparent h-auto p-0 mb-6 gap-0">
           <TabsTrigger
             value="tax"
@@ -593,6 +615,13 @@ export default function Settings() {
               Maintenance
             </TabsTrigger>
           )}
+          <TabsTrigger
+            value="ai-assistant"
+            className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 pb-3 pt-1 text-sm font-medium gap-2"
+          >
+            <Bot className="h-4 w-4" />
+            AI Assistant
+          </TabsTrigger>
           <TabsTrigger
             value="letters"
             className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 pb-3 pt-1 text-sm font-medium gap-2"
@@ -1575,6 +1604,10 @@ export default function Settings() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="ai-assistant">
+          <AiAssistantSettings />
         </TabsContent>
 
         {/* ACCOUNT */}

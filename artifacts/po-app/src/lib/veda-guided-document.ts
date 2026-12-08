@@ -1,5 +1,5 @@
 import { dispatchVedaFormFill } from "@/hooks/useVedaFormFill";
-import { sanitizeGuidedAnswer } from "@/lib/veda-optimistic-fill";
+import { isGuidedPacingRequest, pacingReply, sanitizeGuidedAnswer } from "@/lib/veda-optimistic-fill";
 import { isAffirmativeOrSave } from "@/lib/veda-guided-sales-order";
 
 export type GuidedDocParty = "customer" | "vendor";
@@ -484,6 +484,8 @@ export async function applyGuidedDocumentAnswer(
 ): Promise<{ ok: boolean; nextAsk: string; filled?: Record<string, unknown>; done?: boolean }> {
   const answer = sanitizeGuidedAnswer(rawAnswer);
   if (!answer) return { ok: false, nextAsk: currentDocQuestion(session) };
+  // "Ask the inputs 1 by 1" is how to fill the form, not a value.
+  if (isGuidedPacingRequest(answer)) return { ok: true, nextAsk: pacingReply(currentDocQuestion(session)) };
 
   if (session.awaitingSave) {
     if (isAffirmativeOrSave(answer)) {

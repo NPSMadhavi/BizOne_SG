@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { lazy, Suspense, useEffect } from "react";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
+import { AiAssistantProvider } from "@/contexts/ai-assistant-context";
 import { DateRangeProvider } from "@/contexts/date-range-context";
 import { TxnModeProvider } from "@/contexts/txn-mode-context";
 import { hasPosChannelAccess, POS_CHANNEL_MODULES, type AppModule } from "@/contexts/auth-modules";
@@ -759,13 +760,15 @@ function App() {
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
           <AuthProvider>
-            <DateRangeProvider>
-              <TxnModeProvider>
-                <MaintenanceGuard>
-                  <Router />
-                </MaintenanceGuard>
-              </TxnModeProvider>
-            </DateRangeProvider>
+            <AiAssistantProvider>
+              <DateRangeProvider>
+                <TxnModeProvider>
+                  <MaintenanceGuard>
+                    <Router />
+                  </MaintenanceGuard>
+                </TxnModeProvider>
+              </DateRangeProvider>
+            </AiAssistantProvider>
           </AuthProvider>
         </WouterRouter>
         <Toaster />

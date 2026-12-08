@@ -56,7 +56,7 @@ export function openRecordRequest(q: string): { entity: string; ident: string; m
   if (!entity) return null;
   const mode: "view" | "edit" = /^edit$/i.test(m[1]) || /\b(?:in\s+edit\s+mode|for\s+editing)\b/i.test(m[3]) ? "edit" : "view";
   let ident = m[3]
-    .replace(/^(?:with\s+(?:the\s+)?)?(?:(?:employee\s+)?(?:id|code|number|no\.?|#)\s*(?:is\s+|of\s+|=\s*)?|named\s+|called\s+)/i, "")
+    .replace(/^(?:with\s+(?:the\s+)?)?(?:(?:employee\s+)?(?:(?:id|code|number|no)\b\.?|#)\s*(?:is\s+|of\s+|=\s*)?|named\s+|called\s+)/i, "")
     .replace(/(?:\s+(?:profile|details?|record|page|in\s+(?:view|edit)\s+mode|for\s+editing|please|now))+$/i, "")
     .replace(/['\u2019]s$/i, "")
     .trim();
@@ -320,10 +320,13 @@ export async function tryDeterministicReadTurn(
       if (!access.allowed) return { text: access.error, tools: [] };
       let id = focus.id;
       let name = focus.name;
-      if (!id) {
-        const query = name || (targetEntity === "customers" ? "Acme" : "A");
-        const search: any = await executeSearchRecords(query, targetEntity, auth.companyId, auth);
-        const hit = search?.matches?.[0];
+      // Only a name from the conversation may be looked up — never a made-up placeholder,
+      // and only when it points at exactly one record.
+      if (!id && name) {
+        const search: any = await executeSearchRecords(name, targetEntity, auth.companyId, auth);
+        const hits: any[] = search?.matches || [];
+        const exact = hits.filter((h) => String(h.name || "").trim().toLowerCase() === name.trim().toLowerCase());
+        const hit = exact.length === 1 ? exact[0] : hits.length === 1 ? hits[0] : null;
         if (hit) {
           id = Number(hit.id);
           name = String(hit.name || name);

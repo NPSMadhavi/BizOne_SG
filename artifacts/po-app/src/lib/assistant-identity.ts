@@ -1,0 +1,255 @@
+export type VoiceAccessMode = "standard" | "personal" | "restricted";
+
+export type AssistantIdentity = {
+  agentName: string;
+  /** What wakes the assistant, e.g. "Hey Veda". Empty means "Hey <agentName>". */
+  wakeWord?: string;
+  aliases: string[];
+  speakingVoice: string;
+  voiceAccessMode: VoiceAccessMode;
+  continuousListening: boolean;
+  allowInterruptions: boolean;
+  /** Someone in this company has a voice learnt by the server's speaker recognition. */
+  hasEnrolledVoices?: boolean;
+};
+
+const VEDA_ALIASES = [
+  "veda", "veeda", "vida", "vita", "veta", "veja", "beda", "vetta", "weda", "weeder",
+  "veeder", "vader", "vedaah", "vedaa", "vedas", "vedha", "veyda", "veida", "vada", "wada",
+  // A soft, once-said "Veda" often comes back as these.
+  "beeda", "bheda", "wayda",
+];
+
+/** Ordinary words a quiet "Veda" is heard as: a wake only when said on their own. */
+const VEDA_BARE_ONLY_RE = /^(?:(?:hey|hi|hello|ok|okay)\s+)?(?:weather|whether|wait\s+a)(?:\s+(?:weather|whether))*$/i;
+
+export const DEFAULT_ASSISTANT: AssistantIdentity = {
+  agentName: "Veda",
+  wakeWord: "",
+  aliases: [],
+  speakingVoice: "",
+  voiceAccessMode: "standard",
+  continuousListening: true,
+  allowInterruptions: true,
+  hasEnrolledVoices: false,
+};
+
+let current: AssistantIdentity = { ...DEFAULT_ASSISTANT };
+
+export function getAssistantIdentity(): AssistantIdentity {
+  return current;
+}
+
+export function getAssistantName(): string {
+  return current.agentName || "Veda";
+}
+
+export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | undefined): AssistantIdentity {
+  const name = sanitizeName(next?.agentName) || "Veda";
+  current = {
+    agentName: name,
+    wakeWord: sanitizeName(next?.wakeWord).slice(0, 60),
+    aliases: sanitizeAliases(next?.aliases, name),
+    speakingVoice: String(next?.speakingVoice || "").slice(0, 80),
+    voiceAccessMode: normalizeMode(next?.voiceAccessMode),
+    continuousListening: next?.continuousListening !== false,
+    allowInterruptions: next?.allowInterruptions !== false,
+    // GET /api/ai-assistant lists speakers; a config-only update keeps what we knew.
+    hasEnrolledVoices: Array.isArray((next as any)?.speakers)
+      ? (next as any).speakers.length > 0
+      : typeof next?.hasEnrolledVoices === "boolean" ? next.hasEnrolledVoices : Boolean(current.hasEnrolledVoices),
+  };
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("ai-assistant-config", { detail: current }));
+  }
+  return current;
+}
+
+export function sanitizeName(value: unknown): string {
+  const name = String(value || "").replace(/[^\p{L}\p{N} '\-]/gu, "").replace(/\s+/g, " ").trim();
+  return name.slice(0, 40);
+}
+
+function sanitizeAliases(value: unknown, name: string): string[] {
+  const list = Array.isArray(value) ? value : String(value || "").split(",");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    const alias = sanitizeName(item).toLowerCase();
+    if (!alias || alias === name.toLowerCase() || seen.has(alias)) continue;
+    seen.add(alias);
+    out.push(alias);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function normalizeMode(value: unknown): VoiceAccessMode {
+  return value === "personal" || value === "restricted" ? value : "standard";
+}
+
+function escapeRe(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function expandTerm(term: string): string[] {
+  const spaced = term.toLowerCase().replace(/[-_]/g, " ").replace(/\s+/g, " ").trim();
+  const tight = spaced.replace(/\s+/g, "");
+  return [...new Set([spaced, tight])].filter((item) => item.length >= 2);
+}
+
+/** The wake word shown in settings: the saved one, or "Hey <name>". */
+export function displayWakeWord(identity: AssistantIdentity = current): string {
+  return (identity.wakeWord || "").trim() || `Hey ${identity.agentName || "Veda"}`;
+}
+
+/** "Hey Jarvis" → "jarvis": the greeting part is optional when speaking. */
+function wakeWordCore(wakeWord: string | undefined): string {
+  return String(wakeWord || "").toLowerCase().replace(/^(?:(?:hey|hi|hello|ok|okay|yo|oye)\s+)+/, "").trim();
+}
+
+export function wakeTerms(identity: AssistantIdentity = current): string[] {
+  const name = identity.agentName.toLowerCase();
+  const terms = new Set<string>(expandTerm(name));
+  const core = wakeWordCore(identity.wakeWord);
+  if (core) for (const term of expandTerm(core)) terms.add(term);
+  for (const alias of identity.aliases) {
+    for (const term of expandTerm(alias)) terms.add(term);
+  }
+  if (name === "veda") {
+    for (const alias of VEDA_ALIASES) terms.add(alias);
+    terms.add("agent");
+    terms.add("assistant");
+  }
+  return [...terms];
+}
+
+function wakePattern(identity: AssistantIdentity = current): RegExp {
+  const terms = wakeTerms(identity).map(escapeRe).sort((a, b) => b.length - a.length);
+  const body = terms.join("|");
+  return new RegExp(`\\b(?:hey|hi|hello|ok|okay|yo|oye)?\\s*(?:${body})\\b`, "i");
+}
+
+/**
+ * Rough sound of a word, so recognition spellings of one name compare equal:
+ * "maya" / "maaya" / "maia" / "mayya" → "maia"; "nova" / "noeva" stay close.
+ */
+export function soundKey(word: string): string {
+  return String(word || "")
+    .toLowerCase()
+    .replace(/[^a-z]/g, "")
+    .replace(/ph/g, "f")
+    .replace(/w/g, "v")
+    .replace(/y/g, "i")
+    .replace(/(?<=[^aeiou])h|h$/g, "")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const keep = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = keep;
+    }
+  }
+  return row[b.length];
+}
+
+function consonants(key: string): string {
+  return key.replace(/[aeiou]/g, "");
+}
+
+const GREETING_WORD = /^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh)$/;
+
+/**
+ * Speech recognition spells a custom name many ways ("maya" → "mayaa", "maia", "maa ya"). At the
+ * very start of what was said (after "hey"/"ok"), accept a word — or two words run together —
+ * that sounds like the name or wake word. Only at the start, so a sentence that merely contains
+ * a similar word does not wake her. Returns how many words were the name, or 0.
+ */
+function fuzzyWakeAtStart(words: string[], identity: AssistantIdentity): { at: number; len: number } | null {
+  const targets = [identity.agentName, wakeWordCore(identity.wakeWord), ...identity.aliases]
+    .map((t) => soundKey(t.replace(/\s+/g, "")))
+    .filter((k) => k.length >= 3);
+  if (!targets.length) return null;
+  let at = 0;
+  while (at < words.length && at < 2 && GREETING_WORD.test(words[at])) at++;
+  for (const len of [1, 2]) {
+    if (at + len > words.length) continue;
+    const heard = soundKey(words.slice(at, at + len).join(""));
+    if (heard.length < 3) continue;
+    for (const target of targets) {
+      if (heard === target) return { at, len };
+      // One word may differ from a longer name by one vowel ("veeda", "nuva") — same consonants,
+      // not shorter ("may" is not "maya", "mary" is not "maya").
+      if (len === 1 && target.length >= 4 && heard.length >= target.length
+        && consonants(heard) === consonants(target) && editDistance(heard, target) <= 1) return { at, len };
+    }
+  }
+  return null;
+}
+
+/** Wake word anywhere in the sentence. Remainder is the command. */
+export function matchAssistantWake(raw: string, identity: AssistantIdentity = current): { hit: boolean; followOn?: string } {
+  const t = String(raw || "").toLowerCase().replace(/[-_]/g, " ").replace(/[^\w\s']/g, " ").replace(/\s+/g, " ").trim();
+  if (!t) return { hit: false };
+  if (identity.agentName.toLowerCase() === "veda" && VEDA_BARE_ONLY_RE.test(t)) return { hit: true };
+  const re = wakePattern(identity);
+  if (!re.test(t)) {
+    const words = t.split(" ");
+    const fuzzy = fuzzyWakeAtStart(words, identity);
+    if (!fuzzy) return { hit: false };
+    const follow = words.slice(fuzzy.at + fuzzy.len).join(" ").replace(/^(?:please|um|uh)\s+/, "").trim();
+    return { hit: true, followOn: follow.length > 1 ? follow : undefined };
+  }
+  re.lastIndex = 0;
+  let follow = t.replace(wakePattern(identity), " ").replace(/\s+/g, " ").trim();
+  follow = follow.replace(/^(hey|hi|hello|ok|okay|please|um|uh|yo|oye)\s+/i, "").trim();
+  const names = wakeTerms(identity).join("|");
+  follow = follow.replace(new RegExp(`^(?:${names})\\s+`, "i"), "").trim();
+  return { hit: true, followOn: follow.length > 1 ? follow : undefined };
+}
+
+/**
+ * For command matching only: the company's assistant name and its aliases become "veda", the
+ * word every built-in voice/command pattern listens for ("close Nova", "Nova stop",
+ * "Nova, open invoices"). What the user sees and hears keeps the real name.
+ */
+export function canonicalAssistantText(raw: string, identity: AssistantIdentity = current): string {
+  const text = String(raw || "");
+  const core = wakeWordCore(identity.wakeWord);
+  if (!text || (identity.agentName.trim().toLowerCase() === "veda" && (!core || core === "veda"))) return text;
+  const terms = [identity.agentName, ...identity.aliases, core]
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+    .sort((a, b) => b.length - a.length)
+    .map((t) => escapeRe(t).replace(/[-_\s]+/g, "[-_\\s]*"));
+  if (!terms.length) return text;
+  const name = `(?:${terms.join("|")})(?![\\p{L}\\p{N}])`;
+  // Only where the user is addressing her: at the start ("Nova, open invoices", "hey Nova",
+  // "Nova Nova") and right after stop/close ("close Nova", "stop Nova"). Inside a sentence the
+  // name is data — "open customer Nova Tech" must keep "Nova".
+  const lead = new RegExp(`^(\\s*(?:(?:hey|hi|hello|ok|okay|yo|oye|please)[,\\s]+)*)${name}`, "iu");
+  let out = text;
+  for (let i = 0; i < 3 && lead.test(out); i++) {
+    out = out.replace(lead, "$1veda");
+    // "Nova Nova …": also swap a repeat right after the first
+    const again = new RegExp(`^(\\s*(?:(?:hey|hi|hello|ok|okay|yo|oye|please)[,\\s]+)*(?:veda[,.!?\\s]+)+)${name}`, "iu");
+    if (!again.test(out)) break;
+    out = out.replace(again, "$1veda");
+  }
+  return out.replace(new RegExp(`(\\b(?:stop|close|hide|minimi[sz]e)\\s+)${name}`, "giu"), "$1veda");
+}
+
+export function isAssistantWake(raw: string, identity: AssistantIdentity = current): boolean {
+  return matchAssistantWake(raw, identity).hit;
+}
+
+export function stripAssistantWake(raw: string, identity: AssistantIdentity = current): string {
+  return matchAssistantWake(raw, identity).followOn || "";
+}

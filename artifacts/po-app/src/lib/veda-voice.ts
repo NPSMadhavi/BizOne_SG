@@ -1,4 +1,5 @@
-/** Voice language + TTS voice prefs for Veda (en / te / ta / bn). */
+/** Voice language + TTS voice prefs (en / te / ta / bn). */
+import { getAssistantIdentity, getAssistantName } from "@/lib/assistant-identity";
 
 export type VedaSpeechLang = "en" | "te" | "ta" | "bn";
 
@@ -19,7 +20,15 @@ export function detectSpeechLang(navLang?: string, override?: string | null): Ve
 
 export function getSpeechVoicePrefs(navLang?: string, override?: string | null) {
   const lang = detectSpeechLang(navLang, override);
-  return { lang, ...VOICE_BY_LANG[lang] };
+  const prefs = { lang, ...VOICE_BY_LANG[lang] };
+  // "en-US-female" → "en-US-male" when the company chose a male voice (Settings → AI Assistant).
+  prefs.ttsVoice = `${prefs.ttsVoice.replace(/-(?:fe)?male$/i, "")}-${speakingGender()}`;
+  return prefs;
+}
+
+/** The company's chosen speaking voice: "male" or "female" (Default = female). */
+export function speakingGender(): "male" | "female" {
+  return getAssistantIdentity().speakingVoice === "male" ? "male" : "female";
 }
 
 /** Drop empty / duplicate finals within a short window. */
@@ -48,7 +57,7 @@ export type VoiceConvState =
 
 export function voiceStateLabel(state: VoiceConvState): string {
   switch (state) {
-    case "greeting": return "Veda awake";
+    case "greeting": return `${getAssistantName()} awake`;
     case "listening": return "Listening…";
     case "speech_detected": return "Hearing you…";
     case "transcribing": return "Transcribing…";
