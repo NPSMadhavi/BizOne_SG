@@ -96,7 +96,7 @@ import {
   preloadEntityNames,
 } from "@/lib/veda-stt-names";
 import { markHistoryCleared, useVedaHistorySync } from "@/lib/veda-history-sync";
-import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm, scrollToAskedField } from "@/hooks/useVedaFormFill";
+import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm, scrollToAskedField, showFormDropdown } from "@/hooks/useVedaFormFill";
 import { getActiveVedaForm } from "@/hooks/useVedaForm";
 import { executeVedaRecordAction, queueVedaRecordAction, type VedaRecordMode } from "@/hooks/useVedaActions";
 import { queueVedaFormAction, dispatchVedaFormAction } from "@/hooks/useVedaFormActions";
@@ -5849,6 +5849,9 @@ export function AgentPanel() {
    * Runs before navigation and before a guided answer, so a button command is never typed into a field.
    */
   const runScreenAction = useCallback(async (text: string, signal?: AbortSignal): Promise<{ handled: boolean; message?: string }> => {
+    const dropdown = await showFormDropdown(text);
+    if (dropdown) return { handled: true, message: dropdown };
+
     const afterClick = async (act: NonNullable<ReturnType<typeof findScreenAction>>, res: ReturnType<typeof clickControl>) => {
       if (res.ok && (act.reason === "create" || act.reason === "open-form")) {
         // A pop-up form opened: the page's own guided questions must not fill it.
@@ -5906,7 +5909,7 @@ export function AgentPanel() {
       if (!r.ok) return false;
       const data = await r.json().catch(() => ({ field: null, value: null }));
       if (!data?.field || !data?.value) return false;
-      const applied = applyStructuredFormFill(String(data.field), String(data.value));
+      const applied = await applyStructuredFormFill(String(data.field), String(data.value));
       if (!applied) {
         const fieldList = fields.slice(0, 6).map(f => f.label).join(", ");
         const errMsg = `I couldn't fill "${data.field}". Fields here are: ${fieldList}.`;

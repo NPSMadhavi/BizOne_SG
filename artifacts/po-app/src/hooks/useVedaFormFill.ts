@@ -217,11 +217,21 @@ function applyFields(form: UseFormReturn<any>, fields: Record<string, unknown>) 
 
   Object.entries(normalized).forEach(([key, value]) => {
     if (key === "items" || key === "item" || key === "lineItem" || key === "lineItems") return;
-    const target = key in currentValues ? key : knownByNorm.get(normalizeFieldKey(key));
+    const target = Object.prototype.hasOwnProperty.call(currentValues, key) ? key : knownByNorm.get(normalizeFieldKey(key));
     const isLineItemKey = Array.isArray(currentValues.items) && LINE_ITEM_KEYS.has(key);
-    if (!target && !isLineItemKey) unmatched[key] = value;
+    if (!target) {
+      if (!isLineItemKey) unmatched[key] = value;
+      return;
+    }
+    const control = findControlForKey(target, getVisibleFormInputs(getActiveFormRoot()));
+    if (control && scoreControlForKey(target, control) >= 90
+      && (controlKind(control) === "listbox" || controlKind(control) === "native-select")) {
+      // Resolve spoken option labels through the control so the form receives the stored value.
+      unmatched[target] = value;
+      return;
+    }
     try {
-      form.setValue((target || key) as any, value as any, {
+      form.setValue(target as any, value as any, {
         shouldDirty: true,
         shouldTouch: true,
         shouldValidate: true,
@@ -697,7 +707,6 @@ export function validateAndFormatFieldValue(
   fieldName: string,
   fieldLabel: string,
   rawValue: string,
-  selectOptions?: string[],
 ): { ok: true; value: string } | { ok: false; reason: string } {
   const key = `${fieldName} ${fieldLabel}`.toLowerCase();
   const val = String(rawValue || "").trim();
@@ -721,11 +730,6 @@ export function validateAndFormatFieldValue(
 
   if (/\bcurrency\b/.test(key)) {
     const upper = val.toUpperCase().replace(/[^A-Z]/g, "");
-    if (selectOptions && selectOptions.length > 0) {
-      const hit = selectOptions.find((o) => o.toUpperCase().includes(upper) || upper.includes(o.toUpperCase()));
-      if (!hit) return { ok: false, reason: "Currency not in dropdown" };
-      return { ok: true, value: hit };
-    }
     if (!/^[A-Z]{3}$/.test(upper)) return { ok: false, reason: "Invalid currency code" };
     return { ok: true, value: upper };
   }
@@ -856,12 +860,7 @@ function popupForTrigger(trigger: HTMLElement): HTMLElement | null {
   return popups[popups.length - 1] || null;
 }
 
-/** Open a Radix Select / cmdk combobox and click the matching option, like a person. */
-async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<boolean> {
-  const current = normalizeFieldKey(listboxDisplayValue(trigger));
-  const want = normalizeFieldKey(value);
-  if (want && current && (current === want || current.startsWith(want))) return true; // already chosen
-
+async function openListbox(trigger: HTMLElement): Promise<HTMLElement | null> {
   const isOpen = () => trigger.getAttribute("aria-expanded") === "true";
   if (!isOpen()) {
     trigger.click();
@@ -871,14 +870,25 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
       pressKey(trigger, "Enter");
     }
   }
-  const popup = await waitFor(() => (isOpen() ? popupForTrigger(trigger) : null), 800);
+  return waitFor(() => (isOpen() ? popupForTrigger(trigger) : null), 800);
+}
+
+/** Open a Radix Select / cmdk combobox and click the matching option, like a person. */
+async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<boolean> {
+  const current = normalizeFieldKey(listboxDisplayValue(trigger));
+  if (current && current === normalizeFieldKey(value)) return true;
+
+  const isOpen = () => trigger.getAttribute("aria-expanded") === "true";
+  const bubble = trigger.parentElement?.querySelector<HTMLSelectElement>('select[aria-hidden="true"]');
+  const storedOption = Array.from(bubble?.options || []).find((option) => option.value === value);
+  const popup = await openListbox(trigger);
   if (!popup) return false;
   const options = (await waitFor(() => {
     const found = Array.from(popup.querySelectorAll<HTMLElement>('[role="option"], [cmdk-item]'))
       .filter((o) => o.getAttribute("aria-disabled") !== "true" && !isDataDisabled(o));
     return found.length ? found : null;
   }, 800)) || [];
-  const option = pickOption(options, (o) => o.textContent || "", value);
+  const option = pickOption(options, (o) => o.textContent || "", storedOption?.textContent?.trim() || value);
   if (!option) {
     pressKey(document, "Escape"); // close only the dropdown (Radix closes the top-most layer)
     return false;
@@ -926,10 +936,10 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
   }
 }
 
-export function applyStructuredFormFill(
+export async function applyStructuredFormFill(
   fieldName: string,
   rawValue: string,
-): { field: string; label: string; previousValue: string; newValue: string } | null {
+): Promise<{ field: string; label: string; previousValue: string; newValue: string } | null> {
   if (typeof document === "undefined") return null;
   const root = getActiveFormRoot();
   const match = findControlForKey(fieldName, getVisibleFormInputs(root));
@@ -946,14 +956,15 @@ export function applyStructuredFormFill(
   } catch {}
 
   const label = cleanElementLabel(match) || fieldName;
-  const options = match instanceof HTMLSelectElement
-    ? Array.from(match.options).map((o) => o.value || o.textContent || "").filter(Boolean)
-    : undefined;
-  const check = validateAndFormatFieldValue(fieldName, label, rawValue, options);
+  const kind = controlKind(match);
+  const check = kind === "listbox" || kind === "native-select"
+    ? { ok: true, value: rawValue.trim() }
+    : validateAndFormatFieldValue(fieldName, label, rawValue);
   if (!check.ok) return null;
 
   const previousValue = fieldValueFromDom(match) ?? "";
-  queueVedaFormFill({ [fieldName]: check.value });
+  const report = await fillVisibleDomForm({ [fieldName]: check.value });
+  if (!report.filled.includes(fieldName)) return null;
   console.info("[VEDA-FORM-TARGET]", {
     fieldName,
     label,
@@ -969,6 +980,8 @@ export function applyStructuredFormFill(
  * Veda just asked about a field ("And what's their email address?"): scroll the open form to the
  * empty field her reply names (the last one named wins), so fields lower down come into view.
  */
+let lastAskedControl: HTMLElement | null = null;
+
 export function scrollToAskedField(reply: string): boolean {
   if (typeof document === "undefined" || !reply) return false;
   const text = reply.toLowerCase();
@@ -1000,11 +1013,53 @@ export function scrollToAskedField(reply: string): boolean {
     if (!best || at > best.at || (at === best.at && len > best.len)) best = { el, at, len };
   }
   if (!best) return false;
+  lastAskedControl = best.el;
   const r = best.el.getBoundingClientRect();
   if (r.top < 60 || r.bottom > window.innerHeight - 40) {
     try { best.el.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { /* ignore */ }
   }
   return true;
+}
+
+/** Handle explicit requests to reveal a dropdown before guided answers or navigation. */
+export async function showFormDropdown(command: string): Promise<string | null> {
+  const clean = command.trim().replace(/[.!?]+$/, "").replace(/^(?:(?:veda|please|can you|could you)\s*[, ]\s*)+/i, "");
+  const request = clean.match(/^(?:show(?:\s+me)?|open|expand|click|tap)\s+(?:the\s+)?(?:(.*?)\s+)?drop[\s-]*down(?:\s+(?:for|of|in)\s+(.+))?$/i)
+    || clean.match(/^show(?:\s+me)?\s+(?:the\s+)?(?:options|choices)(?:\s+for\s+(.+))?$/i);
+  if (!request) return null;
+
+  const controls = getVisibleFormInputs(getActiveFormRoot()).filter((el) =>
+    controlKind(el) === "listbox" || controlKind(el) === "native-select");
+  const label = (request[2] || request[1] || "").trim();
+  const focused = controls.find((el) => el === document.activeElement || el.getAttribute("aria-expanded") === "true");
+  const target = label
+    ? findControlForKey(label, controls)
+    : focused || (lastAskedControl && controls.includes(lastAskedControl) ? lastAskedControl : null)
+      || (controls.length === 1 ? controls[0] : null);
+  if (!target) {
+    const labels = [...new Set(controls.map(cleanElementLabel).filter(Boolean))];
+    if (label) return `I couldn't find the ${label} dropdown on this form.`;
+    return labels.length ? `Which dropdown? ${labels.slice(0, 6).join(", ")}.` : "I don't see a dropdown on this form.";
+  }
+
+  const name = cleanElementLabel(target) || label || "dropdown";
+  target.scrollIntoView({ block: "center" });
+  target.focus({ preventScroll: true });
+  if (target instanceof HTMLSelectElement) {
+    try {
+      if (typeof target.showPicker === "function") {
+        target.showPicker();
+        return `Opened ${name}.`;
+      }
+    } catch {
+      // Browsers can require a direct click to open the native picker.
+    }
+    const options = Array.from(target.options)
+      .filter((option) => option.value && !option.matches(":disabled"))
+      .map((option) => option.label);
+    return options.length ? `${name} options: ${options.join(", ")}.` : `${name} has no available options.`;
+  }
+  return await openListbox(target) ? `Opened ${name}.` : `I couldn't open ${name}.`;
 }
 
 export type DomFillReport = { filled: string[]; missed: string[] };
