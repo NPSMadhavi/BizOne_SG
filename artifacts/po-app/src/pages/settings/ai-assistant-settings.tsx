@@ -9,6 +9,7 @@ import {
 import { recordVoiceSample } from "@/lib/voice-sample";
 import { compareVoices } from "@/lib/voice-match";
 import { holdMicrophone } from "@/lib/veda-voice-runtime";
+import { parseVoiceId } from "@/lib/veda-voice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -134,8 +135,9 @@ export function AiAssistantSettings() {
 
   // English voices from the TTS service, female first. "default"/"female"/"male" (older saves)
   // show as the first voice of that gender.
+  // Only ids the server accepts (language-REGION-gender[-name]); other ids could not be saved.
   const voiceOptions = speakingVoices
-    .filter((v) => v.languageCode === "en" && (v.gender === "female" || v.gender === "male"))
+    .filter((v) => v.languageCode === "en" && parseVoiceId(v.voiceId)?.gender === v.gender)
     .sort((a, b) => (a.gender === b.gender ? 0 : a.gender === "female" ? -1 : 1));
   const chosenGender = form.speakingVoice === "male" || /-male(?:-|$)/.test(form.speakingVoice) ? "male" : "female";
   const selectedVoice = voiceOptions.some((v) => v.voiceId === form.speakingVoice)
