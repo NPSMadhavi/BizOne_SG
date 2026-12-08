@@ -29,6 +29,17 @@ export function routeExists(path: string): boolean {
   return routeSet.has(String(path || "").split("?")[0].replace(/\/+$/, "") || "/");
 }
 
+export function matchesAppRoute(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//")) return false;
+  if (routeExists(path)) return true;
+  const parts = path.split(/[?#]/)[0].replace(/\/+$/, "").split("/");
+  return CATALOG_ROUTES.some((route) => {
+    const pattern = route.path.split("/");
+    return pattern.length === parts.length && pattern.every((part, index) =>
+      part.startsWith(":") ? Boolean(parts[index]) : part === parts[index]);
+  });
+}
+
 export function moduleForPath(path: string): string | null {
   const clean = String(path || "").split("?")[0].replace(/\/+$/, "") || "/";
   return CATALOG_ROUTES.find((r) => r.path === clean)?.module || null;

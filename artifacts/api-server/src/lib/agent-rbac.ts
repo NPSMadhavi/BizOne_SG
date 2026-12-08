@@ -392,7 +392,12 @@ export function authorizeTool(
   }
 
   if (name === "navigateTo") {
-    const access = pathAccess(String(args.path || ""));
+    const path = String(args.path || "");
+    if (path.split("?")[0] === "/accounting/income-expenses") {
+      return ["accounting_pl", "accounting_income", "accounting_expenses"].some((module) => hasModuleAccess(auth, module))
+        ? null : { error: "You don't have access to Income & Expenses Reports.", denied: true };
+    }
+    const access = pathAccess(path);
     if (!access) return null;
     if (hasPermission(auth, access.module, access.action)) return null;
     return accessDenied(access.module, true);

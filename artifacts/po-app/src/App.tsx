@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/operations-8june/lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { lazy, Suspense, useEffect } from "react";
+import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
 import { AiAssistantProvider } from "@/contexts/ai-assistant-context";
 import { DateRangeProvider } from "@/contexts/date-range-context";
@@ -369,7 +369,27 @@ function getFirstAccessiblePath(hasModuleAccess: (m: any) => boolean): string {
   return "/dashboard";
 }
 
-function ProtectedRoute({ component: Component, adminOnly = false, module, anyOf }: ProtectedRouteProps) {
+class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section role="alert" className="space-y-3 rounded-lg border bg-white p-6">
+        <h1 className="text-lg font-semibold">This page couldn't load</h1>
+        <button type="button" className="rounded border px-3 py-2" onClick={() => window.location.reload()}>
+          Reload page
+        </button>
+      </section>
+    );
+  }
+}
+
+function ProtectedRoute({ component: Page, adminOnly = false, module, anyOf }: ProtectedRouteProps) {
   const [location] = useLocation();
   const { user, isLoading, isAdmin, selectedCompany, hasModuleAccess } = useAuth();
 
@@ -398,7 +418,7 @@ function ProtectedRoute({ component: Component, adminOnly = false, module, anyOf
 
   if (anyOf && !anyOf.some((m) => hasModuleAccess(m)) && !vedaUnlock) return openAllowedModule();
 
-  return <Component />;
+  return <PageErrorBoundary key={location}><Page /></PageErrorBoundary>;
 }
 
 function PointOfSaleRoute() {

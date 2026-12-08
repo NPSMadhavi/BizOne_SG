@@ -144,6 +144,7 @@ const NAV_KEY_TO_PATH: Record<string, string> = {
   accounting_tb: "/accounting/trial-balance",
   accounting_bs: "/accounting/balance-sheet",
   accounting_pl: "/accounting/profit-loss",
+  accounting_income_expenses: "/accounting/income-expenses",
   accounting_cf: "/accounting/cash-flow",
   accounting_expenses: "/accounting/expenses",
   accounting_income: "/accounting/income",
@@ -3826,7 +3827,9 @@ Current page: ${currentPath || "unknown"}.
 - Stats question → getFinancialStats immediately
 - Never ask "what's the PO/invoice/DO number?" — search for it yourself
 - "Open", "show", "take me to", "edit", "go to" X → IMMEDIATELY call navigateTo with exact route:
-  - Warehouses: /inventory/warehouses (NOT /warehouses)
+  - Warehouses: /inventory/warehouses
+  - Income & Expenses Reports: /accounting/income-expenses (?tab=income, expenses, transactions, or monthly)
+  - Balance Sheet and Profit & Loss: open /accounting/balance-sheet or /accounting/profit-loss. Use the visible account labels for debit/credit amounts and expandable details.
   - Item Master / Stock: /stock
   - Stock Transfer: /inventory/stock-transfer
   - Stock Reports: /inventory/reports

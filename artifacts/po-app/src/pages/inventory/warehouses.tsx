@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
+import { useSearch } from "wouter";
 import { inventoryApi } from "@/lib/inventory-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,8 @@ export default function WarehousesPage() {
   const [rows, setRows] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const query = useSearch();
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editRow, setEditRow] = useState<any>(null);
@@ -71,10 +74,13 @@ export default function WarehousesPage() {
 
   async function load() {
     setLoading(true);
+    setLoadError("");
     try {
-      setRows(await inventoryApi.getWarehouses(search || undefined));
+      const warehouses = await inventoryApi.getWarehouses(search || undefined);
+      if (!Array.isArray(warehouses)) throw new Error("The warehouse list returned an unexpected response.");
+      setRows(warehouses.filter((row) => row && typeof row === "object"));
     } catch (e: any) {
-      toast({ title: "Error", description: e.message, variant: "destructive" });
+      setLoadError(e.message || "The warehouse list could not be loaded.");
     } finally {
       setLoading(false);
     }
@@ -89,6 +95,10 @@ export default function WarehousesPage() {
     setForm({ ...EMPTY });
     setDialogOpen(true);
   }
+
+  useEffect(() => {
+    if (new URLSearchParams(query).get("vedaNew") === "1") openCreate();
+  }, [query]);
 
   function openEdit(row: any) {
     setEditRow(row);
@@ -178,9 +188,7 @@ export default function WarehousesPage() {
     if (!search) return true;
     const q = search.toLowerCase();
     return (
-      r.code.toLowerCase().includes(q) ||
-      r.name.toLowerCase().includes(q) ||
-      (r.city || "").toLowerCase().includes(q)
+      [r.code, r.name, r.city].some((value) => String(value ?? "").toLowerCase().includes(q))
     );
   }), [rows, search]);
 
@@ -210,6 +218,11 @@ export default function WarehousesPage() {
 
         {loading ? (
           <p className="text-[#6B7280]">Loading...</p>
+        ) : loadError ? (
+          <div role="alert" className="space-y-2">
+            <p>{loadError}</p>
+            <Button variant="outline" onClick={load}>Try again</Button>
+          </div>
         ) : filtered.length === 0 ? (
           <div className="py-12 text-center text-[#6B7280]">
             <Warehouse className="mx-auto mb-3 h-10 w-10 opacity-40" />
@@ -249,10 +262,10 @@ export default function WarehousesPage() {
                     </td>
                     <td className="py-3">
                       <div className="flex gap-1">
-                        <Button size="icon" variant="ghost" onClick={() => openEdit(r)}>
+                        <Button size="icon" variant="ghost" aria-label={`Edit warehouse ${r.name || r.code}`} onClick={() => openEdit(r)}>
                           <Pencil className="h-4 w-4" />
                         </Button>
-                        <Button size="icon" variant="ghost" onClick={() => setDeleteId(r.id)}>
+                        <Button size="icon" variant="ghost" aria-label={`Delete warehouse ${r.name || r.code}`} onClick={() => setDeleteId(r.id)}>
                           <Trash2 className="h-4 w-4 text-destructive" />
                         </Button>
                       </div>

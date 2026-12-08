@@ -128,14 +128,15 @@ function getNearestSection(el: HTMLElement): string {
   return "";
 }
 
-function findOpenDialogRoot(): HTMLElement | null {
+export function findOpenDialogRoot(): HTMLElement | null {
   const selectors = [
     '[role="dialog"]:not([aria-hidden="true"]):not([data-state="closed"])',
     '[role="alertdialog"]:not([aria-hidden="true"]):not([data-state="closed"])',
     '[data-radix-popper-content-wrapper]',
     '[role="listbox"]:not([aria-hidden="true"])',
   ];
-  const all = Array.from(document.querySelectorAll<HTMLElement>(selectors.join(","))).filter(isVisible);
+  const all = Array.from(document.querySelectorAll<HTMLElement>(selectors.join(",")))
+    .filter((el) => !el.closest('[data-veda-panel], [data-veda-ignore], [data-state="closed"], [aria-hidden="true"]') && isVisible(el));
   return all.length > 0 ? all[all.length - 1] : null;
 }
 
@@ -162,7 +163,7 @@ export function scanControls(container?: HTMLElement | null): ScannedControl[] {
     document.body;
   const nodes = Array.from(formRoot.querySelectorAll<HTMLElement>(CONTROL_SELECTOR));
   // Also include explicit page-level Save / Cancel / Back controls in <main> outside <form>
-  if (!container && formRoot !== document.body) {
+  if (!container && formRoot !== document.body && formRoot !== findOpenDialogRoot()) {
     const pageActions = Array.from(document.querySelectorAll<HTMLElement>('main button, main a[href]')).filter((el) => {
       if (formRoot.contains(el)) return false;
       const txt = (el.innerText || el.getAttribute("aria-label") || "").trim();

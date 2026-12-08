@@ -1103,6 +1103,11 @@ export function stopVoiceRuntime() {
   setPhase("IDLE", "stop");
 }
 
+export function stopIdleVoiceListening() {
+  _sessionActive = false;
+  pauseRecognition("idle_listening_disabled");
+}
+
 export function enterThinking() {
   setPhase("THINKING");
   // Keep SR alive but ignore results while thinking? Safer to pause to avoid self-noise

@@ -85,16 +85,43 @@ export function splitOpenThenAct(raw: string): { navText: string; actText: strin
 
 const compact = (s: string) => norm(s).replace(/\s+/g, "");
 
+export function handleReportAccountCommand(raw: string): string | null {
+  const text = clean(raw).replace(/[?.!]+$/, "").trim();
+  const expand = text.match(/^(expand|collapse|open|show)\s+(?:the\s+)?(?:details\s+(?:of|for)\s+)?(.+)$/i);
+  const balance = text.match(/^(?:what(?:'s| is)|show(?: me)?|tell me)\s+(?:the\s+)?(?:balance|amount)\s+(?:of|for)\s+(.+)$/i)
+    || text.match(/^is\s+(.+?)\s+(?:a\s+)?debit\s+or\s+credit$/i);
+  const wanted = norm(balance?.[1] || expand?.[2] || "");
+  if (!wanted) return null;
+  const accounts = Array.from(document.querySelectorAll<HTMLElement>("main [data-veda-account]"))
+    .filter((node) => node.getClientRects().length > 0);
+  const exact = accounts.filter((node) => [node.dataset.vedaAccount, node.dataset.vedaAccountCode].some((value) => norm(value || "") === wanted));
+  const matches = exact.length ? exact : accounts.filter((node) => norm(node.dataset.vedaAccount || "").startsWith(`${wanted} `));
+  if (matches.length !== 1) return null;
+  const [account] = matches;
+  const name = account.dataset.vedaAccount;
+  if (balance) {
+    const amount = account.querySelector("[data-veda-account-amount]")?.textContent?.trim()
+      .replace(/\bDr$/i, "debit").replace(/\bCr$/i, "credit");
+    return amount ? `${name} shows ${amount} on this report.` : null;
+  }
+  const expanded = account.getAttribute("aria-expanded");
+  if (expanded === null) return null;
+  const opening = expand?.[1] !== "collapse";
+  if ((expanded === "true") !== opening) account.click();
+  return `${opening ? "Opened" : "Collapsed"} ${name}.`;
+}
+
 /**
  * "open INV-0001", "show Acme", "edit John Tan", "INV 0001 details" while that row is in the table on
  * screen → its link / View (or Edit) button. Only when exactly one row matches.
  */
 function findRowAction(t: string): ScreenAction | null {
-  const m = t.match(/^(?:open|show|view|display|pull\s+up|bring\s+up|edit|go\s+to|see)\s+(?:me\s+)?(?:the\s+)?(?:details?\s+(?:of|for)\s+)?(.+?)(?:['’]s)?(?:\s+(?:details?|record|profile|row|entry))?$/i)
+  const m = t.match(/^(?:open|show|view|display|pull\s+up|bring\s+up|edit|delete|remove|go\s+to|see)\s+(?:me\s+)?(?:the\s+)?(?:details?\s+(?:of|for)\s+)?(.+?)(?:['’]s)?(?:\s+(?:details?|record|profile|row|entry))?$/i)
     || t.match(/^(?:details?\s+(?:of|for)\s+)(.+)$/i)
     || t.match(/^(.+?)\s+(?:details?|record|profile)$/i);
   const wantEdit = /^edit\b/i.test(t);
-  const target = (m ? m[1] : t).replace(/^(?:number|no|id|code)\s+/i, "").trim();
+  const wantDelete = /^(?:delete|remove)\b/i.test(t);
+  const target = (m ? m[1] : t).replace(/^warehouse\s+(?=\S)/i, "").replace(/^(?:number|no|id|code)\s+/i, "").trim();
   if (!target || target.length > 60) return null;
   const isIdLike = /\d/.test(target) && compact(target).length >= 2;
   if (!m && !isIdLike) return null; // a bare name alone could be an answer to a question
@@ -136,11 +163,12 @@ function findRowAction(t: string): ScreenAction | null {
   const label = (b: HTMLElement) => `${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.innerText || ""}`.trim();
   const pick = wantEdit
     ? buttons.find((b) => /\bedit\b/i.test(label(b)))
+    : wantDelete ? buttons.find((b) => /\b(?:delete|remove)\b/i.test(label(b)))
     : buttons.find((b) => /\b(?:view|open|details?)\b/i.test(label(b)))
       || buttons.find((b) => b.tagName === "A" && !/^#?$/.test(b.getAttribute("href") || "") && !/\b(?:delete|remove|deactivate|edit|email|download|print)\b/i.test(label(b)));
   const element = pick || (row.querySelector<HTMLElement>("td a[href]") ?? row);
-  if (wantEdit && !pick) return null;
-  const name = (target.length <= 40 ? target : target.slice(0, 40));
+  if ((wantEdit || wantDelete) && !pick) return null;
+  const name = wantDelete && pick ? label(pick) : target.slice(0, 40);
   return { kind: "click", control: { id: "veda-row", name, element, kind: "row", section: "" }, reason: "row" };
 }
 

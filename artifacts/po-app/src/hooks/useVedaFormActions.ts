@@ -47,6 +47,7 @@ export async function queueVedaFormAction(action: VedaFormAction): Promise<boole
   if (action === "save") {
     const root = getActiveFormRoot();
     if (!root) return false;
+    if (document.querySelector('[role="alertdialog"]:not([aria-hidden="true"]):not([data-state="closed"])')) return false;
     const location = window.location.href;
     await waitForVedaFormFill();
     if (location !== window.location.href || root !== getActiveFormRoot()) return false;

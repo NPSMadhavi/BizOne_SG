@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -206,6 +207,13 @@ export default function IncomeExpensesPage() {
   useFollowWorkingYear(urlLocked.current, (nf, nt) => { setFrom(nf); setTo(nt); });
 
   const [tab, setTab] = useState<Tab>("dashboard");
+  const query = useSearch();
+  useEffect(() => {
+    const requested = new URLSearchParams(query).get("tab");
+    if (requested === "dashboard" || requested === "transactions" || requested === "income" || requested === "expenses" || requested === "monthly") {
+      setTab(requested);
+    }
+  }, [query]);
   const [typeFilter, setTypeFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [methodFilter, setMethodFilter] = useState("all");

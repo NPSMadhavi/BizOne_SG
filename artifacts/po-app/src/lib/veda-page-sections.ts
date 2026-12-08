@@ -34,6 +34,18 @@ type SectionPage = { path: string; names: string[]; param: string; sections: Pag
 
 const SECTION_PAGES: SectionPage[] = [
   { path: "/settings", names: ["settings", "setting", "configuration", "config", "preferences"], param: "tab", sections: SETTINGS_TABS },
+  {
+    path: "/accounting/income-expenses",
+    names: ["income and expenses reports", "income and expenses", "income expenses"],
+    param: "tab",
+    sections: [
+      { value: "dashboard", label: "Dashboard", aliases: ["overview"] },
+      { value: "transactions", label: "Transactions", aliases: ["transactions report"] },
+      { value: "income", label: "Income", aliases: ["income report"], standalone: true },
+      { value: "expenses", label: "Expenses", aliases: ["expenses report", "expense report"], standalone: true },
+      { value: "monthly", label: "Monthly Summary", aliases: ["monthly summary"] },
+    ],
+  },
 ];
 
 const NAV_VERB = /\b(?:open(?:ing)?|go\s*to|goto|navigate(?:\s+to)?|take\s+me\s+to|show(?:\s+me)?|switch\s+to|bring\s+(?:me\s+)?up|launch|visit|view)\b/;
@@ -72,7 +84,7 @@ export function matchSectionCommand(raw: string, opts?: { assistantNames?: strin
     let rest = strip(t.replace(pageRe, " "));
     // "open maya settings" / "maya settings": the assistant's own name means its settings.
     const names = (opts?.assistantNames || []).map(norm).filter((n) => n.length >= 2);
-    if (names.some((n) => rest === n) && hasPage) rest = "ai assistant";
+    if (page.path === "/settings" && names.some((n) => rest === n) && hasPage) rest = "ai assistant";
     if (!rest) continue;
     for (const section of page.sections) {
       if (!section.aliases.includes(rest) && norm(section.label) !== rest) continue;

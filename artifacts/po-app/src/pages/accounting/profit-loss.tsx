@@ -108,6 +108,18 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
   return (
     <div
       onClick={clickable ? onClick : undefined}
+      data-veda-account={label}
+      data-veda-account-code={code}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-label={clickable ? label : undefined}
+      aria-expanded={clickable ? Boolean(isExpanded) : undefined}
+      onKeyDown={clickable ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onClick?.();
+        }
+      } : undefined}
       className={cn("flex items-center justify-between py-1.5 px-2 rounded text-sm transition-colors",
         indent && "pl-8",
         highlight === "green" && "bg-emerald-50",
@@ -129,7 +141,7 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
           />
         )}
       </div>
-      <span className={cn("tabular-nums font-mono text-sm",
+      <span data-veda-account-amount className={cn("tabular-nums font-mono text-sm",
         bold && "font-semibold",
         isZero && !bold ? "text-muted-foreground/50" : "text-gray-900",
         highlight === "green" ? "text-emerald-700 font-bold" : "",

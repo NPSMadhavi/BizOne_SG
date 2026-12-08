@@ -83,6 +83,7 @@ export const NAV_ROUTES: NavRouteEntry[] = [
   { key: "accounting_tb", label: "Trial Balance", path: "/accounting/trial-balance", aliases: ["trial balance", "trail balance", "tb"], module: "accounting_tb", group: "accounting" },
   { key: "accounting_bs", label: "Balance Sheet", path: "/accounting/balance-sheet", aliases: ["balance sheet", "bs"], module: "accounting_bs", group: "accounting" },
   { key: "accounting_pl", label: "Profit and Loss", path: "/accounting/profit-loss", aliases: ["profit and loss", "profit loss", "p and l", "pl", "income statement"], module: "accounting_pl", group: "accounting" },
+  { key: "accounting_income_expenses", label: "Income & Expenses Reports", path: "/accounting/income-expenses", aliases: ["income and expenses reports", "income expenses reports", "income and expense report"], group: "income_expenses" },
   { key: "accounting_cf", label: "Cash Flow", path: "/accounting/cash-flow", aliases: ["cash flow", "cf"], module: "accounting_cf", group: "accounting" },
   { key: "accounting_expenses", label: "Expenses", path: "/accounting/expenses", newPath: "/accounting/expenses/new", aliases: ["expense", "expenses"], module: "accounting_expenses", group: "accounting" },
   { key: "accounting_income", label: "Income", path: "/accounting/income", newPath: "/accounting/income/new", aliases: ["income", "income records"], module: "accounting_income", group: "accounting" },
