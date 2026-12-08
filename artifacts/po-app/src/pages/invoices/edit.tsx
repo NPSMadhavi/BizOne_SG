@@ -39,7 +39,6 @@ import { DirectoryPickerButton } from "@/components/directory-picker-button";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { PdfPreviewModal, SENT_TO_EXTERNAL } from "@/components/pdf-preview-modal";
-import { PORefSelect } from "@/components/po-ref-select";
 import { SalesOrderRefSelect } from "@/components/sales-order-ref-select";
 import { TimesheetRefSelect } from "@/components/timesheet-ref-select";
 import { loadTimesheets, type Timesheet } from "@/pages/manpower/timesheet-store";
@@ -386,7 +385,7 @@ export default function InvoiceEdit() {
         discountAmount: disc,
         soNumber: so.soNumber || raw.trim(),
         soId: Number(so.id) || null,
-        poRefNo: so.manpowerDetails?.customerPoNumber || so.qtNumber || current.poRefNo,
+        poRefNo: current.poRefNo,
         manpowerDetails: {
           ...(current.manpowerDetails as any || {}),
           ...(so.manpowerDetails || {}),
@@ -515,8 +514,6 @@ export default function InvoiceEdit() {
     if (nextItems.length > 0) form.setValue("items", nextItems, { shouldDirty: true, shouldValidate: true });
     if (found.poReference) {
       await loadSalesOrderByRef(found.poReference, { force: true, preserveItems: true });
-      const soMd = form.getValues("manpowerDetails") as any;
-      if (soMd?.customerPoNumber) form.setValue("poRefNo", soMd.customerPoNumber, { shouldDirty: true });
       // Re-apply timesheet billing lines after SO load so OT / Rest / PH stay visible
       if (customerBillingRates.length > 0) {
         form.setValue("manpowerDetails.customerBillingRates", customerBillingRates, { shouldDirty: true });
@@ -978,8 +975,8 @@ export default function InvoiceEdit() {
                     <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl></FormItem>
                 )} />
                 <FormField control={form.control} name="poRefNo" render={({ field }) => (
-                  <FormItem><FormLabel>PO Reference No.</FormLabel>
-                    <FormControl><PORefSelect value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
+                  <FormItem><FormLabel>Customer PO Reference No.</FormLabel>
+                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="soNumber" render={({ field }) => (
                   <FormItem>
@@ -1189,8 +1186,8 @@ export default function InvoiceEdit() {
                 )} />
                 <FormField control={form.control} name="poRefNo" render={({ field }) => (
                   <FormItem>
-                    <FormLabel>PO Reference No.</FormLabel>
-                    <FormControl><PORefSelect value={field.value ?? ""} onChange={field.onChange} /></FormControl>
+                    <FormLabel>Customer PO Reference No.</FormLabel>
+                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />

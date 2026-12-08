@@ -40,7 +40,6 @@ import { DirectoryPickerButton } from "@/components/directory-picker-button";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { PdfPreviewModal, SENT_TO_EXTERNAL } from "@/components/pdf-preview-modal";
-import { PORefSelect } from "@/components/po-ref-select";
 import { SalesOrderRefSelect } from "@/components/sales-order-ref-select";
 import { TimesheetRefSelect } from "@/components/timesheet-ref-select";
 import { loadTimesheets, type Timesheet } from "@/pages/manpower/timesheet-store";
@@ -207,7 +206,7 @@ export default function InvoiceNew() {
     resolver: zodResolver(schema),
     defaultValues: {
       customerName: qtParams.get("customer") || "", customerAddress: "", customerContact: "", customerContactEmail: "",
-      issueDate: getToday(), deliveryDate: "", paymentTerms: "30 Days Net", poRefNo: qtParams.get("qtNumber") || "", soNumber: "", soId: null, timesheetReferenceNo: "", timesheetReferenceId: "", notes: "",
+      issueDate: getToday(), deliveryDate: "", paymentTerms: "30 Days Net", poRefNo: "", soNumber: "", soId: null, timesheetReferenceNo: "", timesheetReferenceId: "", notes: "",
       termsAndConditions: "", deliveryInstructions: "", customerNote: "",
       currency: "SGD",
       tax: 0,
@@ -247,7 +246,7 @@ export default function InvoiceNew() {
       issueDate: getToday(),
       deliveryDate: (sourceQt as any).deliveryDate || "",
       paymentTerms: (sourceQt as any).paymentTerms || "30 Days Net",
-      poRefNo: sourceQt.qtNumber || "",
+      poRefNo: "",
       soNumber: "",
       soId: null,
       timesheetReferenceNo: "",
@@ -512,7 +511,7 @@ export default function InvoiceNew() {
         discountAmount: disc,
         soNumber: so.soNumber || raw.trim(),
         soId: Number(so.id) || null,
-        poRefNo: so.manpowerDetails?.customerPoNumber || so.qtNumber || current.poRefNo,
+        poRefNo: current.poRefNo,
         manpowerDetails: {
           ...(current.manpowerDetails as any || {}),
           ...(so.manpowerDetails || {}),
@@ -684,10 +683,6 @@ export default function InvoiceNew() {
 
     if (found.poReference) {
       await loadSalesOrderByRef(found.poReference, { force: true, preserveItems: true });
-      const soMd = form.getValues("manpowerDetails") as any;
-      if (soMd?.customerPoNumber) {
-        form.setValue("poRefNo", soMd.customerPoNumber, { shouldDirty: true });
-      }
     } else {
       toast({ title: "Timesheet loaded", description: found.timesheetNo });
     }
@@ -1265,8 +1260,8 @@ export default function InvoiceNew() {
                     <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="poRefNo" render={({ field }) => (
-                  <FormItem><FormLabel>PO Reference No.</FormLabel>
-                    <FormControl><PORefSelect value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
+                  <FormItem><FormLabel>Customer PO Reference No.</FormLabel>
+                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="soNumber" render={({ field }) => (
                   <FormItem>
@@ -1468,8 +1463,8 @@ export default function InvoiceNew() {
                 )} />
                 <FormField control={form.control} name="poRefNo" render={({ field }) => (
                   <FormItem>
-                    <FormLabel>PO Reference No.</FormLabel>
-                    <FormControl><PORefSelect value={field.value ?? ""} onChange={field.onChange} /></FormControl>
+                    <FormLabel>Customer PO Reference No.</FormLabel>
+                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />

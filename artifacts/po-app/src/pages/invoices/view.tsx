@@ -635,7 +635,7 @@ export default function InvoiceView() {
           <CardHeader><CardTitle className="text-base">Invoice Details</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-sm">
             {doc.paymentTerms && <div className="flex justify-between"><span className="text-muted-foreground">Payment Terms</span><span>{doc.paymentTerms}</span></div>}
-            {(doc as any).poRefNo && <div className="flex justify-between"><span className="text-muted-foreground">PO Reference</span><span className="font-mono">{(doc as any).poRefNo}</span></div>}
+            {(doc as any).poRefNo && <div className="flex justify-between"><span className="text-muted-foreground">Customer PO Reference No.</span><span className="font-mono">{(doc as any).poRefNo}</span></div>}
             {isManpower && (doc as any).manpowerDetails?.workLocation && <div className="flex justify-between gap-4"><span className="text-muted-foreground">Work Location / Site</span><span className="text-right">{(doc as any).manpowerDetails.workLocation}</span></div>}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Sales Order</span>

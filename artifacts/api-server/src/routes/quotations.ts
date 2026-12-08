@@ -513,7 +513,6 @@ router.post("/quotations/:id/convert", async (req, res): Promise<void> => {
       tax: taxAmt.toFixed(2),
       totalAmount: totalAmount.toFixed(2),
       currency: qt.currency || "SGD",
-      poRefNo: qt.qtNumber,
       status: "draft",
       isPrivate: qt.isPrivate ?? false,
       manpowerDetails: (qt as any).manpowerDetails && typeof (qt as any).manpowerDetails === "object" ? (qt as any).manpowerDetails : null,

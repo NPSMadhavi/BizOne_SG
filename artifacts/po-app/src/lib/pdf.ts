@@ -1995,13 +1995,13 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const logo = await getLogoData(getLogoUrl(company));
   buildDocHeader(doc, logo, options?.titleOverride ?? "TAX INVOICE", inv.invNumber, fmtDate((inv as any).issueDate || inv.createdAt), inv.status, info);
 
-  // Payment Terms + PO Ref — same style as Number / Date (normal, grey, 6 mm apart)
+  // Payment Terms + Customer PO Reference — same style as Number / Date (normal, grey, 6 mm apart)
   doc.setFontSize(9.5);
   doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
   doc.text(`Payment Terms: ${inv.paymentTerms || "Standard"}`, marginRight, 42, { align: "right" });
   const invPoRefNo = (inv as any).poRefNo;
   if (invPoRefNo) {
-    doc.text(`PO Ref No: ${invPoRefNo}`, marginRight, 48, { align: "right" });
+    doc.text(`Customer PO Ref No: ${invPoRefNo}`, marginRight, 48, { align: "right" });
   }
 
   // Bill To (left) + optional Ship To (right, only when different from billing address)
