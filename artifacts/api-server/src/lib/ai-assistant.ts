@@ -134,7 +134,11 @@ export function ensureAiAssistantTables(): Promise<void> {
         detail TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-    `).then(() => undefined);
+    `).then(() => undefined).catch((error: unknown) => {
+      // Let the next request retry initialization after a database failure.
+      ready = null;
+      throw error;
+    });
     ready = pending;
     return pending;
   }
