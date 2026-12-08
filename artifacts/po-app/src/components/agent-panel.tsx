@@ -114,7 +114,7 @@ import {
   parseVisibleOrdinal,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, agentBrainOn } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import {
@@ -2593,7 +2593,13 @@ async function streamChat(
           return;
         }
         if (ev.type === "text" && ev.content) onText(ev.content);
-        if (ev.type === "tool_call" && ev.name) onTool(ev.name);
+        if (ev.type === "tool_call" && ev.name) {
+          onTool(ev.name);
+          // Organizations & Sites page refreshes its lists (it listens for this).
+          if (ev.name === "updateOrganization" || ev.name === "updateSite" || ev.name === "updateSiteLevel") {
+            window.dispatchEvent(new CustomEvent("veda:organizations-changed"));
+          }
+        }
         if (ev.type === "plan" || ev.type === "progress" || ev.type === "verify") onOrchEvent?.(ev);
         if (ev.type === "navigate") {
           onNav(ev.path, ev.prefill, ev.reason || "", ev.key || undefined);
@@ -3388,6 +3394,8 @@ export function AgentPanel() {
   const panelInterrupt = useRef("");
   const lastSpokenWordsRef = useRef<string>("");
   const inFlightRef = useRef(false);
+  /** runTurn (defined further down), so the voice loop can hand a turn to the agent engine. */
+  const runTurnRef = useRef<((text: string, fromVoice?: boolean) => Promise<void>) | null>(null);
   const isSpeakingRef = useRef(false);
   const lastAssistantReplyRef = useRef<string>("");
   const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
@@ -3996,6 +4004,26 @@ export function AgentPanel() {
           logNavTrace({ transcript: command, tool: "closePanel", closedWhat: "veda_panel", dirty: false });
           setOpen(false);
           break;
+        }
+
+        // Agent engine on (VEDA_BRAIN=engine): the model decides this turn, with the whole
+        // conversation, so "change it" after her question means what it meant. No browser shortcuts.
+        if (agentBrainOn() && runTurnRef.current) {
+          setConvState("processing");
+          setConvText("");
+          panelInterrupt.current = "";
+          inFlightRef.current = true;
+          try {
+            await runTurnRef.current(command, true);
+          } finally {
+            inFlightRef.current = false;
+          }
+          // The user talked over her answer: "stop" ends, anything else is the next command.
+          const barge = panelInterrupt.current;
+          panelInterrupt.current = "";
+          if (barge === "stop") break;
+          if (barge) pendingFirst = barge;
+          continue;
         }
 
         const explicitAction = matchExplicitFormAction(command);
@@ -6014,6 +6042,10 @@ export function AgentPanel() {
       return;
     }
 
+    // Agent engine on (VEDA_BRAIN=engine): every message goes to the model with the whole
+    // conversation; none of the browser shortcuts below answer for it. Off: unchanged.
+    const brainTurn = agentBrainOn();
+
     const pendingBack = pendingDiscardBackRef.current;
     pendingDiscardBackRef.current = false;
     const discard = pendingBack && /^(?:yes|yeah|discard|confirm|go ahead|yes discard)[.!]?$/i.test(answerText);
@@ -6025,7 +6057,7 @@ export function AgentPanel() {
       if (fromVoice) await reply(msg);
       return;
     }
-    const explicitAction = discard || isGoBackCommand(answerText) ? null : matchExplicitFormAction(text);
+    const explicitAction = brainTurn || discard || isGoBackCommand(answerText) ? null : matchExplicitFormAction(text);
     if (explicitAction) {
       const uid = Date.now().toString();
       const aid = `asst-${uid}`;
@@ -6096,7 +6128,7 @@ export function AgentPanel() {
 
     // Guided kickoff from quick-nav — skip another navigate short-circuit
     const isGuidedKickoff = /\[The .+ form is now open at /.test(text);
-    if (discard || isGoBackCommand(answerText)) {
+    if (!brainTurn && (discard || isGoBackCommand(answerText))) {
       setInput("");
       const fromPath = resolveAgentPath();
       if (!discard && hasUnsavedFormChanges()) {
@@ -6118,7 +6150,7 @@ export function AgentPanel() {
       return;
     }
 
-    if (isTimesheetDataQuestion(text)) {
+    if (!brainTurn && isTimesheetDataQuestion(text)) {
       const msg = "Timesheets aren't stored on the server yet, so I can't look them up";
       setMessages(p => [...p,
         { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
@@ -6130,7 +6162,7 @@ export function AgentPanel() {
       return;
     }
 
-    if (!isGuidedKickoff && parseVisibleOrdinal(canonicalAssistantText(text))) {
+    if (!brainTurn && !isGuidedKickoff && parseVisibleOrdinal(canonicalAssistantText(text))) {
       const selected = await runScreenAction(text);
       if (selected.handled && selected.message) {
         setMessages(p => [...p,
@@ -6146,7 +6178,7 @@ export function AgentPanel() {
 
     // Record follow-ups ("show me the details", "that customer again", "the currency", "yes, open"):
     // the server reads the verified record and answers with real data.
-    if (!isGuidedKickoff && !guidedEmployeeRef.current && !guidedSalesOrderRef.current && !guidedDocRef.current
+    if (!brainTurn && !isGuidedKickoff && !guidedEmployeeRef.current && !guidedSalesOrderRef.current && !guidedDocRef.current
         && !isGuidedCreatePath(resolveAgentPath())) {
       const lastAsstRec = [...messages].reverse().find(m => m.role === "assistant" && m.content)?.content || "";
       if (isServerRecordTurn(text, lastAsstRec, focusRecordRef.current, resolveAgentPath())) {
@@ -6171,7 +6203,7 @@ export function AgentPanel() {
     }
 
     // Focus-record follow-ups BEFORE navigation / control matching
-    if (!isGuidedKickoff) {
+    if (!brainTurn && !isGuidedKickoff) {
       const lastAsstEarly = [...messages].reverse().find(m => m.role === "assistant" && m.content)?.content || "";
       const followEarly = focusFollowUp(text, lastAsstEarly);
       const selectedEarly = resolveCandidateSelection(text, lastCandidatesRef.current.rows);
@@ -6196,7 +6228,7 @@ export function AgentPanel() {
     }
 
     // A tab inside a page ("open AI assistant", "open settings email").
-    if (!isGuidedKickoff) {
+    if (!brainTurn && !isGuidedKickoff) {
       const section = runSectionNav(text.trim());
       if (section.handled && section.message) {
         setMessages(p => [...p,
@@ -6211,7 +6243,7 @@ export function AgentPanel() {
     }
 
     // Buttons / pop-ups on this screen win over navigation and guided answers.
-    if (!isGuidedKickoff) {
+    if (!brainTurn && !isGuidedKickoff) {
       const screen = await runScreenAction(text.trim());
       if (screen.handled && screen.message) {
         setMessages(p => [...p,
@@ -6226,7 +6258,7 @@ export function AgentPanel() {
     }
 
     // Sidebar menu: open the dropdown and ask which page (list pages only when asked).
-    const folder = isGuidedKickoff ? null : matchSidebarFolder(text.trim());
+    const folder = brainTurn || isGuidedKickoff ? null : matchSidebarFolder(text.trim());
     if (folder) {
       const folderMsg = openSidebarFolder(folder);
       setMessages(p => [...p,
@@ -6239,7 +6271,7 @@ export function AgentPanel() {
       return;
     }
 
-    const quick = isGuidedKickoff ? null : matchQuickNavigate(text.trim());
+    const quick = brainTurn || isGuidedKickoff ? null : matchQuickNavigate(text.trim());
     if (quick) {
       quick.path = resolveAccessiblePath(quick.path, hasModuleAccess);
       const access = checkPathAccess(quick.path, hasModuleAccess);
@@ -6404,7 +6436,7 @@ export function AgentPanel() {
       return;
     }
 
-    if (!isGuidedKickoff && (pendingNavGroupRef.current || looksLikePageNavOnly(text.trim()))) {
+    if (!brainTurn && !isGuidedKickoff && (pendingNavGroupRef.current || looksLikePageNavOnly(text.trim()))) {
       const navRes = resolveNav(text.trim(), { restrictToGroupKey: pendingNavGroupRef.current ?? undefined });
       const navUid = Date.now().toString();
       const navAid = `asst-${navUid}`;
@@ -6486,7 +6518,7 @@ export function AgentPanel() {
     const aid = `asst-${uid}`;
     const agentPath = resolveAgentPath();
 
-    const docViewEdit = matchDocViewEditAction(text, agentPath);
+    const docViewEdit = brainTurn ? null : matchDocViewEditAction(text, agentPath);
     if (docViewEdit) {
       unlockVedaModules();
       navigate(docViewEdit.path);
@@ -6501,7 +6533,7 @@ export function AgentPanel() {
     }
 
     const lastAsst = [...messages].reverse().find(m => m.role === "assistant" && m.content)?.content || "";
-    const followMode = focusFollowUp(text, lastAsst);
+    const followMode = brainTurn ? null : focusFollowUp(text, lastAsst);
     const focusRec = resolveFocusRecord(focusRecordRef.current, lastCandidatesRef.current, lastAsst);
     if (followMode && focusRec) {
       const targetEntity = (focusRec.entity === "employees" && (window.location.pathname.startsWith("/payroll") || /\bpayroll\b/i.test(lastAsst)))
@@ -6532,7 +6564,7 @@ export function AgentPanel() {
       return;
     }
     // b) Match visible UI controls / active picker / explicit dictation BEFORE guided form-fill
-    if (await tryUiControlOrPicker(answerText, fromVoice)) return;
+    if (!brainTurn && await tryUiControlOrPicker(answerText, fromVoice)) return;
 
     // Guided: never send wake/filler into fields — use exact cleaned user words only
     if (isGuidedCreatePath(agentPath) || guidedEmployeeRef.current || guidedSalesOrderRef.current || guidedDocRef.current) {
@@ -6542,7 +6574,7 @@ export function AgentPanel() {
     }
 
     // Start guided employee mode on demand when already on /employees/new
-    if (!guidedEmployeeRef.current && /\/employees\/new/.test(agentPath) && /^(?:fill\s+(?:the\s+)?form|guide\s+me|start\s+guided)$/i.test(answerText)) {
+    if (!brainTurn && !guidedEmployeeRef.current && /\/employees\/new/.test(agentPath) && /^(?:fill\s+(?:the\s+)?form|guide\s+me|start\s+guided)$/i.test(answerText)) {
       const session = createGuidedEmployeeSession();
       await prepareGuidedEmployeeSession(session);
       guidedEmployeeRef.current = session;
@@ -6657,7 +6689,7 @@ export function AgentPanel() {
       return;
     }
 
-    if (await tryStructuredFormFill(answerText, fromVoice, fromVoice && formFillMode)) {
+    if (!brainTurn && await tryStructuredFormFill(answerText, fromVoice, fromVoice && formFillMode)) {
       setInput("");
       return;
     }
@@ -6752,9 +6784,11 @@ export function AgentPanel() {
           }
         },
       );
-      if (looksLikeHardFailure(full) || !full.trim()) {
+      // With the agent engine its own wording explains a failure honestly: keep it, and never
+      // guess a form to open in its place.
+      if ((!brainTurn && looksLikeHardFailure(full)) || !full.trim()) {
         console.warn("[VEDA-DEBUG][FALLBACK] send() hardFailure/empty:", { fromVoice, answerText, full });
-        const recovery = planSoftRecovery(answerText);
+        const recovery: { message: string; path?: string; label?: string } = brainTurn ? { message: SOFT_CLARIFY } : planSoftRecovery(answerText);
         let firstAsk = "";
         if (recovery.path) {
           unlockVedaModules();
@@ -6819,7 +6853,7 @@ export function AgentPanel() {
         setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, content: full || m.content || "…" } : m));
       } else {
         console.error("[VEDA-DEBUG][FALLBACK] send() streamChat catch:", { fromVoice, answerText, err: e?.message || e });
-        const recovery = planSoftRecovery(answerText);
+        const recovery: { message: string; path?: string; label?: string } = brainTurn ? { message: SOFT_CLARIFY } : planSoftRecovery(answerText);
         let firstAsk = "";
         if (recovery.path) {
           unlockVedaModules();
@@ -6866,6 +6900,7 @@ export function AgentPanel() {
       }
     } finally { isSpeakingRef.current = false; setThinking(false); abortRef.current = null; }
   }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, tryUiControlOrPicker, handleRecordEvent, showOnScreen, fetchServerRecordTurn]);
+  runTurnRef.current = runTurn;
 
   const send = useCallback(async (text: string, fromVoice = false) => {
     // Sending while Veda is still talking: stop her and take the new message (don't silently ignore Enter).

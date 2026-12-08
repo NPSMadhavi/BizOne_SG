@@ -108,6 +108,7 @@ export class VedaOrchestrator {
     name: string,
     rawArgs: Record<string, any>,
     executor: (name: string, args: Record<string, any>) => Promise<any>,
+    opts?: { preApproved?: boolean },
   ): Promise<any> {
     await this.run.setPhase("execute");
     this.writeEvent("progress", { phase: "execute", tool: name, message: `Using ${name}` });
@@ -134,7 +135,8 @@ export class VedaOrchestrator {
       await this.run.recordTool(name, validated.args, denied, false);
       return denied;
     }
-    if (tool.consequential && goalNeedsApproval(this.goal) && this.goal.risk === "high") {
+    // preApproved: the user already confirmed this exact call (VEDA_BRAIN=engine approval step).
+    if (tool.consequential && !opts?.preApproved && goalNeedsApproval(this.goal) && this.goal.risk === "high") {
       // Still allow when user already confirmed in the utterance
       const uttered = this.goal.objective;
       if (!/\b(confirm|yes|go ahead|please (?:void|pay|send|save))\b/i.test(uttered)) {

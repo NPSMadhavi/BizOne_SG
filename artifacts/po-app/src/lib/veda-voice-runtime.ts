@@ -391,6 +391,8 @@ function mayCacheTtsPhrase(text: string): boolean {
 }
 
 const _gatewayPlayedMessageIds = new Set<string>();
+/** Speak generation whose server audio last started playing (no device-voice replay after partial audio). */
+let _gatewayPlayedGen = -1;
 const _pinnedVoiceByMessageId = new Map<string, SpeechSynthesisVoice | null>();
 
 export function hasGatewayAudioPlayedForMessage(messageId?: string): boolean {
@@ -463,6 +465,7 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
         if (_gatewayAudio === audio) _gatewayAudio = null;
       };
       audio.onplay = () => {
+        _gatewayPlayedGen = _speakGen;
         if (signal.aborted) {
           try { audio.pause(); audio.src = ""; } catch { /* ignore */ }
           cleanup();
@@ -612,11 +615,12 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
         reason === "upstream_5xx" ||
         _gatewayFails >= 2
       ) {
-        _gatewayCooldownUntil = Date.now() + 5_000;
+        // Skip the server voice for a while so the next lines go straight to the device voice.
+        _gatewayCooldownUntil = Date.now() + 30_000;
         markTtsDegraded(true);
         if (!_degradedNoticeShown) {
           _degradedNoticeShown = true;
-          _voiceUnavailableNotice?.("Voice unavailable, showing text");
+          _voiceUnavailableNotice?.("Server voice unavailable — using device voice");
         }
       }
     }
@@ -775,8 +779,22 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
       voiceTimelineMark("tts_speak_used_gateway");
       return;
     }
-    // One voice only: never fall back to the browser's (different) speech voice.
-    // If Veda's voice is unavailable, the reply is shown as text.
+    // Server voice unavailable: speak with the device voice so Veda still greets, reads
+    // replies, and keeps the conversation going. The text always shows in chat as well.
+    const serverAlreadySpoke =
+      _gatewayPlayedGen === myGen || hasGatewayAudioPlayedForMessage(opts?.messageId);
+    if (!serverAlreadySpoke) try {
+      await speakViaBrowser(clean, localAbort.signal, opts?.messageId);
+      if (myGen !== _speakGen || localAbort.signal.aborted) return;
+      voiceTimelineMark("tts_speak_used_browser_fallback", { messageId: opts?.messageId });
+      markTtsDegraded(true);
+      return;
+    } catch (browserErr) {
+      voiceTimelineMark("tts_browser_fallback_fail", {
+        error: browserErr instanceof Error ? browserErr.message : String(browserErr),
+      });
+    }
+    if (myGen !== _speakGen || localAbort.signal.aborted) return;
     voiceTimelineMark("tts_gateway_unavailable_text_only", { messageId: opts?.messageId });
     if (!_unlocked) {
       _pendingSpeak = clean;

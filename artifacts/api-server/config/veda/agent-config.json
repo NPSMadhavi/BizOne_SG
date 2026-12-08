@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "agentName": "Veda",
+  "timezone": "Asia/Singapore",
+  "currency": "SGD",
+  "engine": {
+    "defaultTimeoutMs": 60000,
+    "minTimeoutMs": 5000,
+    "maxTimeoutMs": 180000,
+    "chatPath": "/api/v1/agent/run"
+  },
+  "gateway": {
+    "chatTimeoutMs": 180000,
+    "toolTimeoutMs": 240000,
+    "maxCompletionTokens": 8192,
+    "maxToolIterations": 5,
+    "systemPromptMaxChars": 24000,
+    "systemPromptClipChars": 16000,
+    "systemPromptGatewayChars": 12000,
+    "modelProbeTimeoutMs": 4000,
+    "modelLookupTtlMs": 30000,
+    "maxMessageChars": 20000,
+    "preferredModelPattern": "qwen",
+    "defaultModel": "qwen",
+    "maxTokens": 2048,
+    "temperature": 0.2,
+    "retryDelayMs": 300,
+    "sttTimeoutMs": 60000,
+    "sttEngine": "fast-whisper",
+    "ttsTimeoutMs": 12000,
+    "ttsMaxChars": 12000,
+    "ttsMaxChunks": 8,
+    "ttsMaxInputChars": 4096,
+    "ttsModel": "tts-1",
+    "ttsOpenaiVoice": "nova",
+    "ttsDefaultVoice": "en-US-female",
+    "ttsProbeTimeoutMs": 8000,
+    "ttsVoicesTtlMs": 60000,
+    "ttsCircuitFails": 5,
+    "ttsCircuitWindowMs": 30000,
+    "ttsCircuitCooldownMs": 15000
+  },
+  "routing": {
+    "engineIntents": ["infra_monitor", "chitchat"],
+    "bizoneKeywords": ["invoice", "quotation", "payroll", "employee", "customer", "vendor", "gst", "receivable", "payable", "purchase order", "sales order"]
+  },
+  "tools": {
+    "readOnly": [
+      "countRecords", "queryMetric", "listRecords", "getRecord", "searchRecords",
+      "getFinancialStats", "searchCustomers", "searchVendors", "searchInvoices",
+      "getInvoice", "searchQuotations", "getQuotation", "searchPurchaseOrders",
+      "getPurchaseOrder", "searchDeliveryOrders", "getDeliveryOrder",
+      "searchVendorInvoices", "searchGRN", "searchStockItems", "getStockItem",
+      "searchEmployees", "searchAssets", "getAsset", "getCompanySettings",
+      "recallMemory", "findOrganizations", "listOrganizationSites", "listSiteLevels"
+    ],
+    "requiresApproval": [
+      "submitCurrentForm", "confirmDocument", "voidInvoice", "knockOffInvoice", "sendDocumentEmail",
+      "createInvoice", "createQuotation", "createPurchaseOrder", "createEmployee", "createAsset",
+      "createStockItem", "applyPreviewToApp", "forgetMemory",
+      "updateOrganization", "updateSite", "updateSiteLevel"
+    ],
+    "noApproval": ["rememberAboutUser"],
+    "uiActions": [
+      "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl",
+      "fillCurrentForm", "submitCurrentForm", "previewCurrentDocument", "downloadCurrentDocument",
+      "openForm", "openDirectoryForm", "openRecord", "closeDialog", "cancelForm", "closePanel",
+      "waitForPath", "assertVisible"
+    ]
+  },
+  "brain": {
+    "maxToolRounds": 12,
+    "messages": {
+      "askFallback": "Could you tell me a bit more?",
+      "tooManySteps": "That took more steps than I can do at once, so I stopped. Some of it may not be done.",
+      "lostConnection": "I lost my connection partway through, so some of that may not be finished. Please check before trying again.",
+      "doneFallback": "Done."
+    }
+  }
+}

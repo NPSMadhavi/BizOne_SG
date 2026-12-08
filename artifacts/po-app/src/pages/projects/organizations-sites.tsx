@@ -82,6 +82,16 @@ export default function OrganizationsSitesPage() {
   // Reset downstream selections when parent changes
   useEffect(() => { setSelectedSite(null); }, [selectedOrg?.id]);
 
+  // The assistant changed an organization, site or level: show the new values without a reload.
+  useEffect(() => {
+    const refresh = () => {
+      void qc.invalidateQueries({ queryKey: ["/api/organizations"] });
+      void qc.invalidateQueries({ queryKey: ["/api/sites"] });
+    };
+    window.addEventListener("veda:organizations-changed", refresh);
+    return () => window.removeEventListener("veda:organizations-changed", refresh);
+  }, [qc]);
+
   // ── Queries ──────────────────────────────────────────────────────────────────
 
   const { data: orgs = [], isLoading: orgsLoading } = useQuery<Org[]>({

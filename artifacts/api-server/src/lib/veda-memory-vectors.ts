@@ -137,6 +137,15 @@ async function gatewayEmbed(text: string): Promise<number[] | null> {
   const headers = gatewayHeaders();
   const tryUrls: Array<{ url: string; body: unknown; parse: (j: any) => number[] | null }> = [
     {
+      // AI gateway embeddings service (BGE-M3, 1024-d): {texts:[...]} -> {embeddings:[[...]]}
+      url: `${root}/api/v1/embeddings`,
+      body: { texts: [input] },
+      parse: (j) => {
+        const arr = j?.embeddings?.[0];
+        return Array.isArray(arr) && arr.length && arr.every((x: unknown) => typeof x === "number") ? arr : null;
+      },
+    },
+    {
       url: /\/v1$/i.test(base) ? `${base}/embeddings` : `${root}/v1/embeddings`,
       body: { model, input },
       parse: (j) => {
@@ -230,15 +239,16 @@ export async function storeMemoryChunk(input: {
   assistant?: string;
   tools?: string[];
   path?: string;
-}): Promise<void> {
+}): Promise<boolean> {
+  // true = stored (or already stored); false = skipped or failed. Fire-and-forget callers ignore it.
   const user = String(input.user || "").trim();
-  if (user.length < 3) return;
+  if (user.length < 3) return false;
   // Skip pure UI/chitchat noise
-  if (/^(?:yes|yeah|ok|okay|no|stop|wait|hi|hello|thanks|thank you)[.!]?$/i.test(user)) return;
+  if (/^(?:yes|yeah|ok|okay|no|stop|wait|hi|hello|thanks|thank you)[.!]?$/i.test(user)) return false;
   try {
     await ensureVedaMemoryTables();
     const { content, summary } = chunkText(input);
-    if (await isDuplicateChunk(input.companyId, input.userId, content)) return;
+    if (await isDuplicateChunk(input.companyId, input.userId, content)) return true;
     const embedding = await embedText(`${summary}\n${content}`);
     await pool.query(
       `INSERT INTO veda_memory_chunks
@@ -257,9 +267,21 @@ export async function storeMemoryChunk(input: {
         embedding.length,
       ],
     );
+    return true;
   } catch (err) {
     console.warn("[veda-memory] store failed:", err instanceof Error ? err.message : err);
+    return false;
   }
+}
+
+/** Remove one of this user's own memory items. Returns false when it is not theirs or not found. */
+export async function deleteOwnMemoryChunk(companyId: number | string, userId: number | string, id: number): Promise<boolean> {
+  await ensureVedaMemoryTables();
+  const res = await pool.query(
+    `DELETE FROM veda_memory_chunks WHERE id = $1 AND company_id = $2 AND user_id = $3`,
+    [id, companyId, userId],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export async function retrieveSimilarChunks(input: {

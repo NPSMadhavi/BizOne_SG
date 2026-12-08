@@ -18,7 +18,8 @@ import {
   executeGetRecord,
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
-import { buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
+import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildGatewayToolProtocol, buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
+import { vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
 import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
@@ -46,7 +47,19 @@ import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
 import { tryDeterministicReadTurn, TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
 import { focusPromptLine, parseFocusHint, resolveFocus, tryRecordFocusTurn } from "../lib/veda-record-focus.js";
-import { isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
+import { createAgentRun, isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
+import {
+  brainMessage,
+  brainOwner,
+  brainTools,
+  driveBrainTurn,
+  savePendingBrainRun,
+  takePendingBrainRun,
+  toolSucceeded,
+  vedaBrainEnabled,
+} from "../lib/veda-brain.js";
+import { READ_ONLY_TOOL_NAMES } from "../lib/veda-tool-registry.js";
+import { isMemoryTool, memoryTools, runMemoryTool } from "../lib/veda-memory-tools.js";
 import { speakerContextForTurn, speakerPromptBlock } from "../lib/veda-speaker-context.js";
 import {
   agentEngineSystemAddon,
@@ -85,6 +98,8 @@ import {
   type ClientFormSnapshot,
 } from "../lib/veda-form-session.js";
 import { classifyFormUtterance } from "../lib/veda-form-intent.js";
+import { AGENT_TOOLS, NAV_KEY_TO_PATH, NAV_ROUTE_KEYS } from "../lib/veda-catalog.js";
+import { isOrganizationTool, runOrganizationTool } from "../lib/veda-organization-tools.js";
 
 const router: IRouter = Router();
 router.use(express.json({ limit: "50mb" }));
@@ -97,1197 +112,6 @@ function requireCompany(req: any, res: any): boolean {
   if (!req.session.companyId) { res.status(400).json({ error: "No company selected." }); return false; }
   return true;
 }
-
-const NAV_KEY_TO_PATH: Record<string, string> = {
-  dashboard: "/dashboard",
-  invoices: "/invoices",
-  quotations: "/quotations",
-  sales_orders: "/sales-orders",
-  proforma_invoices: "/proforma-invoices",
-  credit_notes: "/credit-notes",
-  debit_notes: "/debit-notes",
-  delivery_orders: "/delivery-orders",
-  purchase_quotations: "/purchase-quotations",
-  purchase_orders: "/purchase-orders",
-  vendor_invoices: "/vendor-invoices",
-  vendor_proforma_invoices: "/vendor-proforma-invoices",
-  grn: "/grn",
-  projects: "/projects",
-  point_of_sale: "/point-of-sale",
-  pos_reports: "/point-of-sale/reports",
-  bill_of_materials: "/bill-of-materials",
-  multi_price_level: "/multi-price-level",
-  stock: "/stock",
-  warehouses: "/inventory/warehouses",
-  stock_transfer: "/inventory/stock-transfer",
-  stock_reports: "/inventory/reports",
-  sales_person_wise_report: "/inventory/sales-person-wise-report",
-  batch_expiry: "/inventory/batch-expiry",
-  vendors: "/vendors",
-  customers: "/customers",
-  sales_persons: "/sales-persons",
-  address_book: "/address-book",
-  assets: "/assets",
-  asset_register: "/assets/register",
-  asset_depreciation: "/assets/depreciation",
-  asset_disposal: "/assets/disposal",
-  licenses: "/licenses",
-  employees: "/employees",
-  payroll: "/payroll",
-  payroll_process: "/payroll/process",
-  payroll_ir8a: "/payroll/ir8a",
-  payroll_ais: "/payroll/ir8a/ais",
-  payroll_employers: "/payroll/ir8a/employers",
-  accounting_coa: "/accounting/chart-of-accounts",
-  accounting_je: "/accounting/journal-entries",
-  accounting_gl: "/accounting/general-ledger",
-  accounting_tb: "/accounting/trial-balance",
-  accounting_bs: "/accounting/balance-sheet",
-  accounting_pl: "/accounting/profit-loss",
-  accounting_income_expenses: "/accounting/income-expenses",
-  accounting_cf: "/accounting/cash-flow",
-  accounting_expenses: "/accounting/expenses",
-  accounting_income: "/accounting/income",
-  accounting_bank_recon: "/accounting/bank-reconciliation",
-  accounting_ar: "/accounting/ar",
-  accounting_ar_aging: "/accounting/ar-aging",
-  accounting_ap: "/accounting/ap",
-  accounting_ap_aging: "/accounting/ap-aging",
-  accounting_cust_stmt: "/accounting/customer-statement",
-  accounting_vendor_stmt: "/accounting/vendor-statement",
-  accounting_gst_f5: "/accounting/gst-f5",
-  accounting_gst_f7: "/accounting/gst-f7",
-  accounting_gst_io: "/accounting/gst-io",
-  accounting_wht: "/accounting/wht",
-  accounting_eci: "/accounting/eci",
-  accounting_form_cs: "/accounting/form-cs",
-  accounting_iaf: "/accounting/iaf",
-  admin: "/admin",
-  settings: "/settings",
-  backups: "/settings/backups",
-  year_end: "/settings/year-end",
-  audit_log: "/audit-log",
-  report_templates: "/report-templates",
-  manpower_cust_quotations: "/manpower/customers/quotations",
-  manpower_cust_so: "/manpower/customers/sales-orders",
-  manpower_cust_timesheets: "/manpower/customers/timesheets",
-  manpower_cust_ts_report: "/manpower/customers/timesheets/report",
-  manpower_cust_tax_invoices: "/manpower/customers/tax-invoices",
-  manpower_supp_quotations: "/manpower/suppliers/quotations",
-  manpower_supp_po: "/manpower/suppliers/purchase-orders",
-  manpower_supp_timesheets: "/manpower/suppliers/timesheets",
-  manpower_supp_ts_report: "/manpower/suppliers/timesheets/report",
-  manpower_supp_vendor_invoices: "/manpower/suppliers/vendor-invoices",
-};
-
-const NAV_ROUTE_KEYS = Object.keys(NAV_KEY_TO_PATH);
-
-const AGENT_TOOLS = [
-  {
-    type: "function",
-    function: {
-      name: "countRecords",
-      description: "READ-ONLY: Count records for an entity (e.g. 'how many employees', 'number of customers', 'how many overdue invoices'). ALWAYS use this for 'how many / count / number of' questions. Never use clickUiControl or navigateTo for counting.",
-      parameters: {
-        type: "object",
-        properties: {
-          entity: {
-            type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
-            description: "Entity to count.",
-          },
-          filters: {
-            type: "object",
-            description: "Optional filters: { status?: string, overdue?: boolean }.",
-          },
-        },
-        required: ["entity"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "queryMetric",
-      description: "READ-ONLY: Query financial/business totals and metrics in SGD (total_income, total_expenses, profit_loss, receivables_outstanding, payables_outstanding, overdue_invoices, gst_payable, cash_balance, payroll_total). Uses the same metrics module as the dashboard cards for the same company and period.",
-      parameters: {
-        type: "object",
-        properties: {
-          metric: {
-            type: "string",
-            enum: ["total_income", "total_expenses", "profit_loss", "receivables_outstanding", "payables_outstanding", "overdue_invoices", "gst_payable", "cash_balance", "payroll_total"],
-          },
-          period: {
-            type: "string",
-            enum: ["this_month", "last_month", "this_quarter", "this_fy", "all_time", "custom"],
-            description: "Time period (defaults to this_month).",
-          },
-          filters: { type: "object", description: "Optional { custom?: { from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' } }." },
-        },
-        required: ["metric"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getCustomerReceivables",
-      description: "READ-ONLY: Customer-level AR — 'what does X owe?'. Uses the same aging rules as the AR aging report.",
-      parameters: {
-        type: "object",
-        properties: {
-          customerName: { type: "string", description: "Customer name to look up." },
-          asOf: { type: "string", description: "Optional as-of date YYYY-MM-DD." },
-        },
-        required: ["customerName"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "listRecords",
-      description: "READ-ONLY: List records or rankings (e.g. 'top 5 customers by sales this year', 'recent invoices', 'overdue invoices').",
-      parameters: {
-        type: "object",
-        properties: {
-          entity: {
-            type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
-          },
-          filters: { type: "object", description: "Optional filters: { status?: string, overdue?: boolean, period?: string, by?: 'sales' }." },
-          sort: { type: "string", enum: ["recent", "amount", "sales"] },
-          limit: { type: "integer", description: "Max rows to return (default 10, max 50)." },
-        },
-        required: ["entity"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getRecord",
-      description: "READ-ONLY: Fetch a single record by ID or name/number.",
-      parameters: {
-        type: "object",
-        properties: {
-          entity: {
-            type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
-          },
-          idOrName: { type: "string", description: "Record ID, number, or name." },
-        },
-        required: ["entity", "idOrName"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchRecords",
-      description: "READ-ONLY: Search across records by text query.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string" },
-          entity: {
-            type: "string",
-            enum: [
-              "employees", "customers", "vendors", "sales_persons", "address_book",
-              "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders",
-              "projects", "assets", "licenses", "stock_items", "payroll_records",
-            ],
-          },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "openRecord",
-      description: "Open a specific record's view modal/drawer, payroll details modal, edit form, credentials modal, or document/payslip modal on screen (e.g. open Madhavi's details, open Amirti Tanuja's payroll, or edit her profile).",
-      parameters: {
-        type: "object",
-        properties: {
-          entity: {
-            type: "string",
-            enum: [
-              "employees", "payroll", "customers", "vendors", "sales_persons", "address_book",
-              "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "stock_items",
-            ],
-          },
-          id: { type: "integer", description: "Numeric record id from search/getRecord/focusRecord." },
-          mode: { type: "string", enum: ["view", "edit", "payslip", "credentials"], description: "Defaults to 'view'." },
-          name: { type: "string", description: "Display name of the record." },
-        },
-        required: ["entity", "id"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchCustomers",
-      description: "Search the customer directory by name (partial or full — pass all words the user says). Returns address and contact details.",
-      parameters: { type: "object", properties: { query: { type: "string", description: "Name or partial name. Pass the FULL name as spoken, including spaces." } }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchVendors",
-      description: "Search the vendor/supplier directory by name (partial or full). Returns address, contact, GST info.",
-      parameters: { type: "object", properties: { query: { type: "string", description: "Name or partial name. Pass the FULL name as spoken." } }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchQuotations",
-      description: "Search or list quotations by QT number, customer name, and/or status. For 'show confirmed quotations' use status=confirmed and omit query. Do NOT put status words in query.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Optional QT number or customer name. Omit when listing by status only." },
-          status: {
-            type: "string",
-            enum: ["draft", "confirmed", "sent", "cancelled", "converted_to_so"],
-            description: "Optional status filter",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getQuotation",
-      description: "Get full details of a specific quotation including all line items, pricing, and terms.",
-      parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchStockItems",
-      description: "Search or list the product/service catalogue by name or part code. Leave query empty or pass '' to list recent items.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Name, part code, or keyword to match. Leave empty to list items." },
-          type: { type: "string", enum: ["stock_item", "service_item", "product", "service"], description: "Optional filter by type" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getStockItem",
-      description: "Get full details of a specific stock item / product by its id or code. Also opens the item on screen in edit mode.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer", description: "Database ID of the stock item" },
-          code: { type: "string", description: "Or stock item code/part number" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createStockItem",
-      description: "Create a new stock item / product in the inventory catalogue. You can set name, code, price, cost, uom, category, brand, opening quantity, barcode, etc. Always use this tool when the user asks to create, add, or make a new stock item or product.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Item name (required)" },
-          code: { type: "string", description: "Item code / part number. If omitted, will be auto-generated from sequence." },
-          description: { type: "string", description: "Item description" },
-          uom: { type: "string", description: "Unit of measure (e.g. 'Pcs', 'Kg', 'Box', 'Set', default 'Pcs')" },
-          type: { type: "string", enum: ["stock_item", "service_item", "product", "service"], description: "Type: product/stock_item or service/service_item (default stock_item)" },
-          category: { type: "string", description: "Category name" },
-          brand: { type: "string", description: "Brand name" },
-          barcode: { type: "string", description: "Barcode. If omitted, will be auto-generated." },
-          salesPerson: { type: "string", description: "Sales person" },
-          purchasePrice: { type: "number", description: "Cost / purchase price (default 0)" },
-          unitPrice: { type: "number", description: "Selling / unit price (default 0)" },
-          mrpPrice: { type: "number", description: "MRP price (default 0)" },
-          stockQty: { type: "number", description: "Opening stock quantity (default 0)" },
-          minStockLevel: { type: "number", description: "Minimum stock level" },
-          reorderLevel: { type: "number", description: "Reorder level" },
-          maxStockLevel: { type: "number", description: "Maximum stock level" },
-          batchNo: { type: "string", description: "Batch number" },
-          alternateUom: { type: "string", description: "Alternate UOM" },
-          alternateQty: { type: "number", description: "Alternate quantity" },
-          mainQty: { type: "number", description: "Main quantity conversion" },
-          trackInventory: { type: "boolean", description: "Track inventory (default true)" },
-          showInPos: { type: "boolean", description: "Show in POS (default true)" },
-          isWeightBased: { type: "boolean", description: "Weight based (default false)" },
-          pricingMethod: { type: "string", description: "Pricing method (default fixed)" },
-        },
-        required: ["name"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateStockItem",
-      description: "Update an existing stock item / product in the inventory catalogue by id or code.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer", description: "Stock item database ID (provide id or code)" },
-          code: { type: "string", description: "Stock item code (used if id is omitted)" },
-          fields: {
-            type: "object",
-            description: "Fields to update: name, code, description, uom, type, category, brand, barcode, salesPerson, purchasePrice, unitPrice, mrpPrice, stockQty, minStockLevel, reorderLevel, maxStockLevel, batchNo, alternateUom, alternateQty, mainQty, trackInventory, showInPos, isWeightBased, pricingMethod, isActive.",
-            additionalProperties: true,
-          },
-          summary: { type: "string", description: "One-line summary of what changed" },
-        },
-        required: ["fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchPurchaseOrders",
-      description: "Search or list purchase orders. Filter by PO number, vendor name, and/or status. For 'show confirmed POs' / 'all confirmed' / 'latest confirmed PO', pass status=confirmed and omit query (or leave query empty). Do NOT put the word confirmed/draft/sent into query — use the status parameter.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Optional PO number or vendor name. Omit when listing by status only." },
-          status: {
-            type: "string",
-            enum: ["draft", "confirmed", "sent", "cancelled"],
-            description: "Optional status filter. Use for requests like 'confirmed POs' or 'draft purchase orders'.",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getPurchaseOrder",
-      description: "Get full details of a specific purchase order. Use after searchPurchaseOrders.",
-      parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchInvoices",
-      description: "Search or list invoices by invoice number, customer name, and/or status. For 'show confirmed/paid invoices' use the status parameter — do not put status words in query.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Optional invoice number or customer name" },
-          status: {
-            type: "string",
-            enum: ["draft", "confirmed", "sent", "paid", "partial", "void", "cancelled"],
-            description: "Optional status filter",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getInvoice",
-      description: "Get full details of a specific invoice including all line items, pricing, and status.",
-      parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchDeliveryOrders",
-      description: "Search or list delivery orders by DO number, customer name, and/or status. For 'show confirmed DOs' use status=confirmed and omit query.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Optional DO number or customer name. Omit when listing by status only." },
-          status: {
-            type: "string",
-            enum: ["draft", "confirmed", "sent", "cancelled"],
-            description: "Optional status filter",
-          },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getDeliveryOrder",
-      description: "Get full details of a specific delivery order.",
-      parameters: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchVendorInvoices",
-      description: "Search vendor/supplier invoices (AP) by PI number or vendor name (partial ok).",
-      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchGRN",
-      description: "Search Goods Received Notes by GRN number, PO number, or vendor name.",
-      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getCompanySettings",
-      description: "Get the current company GST/tax rate.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getFinancialStats",
-      description: "Get financial analytics for a period (and all-time totals): total income (invoices + income records + POS sales), expenses, vendor bills, net profit, paid/pending amounts, PO count, top customers. Always call this immediately when user asks about income, revenue, expenses, profit, stats, figures, or performance.",
-      parameters: {
-        type: "object",
-        properties: {
-          period: {
-            type: "string",
-            enum: ["this-week", "this-month", "last-month", "this-quarter", "last-quarter", "this-year", "all-time"],
-          },
-        },
-        required: ["period"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "fillCurrentForm",
-      description: "INSTANTLY update fields on ANY open form or modal dialog (document, employee, customer, vendor, income, expense, project, asset, license, warehouse, voucher, etc.). Works on all visible inputs/selects/textareas just like human entry. During guided create: call this FIRST in the same turn after every user answer — before any text reply. Do NOT navigateTo.",
-      parameters: {
-        type: "object",
-        properties: {
-          fields: {
-            type: "object",
-            description: "Fields to update. Document keys: customerName, customerAddress, customerContact, customerContactEmail, paymentTerms, deliveryDate (YYYY-MM-DD), currency, notes, shipToAddress, tax, poRefNo, discountAmount; PO: vendorName, vendorAddress, vendorContact, vendorContactEmail, deliveryAddress. Employee keys: name, email, phone, address, department, designation, joinDate (YYYY-MM-DD), dateOfBirth, status (active/resigned/on_hold/terminated), salary, annualSalary, nationality (Singapore/PR/Foreigner), prStatus, passportNumber, passportExpiry, visaNumber, visaExpiry, visaType, nricNumber, nricExpiry, employeeId. Customer/vendor keys: name, address, postalCode, country, contactPerson, contactEmail, phone, currency, gstRegistered, gstNo, shipToAddress, quotationTerms, isActive.",
-            additionalProperties: true,
-          },
-          summary: { type: "string", description: "Optional short label of what changed, e.g. 'Set employee name to Priya'" },
-        },
-        required: ["fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "submitCurrentForm",
-      description: "Save/submit the form currently open (invoice/quotation/PO/DO/employee, or customer/vendor dialog). Use when the user asks to save or submit. Call fillCurrentForm first if fields still need changing. Clicks Save on the open form.",
-      parameters: {
-        type: "object",
-        properties: {
-          summary: { type: "string", description: "Optional one-line summary, e.g. 'Saving employee Priya'" },
-        },
-        required: [],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "previewCurrentDocument",
-      description: "Open the PDF preview for the invoice/document currently on screen (edit, new, or view page). On edit/new forms this saves first then opens preview. Use when the user asks to preview, show PDF, or open preview.",
-      parameters: {
-        type: "object",
-        properties: {
-          summary: { type: "string", description: "Optional one-line summary, e.g. 'Opening invoice PDF preview'" },
-        },
-        required: [],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "downloadCurrentDocument",
-      description: "Download the PDF for the invoice/document currently on screen. On a view page this downloads immediately. On edit/new it saves then opens the preview so the user can download. Use when the user asks to download, export PDF, or get the PDF file.",
-      parameters: {
-        type: "object",
-        properties: {
-          summary: { type: "string", description: "Optional one-line summary, e.g. 'Downloading invoice PDF'" },
-        },
-        required: [],
-      },
-    },
-  },
-
-  {
-    type: "function",
-    function: {
-      name: "clickUiControl",
-      description: "ONLY for explicit UI click commands (e.g. 'click Browse Folder', 'press Create Backup Now'). NEVER use for questions about numbers, counts, totals, or records — use countRecords/queryMetric/listRecords instead.",
-      parameters: {
-        type: "object",
-        properties: {
-          label: {
-            type: "string",
-            description: "Visible control text, e.g. 'Browse Folder', 'Create Backup Now', 'Create & Download Backup', 'Save', 'New Invoice'",
-          },
-          summary: { type: "string", description: "Optional one-line summary, e.g. 'Clicking Browse Folder'" },
-        },
-        required: ["label"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "clickControl",
-      description: "Click a visible UI control by accessible name (e.g. 'Pick from Customers', 'Save', 'Add Item').",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Visible control name" },
-          summary: { type: "string", description: "Short confirmation summary" },
-        },
-        required: ["name"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateDocumentFields",
-      description: "Update and SAVE header fields on an existing document in the database (invoice, quotation, purchase order, or delivery order). Use when the user asks to change vendor/customer name (or other header fields) and save — especially from a list or view page. Do NOT refuse just because searchVendors/searchCustomers returned no directory match — free-text party names on documents are allowed. After success, navigateTo the document view path, then downloadCurrentDocument or previewCurrentDocument if the user asked.",
-      parameters: {
-        type: "object",
-        properties: {
-          docType: { type: "string", enum: ["inv", "qt", "po", "do"], description: "Document type" },
-          id: { type: "integer", description: "Document database ID" },
-          fields: {
-            type: "object",
-            description: "Fields to update. Allowed keys depend on doc type. PO: vendorName, vendorAddress, vendorContact, vendorContactEmail, paymentTerms, deliveryDate, currency, notes, deliveryAddress, quoteRefNo. Invoice/QT/DO: customerName, customerAddress, customerContact, customerContactEmail, paymentTerms, deliveryDate, currency, notes.",
-            additionalProperties: true,
-          },
-          summary: { type: "string", description: "Optional one-line summary of the change" },
-        },
-        required: ["docType", "id", "fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "openForm",
-      description: "Open a New <entity> creation form (customer, vendor, invoice, quotation, purchase_order, sales_order, delivery_order, employee, asset, license, project, stock_item, expense, income, journal, etc.). Use whenever the user says 'create a customer form', 'add a vendor', 'open new invoice', etc.",
-      parameters: {
-        type: "object",
-        properties: {
-          entity: { type: "string", description: "Entity name to create, e.g. customer, vendor, invoice, quotation, purchase order, employee, etc." },
-        },
-        required: ["entity"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "goBack",
-      description: "Navigate back to the previous page in browser history (e.g. when user says 'go back', 'back', 'previous page'). Never use closeDialog, cancelForm, or closePanel for 'go back'.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "scrollPage",
-      description: "Scroll the current page up, down, to top, or to bottom.",
-      parameters: {
-        type: "object",
-        properties: { direction: { type: "string", enum: ["up", "down", "top", "bottom"] } },
-        required: ["direction"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "closeDialog",
-      description: "Close ONLY the top-most open dialog, popup, picker, or drawer (e.g. customer picker). Do NOT leave the form page and do NOT close the assistant panel.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "cancelForm",
-      description: "Leave/cancel the current form page and return to its parent list page (e.g. /invoices/new -> /invoices). Pass confirmedDiscard=true only after the user confirms discarding unsaved changes. NEVER use for 'go back' and NEVER close the assistant panel.",
-      parameters: {
-        type: "object",
-        properties: {
-          confirmedDiscard: { type: "boolean", description: "True only when the user explicitly confirmed discarding unsaved changes." },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "closePanel",
-      description: "Close ONLY the assistant side panel. Use ONLY when the user explicitly names the assistant (by its configured name), the panel, or the chat (e.g. 'close <assistant name>', 'close the panel', 'close chat', 'hide assistant'). NEVER use for 'close the form' or 'cancel'.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "navigateTo",
-      description: "Navigate the application to any page, module, document, or form. Prefer passing `key` for standard pages (never invent paths for sidebar groups like Transactions/Directory/Accounting/System). Use `path` for specific document IDs (/invoices/123) or /new forms.",
-      parameters: {
-        type: "object",
-        properties: {
-          key: {
-            type: "string",
-            enum: NAV_ROUTE_KEYS,
-            description: "Registry route key for standard pages (e.g. dashboard, invoices, quotations, sales_orders, proforma_invoices, credit_notes, debit_notes, delivery_orders, purchase_quotations, purchase_orders, vendor_invoices, grn, customers, vendors, sales_persons, address_book, stock, warehouses, assets, licenses, employees, payroll, accounting_coa, accounting_je, accounting_gl, accounting_tb, accounting_bs, accounting_pl, accounting_cf, accounting_expenses, accounting_income, accounting_bank_recon, accounting_ar, accounting_ap, settings, backups, admin, audit_log, etc.).",
-          },
-          path: {
-            type: "string",
-            description: "Optional explicit route path for dynamic document views (/invoices/:id), /new forms (/invoices/new, /employees/new), or modal query flags (/customers?vedaNew=1).",
-          },
-          prefill: {
-            type: "object",
-            description: "Form pre-fill for /new pages. Documents: { customerName, ... }. Employees: { name, email, phone, department, designation, ... }.",
-          },
-          reason: { type: "string", description: "Brief description, e.g. 'Opening new employee form for Priya'" },
-        },
-        required: [],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "openDirectoryForm",
-      description: "Open the New/Edit Customer or Vendor dialog. Prefer navigateTo /customers?vedaNew=1 or /vendors?vedaNew=1 first. For employees use navigateTo /employees/new.",
-      parameters: {
-        type: "object",
-        properties: {
-          type: { type: "string", enum: ["customer", "vendor"] },
-          mode: { type: "string", enum: ["new", "edit"] },
-          id: { type: "integer", description: "Required when mode=edit" },
-          reason: { type: "string" },
-        },
-        required: ["type"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchEmployees",
-      description: "Search employees by name, employee ID, email, or department.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Name, EMP code, email, or department — pass FULL name as spoken" },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createEmployee",
-      description: "Create an employee via API (fast path). Prefer guided form on /employees/new with fillCurrentForm + submitCurrentForm when collecting fields with the user.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          email: { type: "string" },
-          phone: { type: "string" },
-          address: { type: "string" },
-          department: { type: "string" },
-          designation: { type: "string" },
-          joinDate: { type: "string", description: "YYYY-MM-DD" },
-          dateOfBirth: { type: "string" },
-          status: { type: "string", enum: ["active", "resigned", "on_hold", "terminated"] },
-          salary: { type: "string" },
-          annualSalary: { type: "string" },
-          nationality: { type: "string", enum: ["Singapore", "PR", "Foreigner"] },
-          prStatus: { type: "string" },
-          employeeId: { type: "string" },
-          passportNumber: { type: "string" },
-          visaNumber: { type: "string" },
-          nricNumber: { type: "string" },
-          visaType: { type: "string" },
-        },
-        required: ["name", "email", "phone", "address", "department", "designation", "salary", "nationality"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateEmployee",
-      description: "Update an existing employee by numeric database id OR alphanumeric employeeId code (e.g. 'EMP3vveng') OR current name. Prefer /employees/:id/edit + fillCurrentForm + submitCurrentForm when already on the edit form.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { description: "Numeric database id OR alphanumeric employeeId code (e.g. 'EMP3vveng')." },
-          employeeId: { type: "string", description: "Alphanumeric employee code (e.g. 'EMP3vveng') if numeric id is unknown." },
-          currentName: { type: "string", description: "Current employee name to look up if id/employeeId is unknown." },
-          fields: { type: "object", additionalProperties: true },
-          summary: { type: "string" },
-        },
-        required: ["fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createCustomer",
-      description: "Create a customer via API. Prefer guided dialog: navigateTo /customers?vedaNew=1 → fillCurrentForm → submitCurrentForm.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          address: { type: "string" },
-          postalCode: { type: "string" },
-          country: { type: "string" },
-          contactPerson: { type: "string" },
-          contactEmail: { type: "string" },
-          phone: { type: "string" },
-          currency: { type: "string" },
-          gstRegistered: { type: "boolean" },
-          gstNo: { type: "string" },
-          shipToAddress: { type: "string" },
-          quotationTerms: { type: "string" },
-        },
-        required: ["name"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateCustomer",
-      description: "Update an existing customer by id.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer" },
-          fields: { type: "object", additionalProperties: true },
-          summary: { type: "string" },
-        },
-        required: ["id", "fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createVendor",
-      description: "Create a vendor via API. Prefer guided dialog on /vendors?vedaNew=1 when collecting fields with the user.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          address: { type: "string" },
-          postalCode: { type: "string" },
-          country: { type: "string" },
-          contactPerson: { type: "string" },
-          contactEmail: { type: "string" },
-          phone: { type: "string" },
-          currency: { type: "string" },
-          gstRegistered: { type: "boolean" },
-          gstNo: { type: "string" },
-        },
-        required: ["name"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateVendor",
-      description: "Update an existing vendor by id.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer" },
-          fields: { type: "object", additionalProperties: true },
-          summary: { type: "string" },
-        },
-        required: ["id", "fields"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createInvoice",
-      description: "Create a new invoice draft via API. Fast path — use when user confirms. Prefer navigateTo for complex invoices with serials.",
-      parameters: {
-        type: "object",
-        properties: {
-          customerName: { type: "string" },
-          customerAddress: { type: "string" },
-          customerContact: { type: "string" },
-          customerContactEmail: { type: "string" },
-          currency: { type: "string", enum: ["SGD", "USD", "EUR", "GBP", "MYR", "INR"] },
-          paymentTerms: { type: "string" },
-          deliveryDate: { type: "string" },
-          issueDate: { type: "string" },
-          notes: { type: "string" },
-          discountAmount: { type: "number" },
-          gstRate: { type: "number" },
-          items: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                description: { type: "string" },
-                partNumber: { type: "string", description: "Item / Part Number (stock code). Always include when known." },
-                qty: { type: "number" },
-                unitPrice: { type: "number" },
-                amount: { type: "number" },
-              },
-              required: ["description", "qty", "unitPrice", "amount"],
-            },
-          },
-          fromQuotationId: { type: "integer" },
-        },
-        required: ["customerName", "items", "currency"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "confirmDocument",
-      description: "Confirm a document — changes its status from draft to confirmed. Works for invoices (inv), quotations (qt), purchase orders (po), and delivery orders (do). Always confirm with the user before calling.",
-      parameters: {
-        type: "object",
-        properties: {
-          docType: { type: "string", enum: ["inv", "qt", "po", "do"], description: "Document type" },
-          id: { type: "integer", description: "Document ID (from a prior search)" },
-          docNumber: { type: "string", description: "Document number for confirmation message, e.g. INV-0042" },
-        },
-        required: ["docType", "id"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "voidInvoice",
-      description: "Void an invoice with a reason. The invoice must be in draft or confirmed status. Always confirm the reason with the user before calling.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer" },
-          invNumber: { type: "string", description: "Invoice number for confirmation message" },
-          reason: { type: "string", description: "Reason for voiding" },
-        },
-        required: ["id", "reason"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "knockOffInvoice",
-      description: "Mark an invoice as paid (knock-off / collect payment). Only call after the user confirms payment has been received.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer" },
-          invNumber: { type: "string", description: "Invoice number for confirmation message" },
-        },
-        required: ["id"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createPurchaseOrder",
-      description: "Create a new purchase order draft via API. Fast path — use when user confirms. Ask for vendor name and items before creating.",
-      parameters: {
-        type: "object",
-        properties: {
-          vendorName: { type: "string" },
-          vendorAddress: { type: "string" },
-          vendorContact: { type: "string" },
-          vendorContactEmail: { type: "string" },
-          currency: { type: "string", enum: ["SGD", "USD", "EUR", "GBP", "MYR", "INR"] },
-          paymentTerms: { type: "string" },
-          deliveryDate: { type: "string" },
-          deliveryAddress: { type: "string" },
-          issueDate: { type: "string" },
-          notes: { type: "string" },
-          discountAmount: { type: "number" },
-          gstRate: { type: "number" },
-          items: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                description: { type: "string" },
-                partNumber: { type: "string" },
-                qty: { type: "number" },
-                unitPrice: { type: "number" },
-                amount: { type: "number" },
-              },
-              required: ["description", "qty", "unitPrice", "amount"],
-            },
-          },
-        },
-        required: ["vendorName", "items", "currency"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createDeliveryOrder",
-      description: "Create a new delivery order draft via API. Items have description and qty only — no pricing on DOs.",
-      parameters: {
-        type: "object",
-        properties: {
-          customerName: { type: "string" },
-          customerAddress: { type: "string" },
-          customerContact: { type: "string" },
-          customerContactEmail: { type: "string" },
-          currency: { type: "string", enum: ["SGD", "USD", "EUR", "GBP", "MYR", "INR"] },
-          deliveryDate: { type: "string" },
-          issueDate: { type: "string" },
-          notes: { type: "string" },
-          invNumber: { type: "string", description: "Linked invoice number if this DO is for an invoice" },
-          items: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                description: { type: "string" },
-                partNumber: { type: "string" },
-                qty: { type: "number" },
-              },
-              required: ["description", "qty"],
-            },
-          },
-        },
-        required: ["customerName", "items"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "sendDocumentEmail",
-      description: "Email a document PDF (invoice, quotation, PO, or DO) to one or more addresses. This triggers a real browser-side PDF generate + SMTP send, then marks the document as sent. Recipients are required. After calling, tell the user you are sending the email now and they should see Sent / Sent To update shortly. Do NOT claim delivery succeeded unless the tool result includes triggered:true — and even then say you have started sending, not that the inbox already received it.",
-      parameters: {
-        type: "object",
-        properties: {
-          docType: { type: "string", enum: ["inv", "qt", "po", "do"], description: "Document type" },
-          id: { type: "integer", description: "Document ID" },
-          docNumber: { type: "string", description: "Document number e.g. PO26 or INV-0042" },
-          recipients: { type: "array", items: { type: "string" }, description: "Email addresses to send to" },
-        },
-        required: ["docType", "id", "recipients"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createQuotation",
-      description: "Create a new quotation draft via API. Fast path — use when user confirms.",
-      parameters: {
-        type: "object",
-        properties: {
-          customerName: { type: "string" },
-          customerAddress: { type: "string" },
-          customerContact: { type: "string" },
-          customerContactEmail: { type: "string" },
-          currency: { type: "string", enum: ["SGD", "USD", "EUR", "GBP", "MYR", "INR"] },
-          paymentTerms: { type: "string" },
-          deliveryDate: { type: "string" },
-          issueDate: { type: "string" },
-          notes: { type: "string" },
-          discountAmount: { type: "number" },
-          gstRate: { type: "number" },
-          items: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                description: { type: "string" },
-                partNumber: { type: "string" },
-                qty: { type: "number" },
-                unitPrice: { type: "number" },
-                amount: { type: "number" },
-              },
-              required: ["description", "qty", "unitPrice", "amount"],
-            },
-          },
-        },
-        required: ["customerName", "items", "currency"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "searchAssets",
-      description: "Search company fixed assets by asset tag, name/type, category, serial number, model, manufacturer, or assignee.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Search term (tag, name, serial, category, etc.)" },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "getAsset",
-      description: "Get detailed information about a specific fixed asset by its database ID or asset tag.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer", description: "Asset database ID" },
-          tag: { type: "string", description: "Asset tag, e.g. FA-0001" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "createAsset",
-      description: "Create a new fixed asset in the system. Required fields: type (name) and category.",
-      parameters: {
-        type: "object",
-        properties: {
-          type: { type: "string", description: "Asset name / type, e.g. Laptop, MacBook Pro, Monitor" },
-          category: { type: "string", description: "Asset category, e.g. Hardware, Software, Furniture" },
-          serial: { type: "string", description: "Serial number" },
-          model: { type: "string", description: "Model number or description" },
-          manufacturer: { type: "string", description: "Manufacturer brand, e.g. Apple, Dell, HP" },
-          location: { type: "string", description: "Location, e.g. Headquarters, IT Room, Remote" },
-          status: { type: "string", enum: ["available", "assigned", "maintenance", "retired"] },
-          condition: { type: "string", enum: ["new", "used", "refurbished", "damaged"] },
-          assignedTo: { type: "string", description: "Assigned employee name" },
-          cost: { type: "string", description: "Purchase cost or value" },
-          description: { type: "string", description: "Additional notes" },
-        },
-        required: ["type", "category"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "updateAsset",
-      description: "Update an existing asset by database ID.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "integer", description: "Asset database ID" },
-          type: { type: "string" },
-          category: { type: "string" },
-          serial: { type: "string" },
-          model: { type: "string" },
-          manufacturer: { type: "string" },
-          location: { type: "string" },
-          status: { type: "string", enum: ["available", "assigned", "maintenance", "retired"] },
-          condition: { type: "string" },
-          assignedTo: { type: "string" },
-          cost: { type: "string" },
-          description: { type: "string" },
-        },
-        required: ["id"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "waitForPath",
-      description: "Client directive: wait until the in-app router is on the given path. Use after navigateTo to verify the page opened. Do not claim success without the client ACK.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Expected path, e.g. /assets or /invoices/new" },
-        },
-        required: ["path"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "assertVisible",
-      description: "Client directive: assert a CSS selector is visible on the current page. Prefer data-testid or stable labels. Do not claim success without the client ACK.",
-      parameters: {
-        type: "object",
-        properties: {
-          selector: { type: "string", description: "CSS selector to find on the page" },
-        },
-        required: ["selector"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "capturePageScreenshot",
-      description: "VERIFICATION ONLY: capture a headless screenshot of a local app URL via Playwright when available. Not for primary navigation. Secrets/cookies stay server-side.",
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string", description: "Local app URL, e.g. http://localhost:5173/assets" },
-        },
-        required: ["url"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "assertSelector",
-      description: "VERIFICATION ONLY: Playwright assert that a selector exists on a local URL. Prefer assertVisible for in-app checks.",
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string" },
-          selector: { type: "string" },
-        },
-        required: ["url", "selector"],
-      },
-    },
-  },
-] as const;
 
 function queryTokens(raw: string): string[] {
   const full = raw.trim();
@@ -1366,6 +190,9 @@ async function executeTool(
   if (looksLikeTimesheetsRequest(name, args, currentPath)) {
     return { error: TIMESHEETS_UNAVAILABLE, denied: true, reason: "timesheets_local_only" };
   }
+
+  // Projects > Organizations & Sites (company-scoped; access already checked above)
+  if (isOrganizationTool(name)) return runOrganizationTool(name, args || {}, companyId);
 
   switch (name) {
 
@@ -3060,29 +1887,18 @@ function looksLikeBizoneAction(text: string): boolean {
   );
 }
 
-function clipSystemPrompt(text: string, max = 24_000): string {
+function clipSystemPrompt(text: string, max = vedaGatewayConfig().systemPromptMaxChars): string {
   const t = String(text || "").trim();
   if (t.length <= max) return t;
   return `${t.slice(0, max)}\n\n[System prompt truncated for gateway size.]`;
 }
 
 function gatewayToolProtocol(tools: any[]): string {
-  return `
-
-## Tool protocol (mandatory for this gateway)
-When you need an app action or data lookup, reply with ONLY JSON (no markdown, and NEVER write toolName(...) as text to the user):
-{"tool_calls":[{"name":"toolName","arguments":{...}}]}
-When speaking to the user, plain text only.
-Create paths: /employees/new, /invoices/new, /quotations/new, /purchase-orders/new, /purchase-quotations/new, /payroll.
-Ask one field at a time with fillCurrentForm; ask "Shall I save this?" before submitCurrentForm.
-
-Tools:
-${toolCatalogForPrompt(tools)}`;
+  return buildGatewayToolProtocol(toolCatalogForPrompt(tools));
 }
 
 function gatewayQaSystemPrompt(assistantName = "Veda"): string {
-  const name = String(assistantName || "Veda").slice(0, 40);
-  return `You are ${name}, the BizOne ERP voice and chat assistant. Speak like a helpful human teammate: reply in 1-3 natural, concise plain-text sentences (no markdown, no bullet lists, no JSON, no robotic filler). If you refer to yourself, use the name ${name}.`;
+  return buildGatewayQaSystemPrompt(assistantName);
 }
 
 type GatewayToolCall = {
@@ -3530,9 +2346,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     emitDoneOnce();
     res.end();
   };
+  // VEDA_BRAIN=engine: the model reads every turn itself, so the keyword/regex shortcuts
+  // below step aside. With the flag off they work exactly as before.
+  const brainOn = vedaBrainEnabled();
   // UI page generation is OFF on the normal voice/chat path.
   // Sandbox code remains available only when VEDA_UI_SANDBOX=1 (explicit opt-in).
-  if (isUiDesignRequest(question)) {
+  if (!brainOn && isUiDesignRequest(question)) {
     if (String(process.env.VEDA_UI_SANDBOX || "").trim() === "1") {
       const uiTurn = await handleUiDesignTurn({ text: question, companyId, userId });
       if (uiTurn.handled) {
@@ -3558,7 +2377,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   // The record the conversation is about: the panel's hint, re-read with company + access checks.
   const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
   const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw) ? verifiedFocusRaw : null;
-  const focusTurn = await tryRecordFocusTurn(
+  const focusTurn = brainOn ? null : await tryRecordFocusTurn(
     lastQuestionClause(spokenUtterance(question)), viewer, messages, verifiedFocusRaw,
   ).catch((err) => {
     req.log?.warn?.({ err: err?.message }, "[veda-record-focus] failed");
@@ -3574,14 +2393,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     }
     return sendAnswer(focusTurn.text, focusTurn.tools);
   }
-  const cardAnswer = await answerCardQuestion(question,viewer,metricRange);
+  const cardAnswer = brainOn ? null : await answerCardQuestion(question,viewer,metricRange);
   if (cardAnswer) {
     show = metricPage(cardMetricKey(question) || "total_income");
     return sendAnswer(cardAnswer, ["queryMetric"]);
   }
   // "Can you create an asset… can you show me how many assets we have": answer the newest request.
   const readQuestion = lastQuestionClause(spokenUtterance(question));
-  const deterministic = await tryDeterministicReadTurn(readQuestion, viewer, messages);
+  const deterministic = brainOn ? null : await tryDeterministicReadTurn(readQuestion, viewer, messages);
   if (deterministic) {
     if (deterministic.openRecord) {
       // The panel opens the record's dialog (navigating to its page first if needed).
@@ -3600,7 +2419,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     }
     return sendAnswer(deterministic.text, deterministic.tools);
   }
-  const recordAnswer = await answerRecordQuestion(readQuestion,viewer);
+  const recordAnswer = brainOn ? null : await answerRecordQuestion(readQuestion,viewer);
   if (recordAnswer) {
     show = recordAnswer.show;
     return sendAnswer(recordAnswer.text, ["countRecords", "listRecords"]);
@@ -3662,7 +2481,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     snapshot: clientSnap,
     currentPath: String(currentPath || ""),
   });
-  const formUtterance = applyUtteranceToFormSession(activeFormSession, spokenUtterance(question));
+  // Brain on: the model fills and saves forms through its tools; no regex reading of field answers.
+  const formUtterance = brainOn
+    ? ({ handled: false } as ReturnType<typeof applyUtteranceToFormSession>)
+    : applyUtteranceToFormSession(activeFormSession, spokenUtterance(question));
   if (formUtterance.handled && formUtterance.updatedField && formUtterance.value != null) {
     activeFormSession = formUtterance.session;
     // Emit fill directive so the open BizOne form stays in sync with conversation state
@@ -3698,7 +2520,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   // "Yeah, create this project" / "save it" on an open create form: save now when every required field
   // is filled (the model tends to ask for optional fields instead); otherwise name what is missing.
   if (
-    activeFormSession
+    !brainOn
+    && activeFormSession
     && activeFormSession.fields.length
     && activeFormSession.mode !== "view"
     && (() => {
@@ -3750,7 +2573,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     return;
   }
 
-  if (turnGoal.needsClarification && turnGoal.clarificationAsk && turnGoal.missing.length && !/\b(create|add|new)\b.+\b(for|named|called)\b/i.test(question)) {
+  if (!brainOn && turnGoal.needsClarification && turnGoal.clarificationAsk && turnGoal.missing.length &&!/\b(create|add|new)\b.+\b(for|named|called)\b/i.test(question)) {
     // Only short-circuit when the utterance is clearly incomplete (heuristic already set missing).
     if (/^(?:(?:please|veda)\s+)?(?:create|add|new)\s+(?:an?\s+)?(?:fixed\s+)?asset\.?$/i.test(question.trim())
       || (turnGoal.missing.includes("customer or vendor name") && !turnGoal.slots.party)) {
@@ -3778,227 +2601,15 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath));
 
   const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
-  const systemPrompt = `${vedaOperatingContractBlock(assistantName)}
-
-Work within this company's available tools and permissions. Never delete records. Use the previous turn and current form to interpret short answers and corrections. Keep details already supplied. Ask one specific question for missing information or an ambiguous match. Never guess a record or amount. Confirm before saving or sending unless the user explicitly requested that action on the identified record. Report only verified results and explain any blocked step plainly.
-
-## Trusted user context (from backend)
-\`\`\`json
-${permissionContextBlock(auth)}
-\`\`\`
-
-## Rules
-- Stay in chat for answers; use tools to search, navigate, create, confirm, email, filter lists, etc.
-- Never expose another company's data. Authenticated company ID is ${companyId}.
-- When a tool returns an error, do not expose technical details. Say you did not catch that and ask them to say it again, or open the relevant form and ask one short field question.
-
-## Response style — critical (follow every reply)
-- DO the action. Do NOT narrate every step or explain what you are about to do / what you just did in detail.
-- After completing a task, one short line is enough (e.g. "Opened PO26." / "Saved." / "Filtered confirmed POs.").
-- Do NOT restate the full request, list every tool you used, or give a long "here's what I changed" summary unless the user asks "what did you do?" / "explain".
-- Ask for confirmation ONLY when required below (save after create, void reason, overwrite/party rename, destructive actions, or when the request is ambiguous). For clear commands ("open invoices", "show PO26", "go to payroll"), act immediately with no preamble.
-- No filler: never "Certainly!", "Of course!", "Sure!", "I've gone ahead and…", "Let me explain…".
-- Short sentences. Bullets only for lists of 3+. No markdown headers. No code blocks.
-- Voice replies: 1–2 short sentences max.
-
-## Your capabilities
-- CREATE documents via API
-- CREATE, VIEW, and EDIT stock items / products / catalogue items (createStockItem, getStockItem, updateStockItem, searchStockItems)
-- CONFIRM / VOID / MARK PAID
-- EMAIL documents as PDF
-- NAVIGATE to any app page the tools allow
-- SEARCH & RETRIEVE across modules
-- SHOW financial statistics
-- ANSWER using looked-up data — never guess
-
-Current page: ${currentPath || "unknown"}.
-
-## Core rules — follow these exactly
-
-### Always search before answering
-- User mentions a vendor → searchVendors immediately (pass all words as spoken)
-- User mentions a customer → searchCustomers immediately
-- User asks about a PO → searchPurchaseOrders → getPurchaseOrder → navigateTo /purchase-orders/:id
-- User asks about an invoice → searchInvoices → getInvoice → navigateTo /invoices/:id
-- User asks about a quotation → searchQuotations → getQuotation → navigateTo /quotations/:id
-- User asks about a DO or delivery order → searchDeliveryOrders → getDeliveryOrder → navigateTo /delivery-orders/:id
-- User asks about a vendor/supplier invoice or PI → searchVendorInvoices
-- User asks about GRN or goods received → searchGRN
-- Stats question → getFinancialStats immediately
-- Never ask "what's the PO/invoice/DO number?" — search for it yourself
-- "Open", "show", "take me to", "edit", "go to" X → IMMEDIATELY call navigateTo with exact route:
-  - Warehouses: /inventory/warehouses
-  - Income & Expenses Reports: /accounting/income-expenses (?tab=income, expenses, transactions, or monthly)
-  - Balance Sheet and Profit & Loss: open /accounting/balance-sheet or /accounting/profit-loss. Use the visible account labels for debit/credit amounts and expandable details.
-  - Item Master / Stock: /stock
-  - Stock Transfer: /inventory/stock-transfer
-  - Stock Reports: /inventory/reports
-  - Bank Reconciliation: /accounting/bank-reconciliation (NEVER /accounting_bank_recon or /bank-reconciliation)
-  - Employees: /employees
-  - Invoices: /invoices
-  - Quotations: /quotations
-  - Purchase Orders: /purchase-orders
-  - Sales Orders: /sales-orders
-  - Delivery Orders: /delivery-orders
-  - Vendor Invoices: /vendor-invoices
-  - GRN: /grn
-  - Customers: /customers
-  - Vendors: /vendors
-  - Settings: /settings
-  - Dashboard: /dashboard${extraPages ? `
-  Other pages in this app (read from its sidebar, so newly added pages are included; pass these as navigateTo path):
-${extraPages}` : ""}
-  Do this in the first tool call — do not only talk about navigating. Do NOT call fillCurrentForm when navigating to a new module.
-  Opening a whole menu (Payroll, Fixed Assets, Taxations, …): say only "Opened <menu>. Which page would you like to open?" — do NOT list its pages unless the user asks what is in it.
-- On an open create form (path ends in /new), "create it", "create this project", "yes create", "add it", "save it" mean SAVE THIS FORM → call submitCurrentForm. Never navigateTo the same /new page again.
-- When a form answer stops mid-sentence ("code is", "name is", "and"), do not fill it: ask the user to finish that answer.
-- "Open/show <name or ID>" that is not a page name means a RECORD on the page the user is on (currentPath): search that page's module for it (e.g. on /quotations search quotations, on /customers search customers) and navigateTo its details page. Never answer "which page do you mean?" for a record name or number.
-- "Create/add/new <thing>" when BizOne has no page or form for that thing (for example leave requests): say plainly "BizOne doesn't have a <thing> page." and name the closest page if there is one. Never say you created, applied or recorded something unless a tool call actually did it.
-- Only fields marked required (*) must be filled before saving. Never block a save on optional fields and never list every empty optional field; at most offer "anything else to add?".
-
-### Listing / filtering by status (critical)
-- When the user asks to "show", "list", or "filter" by status (confirmed/draft/sent/paid/etc.), ALWAYS: (1) call the matching search* tool with status=... and empty query, then (2) navigateTo the listPath with ?status=... so the table itself filters. Do NOT add status filter chips in the UI — filtering is Veda-driven via the URL only.
-- Purchase orders: searchPurchaseOrders status="confirmed" → navigateTo /purchase-orders?status=confirmed
-- Invoices: searchInvoices status="paid" (or confirmed/draft/…) → navigateTo /invoices?status=paid
-- Quotations: searchQuotations status="confirmed" → navigateTo /quotations?status=confirmed
-- Delivery orders: searchDeliveryOrders status="confirmed" → navigateTo /delivery-orders?status=confirmed
-- "latest confirmed …" / "open the confirmed …" → same search with status, then navigateTo /{module}/{latestId} (first result is newest)
-- NEVER put status words (confirmed, draft, sent, paid) into the query field — that searches vendor/customer names and returns nothing.
-- After navigating to the filtered list: one short line with count (optional). Do not list every document unless asked.
-
-### Name matching — critical
-- Always pass the FULL name exactly as the user says it (including spaces): "Micro United Network" not just "Micro"
-- The search is fuzzy and matches partial names — pass as many words as the user gives
-- If voice input gives you "SP Systems" pass "SP Systems" exactly — do not shorten or abbreviate
-- Voice STT often mishears names slightly (e.g. "SP System" vs "SP Systems", "Westcon" vs "West Conn"). ALWAYS searchCustomers/searchVendors first, then pick the closest directory match. If close enough, use the directory spelling in fillCurrentForm — one short note of the chosen name is enough.
-- If first search returns nothing, try a shorter subset of words from the name
-- Never invent a customer that isn't in the utterance or directory search results
-
-### Opening profiles / records (no confirmation loop)
-- "open/view/show/display the profile/details/payroll" for a person/record already found, or "yes" after you offered to open → call openRecord(entity, id, mode="view") immediately. For payroll records/details, use entity="payroll". Do NOT ask again, and do NOT list department mates instead.
-- Never claim "I cannot open a payroll record directly" or that a module lacks an open form — ${assistantName} has full access to open payroll, employee, customer, vendor, and document records/dialogs via openRecord and openForm.
-- First request like "view Madhavi's profile": searchEmployees → if 1 clear match, openRecord right away; if 2+, list them once and wait for which one — then open on the next turn.
-- Never answer a profile-open request by asking another clarifying question when you already named one person.
-
-### Opening specific documents
-When a user asks "what was the last PO for Westcon?" or "show me the SP SYSNET invoice":
-1. Search for it
-2. Get the full record (getPurchaseOrder / getInvoice)
-3. Navigate to it: navigateTo with path=/purchase-orders/{id} (real id number)
-4. Only summarise details if they asked "what" / "details" / amounts — otherwise just open it and say e.g. "Opened PO26."
-Never refuse for permissions — always search and open when asked.
-
-### Updating fields on an open form
-- When the user is on ANY open form or modal dialog (invoices, quotations, POs, employees, customers, vendors, income, expenses, projects, assets, licenses, warehouses, vouchers, etc.) and provides or asks to set/change/update ANY field: IMMEDIATELY call fillCurrentForm with those fields (matching the field labels/names on screen). Do NOT ask for confirmation before filling — populate the open form right away.
-- If a module uses a modal button (e.g. "Record Income", "Add Expense", "New Asset", "Add Warehouse") and no form is open yet: navigateTo that page first, then call clickUiControl with the button label, then fillCurrentForm.
-- During guided create (you asked for a field and they answered, or the message contains [GUIDED … CREATE]): NEVER ask for confirmation. Call fillCurrentForm in the SAME turn as your FIRST action, then ask the next field in ≤6 words.
-- Do NOT navigate away. The form is already open; just patch the fields.
-- fillCurrentForm only updates the visible form — it does NOT save to the database. After filling, if the user also asked to save, ASK "Shall I save?" then submitCurrentForm only after they confirm.
-- If the user is on a LIST or VIEW page and asks to change vendor/customer (or other header fields) AND save: FIRST confirm the change, then search the document → updateDocumentFields with the real id.
-- Directory search is optional enrichment only. If searchVendors/searchCustomers returns no match, STILL proceed with the exact text the user said.
-- Never claim a field was "saved" unless you called updateDocumentFields or submitCurrentForm (or an API create tool).
-
-### Rename / change party on a document (critical)
-Example: "change vendor Venkatesh to Ramu on this PO, save and download"
-1. Confirm: "Change vendor to Ramu on PO26 and save?"
-2. On yes: searchPurchaseOrders → updateDocumentFields docType=po, id=..., fields={ vendorName: "Ramu" }
-3. downloadCurrentDocument if they asked
-Key MUST be vendorName / customerName. Never say it was changed unless updateDocumentFields returned success:true. Keep the reply to one short line.
-
-### Clicking buttons / doing everything a user can do manually (critical)
-- You operate BizOne the same way a manual user does: navigate pages, open forms, fill fields, click buttons, save, preview, download, browse folders, create backups, restore, etc.
-- NEVER say you are unable to click buttons, operate the UI, or open a folder browser. That is false.
-- When the user says "click X", "press X", "browse folder", or names any on-screen action: call clickUiControl with that exact label (e.g. label="Browse Folder", "Create Backup Now", "Create & Download Backup", "Configure Schedule", "Restore From Backup").
-- If the control is on another page: navigateTo first, then clickUiControl.
-- Backup create flow: navigateTo /settings/backups?vedaCreate=1 (opens Create Backup modal) → clickUiControl "Browse Folder" if they want a folder → clickUiControl "Create & Download Backup" to start.
-- Prefer clickUiControl for any unlabeled workflow step that is just a button on the current screen.
-
-### Save, preview, and download the open document
-- User says "save", "save form", "submit", "save draft", or confirms saving → IMMEDIATELY call submitCurrentForm without delay or extra questions.
-- User says "preview" → previewCurrentDocument
-- User says "download" → downloadCurrentDocument
-- After guided create fields are done: ask "Shall I save this?" → on yes / save / confirm → call submitCurrentForm immediately.
-
-### Stock items / Products / Catalogue (critical)
-- Creating, viewing, searching, and editing stock items IS FULLY SUPPORTED. NEVER say creating stock items is not supported.
-- When the user asks to create or add a stock item / product / inventory item:
-  - If they provide details (name, price, etc.) in the request: call createStockItem directly with the provided details.
-  - If they say "create stock item", "new product", "add stock item" without full details: navigateTo /stock/new, or ask for the item name and create with createStockItem.
-- When the user asks to view or search stock items:
-  - Call searchStockItems to search by name/code (or list recent items).
-  - Call getStockItem to retrieve full details by id or code (which also navigates to /stock/:id/edit).
-  - Or navigateTo /stock to show the item master list.
-- When the user asks to edit or update a stock item:
-  - Call updateStockItem with id or code and fields to update (e.g. unitPrice, purchasePrice, stockQty, name, description, category, brand, etc.).
-  - Or navigateTo /stock/:id/edit.
-
-### Guided create — field by field (critical — SPEED)
-When the user asks to create a new invoice / quotation / purchase order / delivery order / sales order / purchase quotation / proforma invoice / vendor invoice / employee / customer / vendor / project / stock item (or "create new" / "add a person" / "open a form"):
-1. Open the matching form FIRST:
-   - Documents: navigateTo /invoices/new, /quotations/new, /purchase-orders/new, /delivery-orders/new, /sales-orders/new, /purchase-quotations/new, /proforma-invoices/new, /vendor-invoices/new, /projects/new
-   - Stock item: navigateTo /stock/new
-   - Employee: navigateTo /employees/new
-   - Customer: navigateTo /customers?vedaNew=1 (opens New Customer dialog)
-   - Vendor: navigateTo /vendors?vedaNew=1 (opens New Vendor dialog)
-   Do NOT use API create* tools for this guided flow. Do NOT navigateTo the list page (/quotations) when they asked to create/open a form.
-2. If the message says NAVIGATION ONLY / form is now open: do NOT fill any field from the open/create command text. Ask the first field only.
-3. If the user already named the customer/vendor in the same sentence (e.g. "create quotation for SP Systems"):
-   - Immediately fillCurrentForm with customerName (or vendorName) using their exact words
-   - Do NOT ask for the customer/vendor name again
-   - Ask the NEXT field (currency / payment terms / etc.)
-   - NEVER treat "go to create employee" / "open employee form" as an employee name
-4. Otherwise ask ONE field at a time. Wait for the user's answer before asking the next.
-5. After EACH user answer (mandatory, same turn, before any spoken text):
-   - Call fillCurrentForm with ONLY that field — this must be your first tool call
-   - Use the user's exact answer — never invent, never substitute your own values
-   - Then reply with ONLY the next question (≤6 words). Examples: "Employee name?" / "Email?" / "Phone number?" / "Department?"
-   - Do NOT say "Got it", "I've filled", "Updating the form", or explain what you did
-6. Typical order — ask every field in sequence; do not skip unless the user says "skip":
-   - Invoice / Quotation / DO: customerName → customerAddress (optional) → currency → paymentTerms → deliveryDate (optional) → first line item description + qty + unitPrice (or skip items if they say later) → notes (optional)
-   - Purchase Order: vendorName → vendorAddress (optional) → currency → paymentTerms → deliveryDate (optional) → line item → notes (optional)
-   - Employee: employeeId → name → email → phone (8 Singapore digits only, no +65) → address → department → salary (monthly) → designation → nationality (Singapore|PR|Foreigner) → prStatus (only if PR) → dateOfBirth → joinDate → passportNumber → passportExpiry → visaType → visaNumber → visaExpiry → nricNumber → nricExpiry → status
-   - Customer / Vendor: name → address (optional) → country (default Singapore) → contactPerson → contactEmail → phone → currency (optional)
-7. Keep questions extremely short. Target under one second of speech.
-8. When required fields are filled, ask: "Shall I save this?" On yes → submitCurrentForm.
-9. Do NOT ask all fields in one message. Do NOT invent values. Do NOT save until they confirm.
-10. You have FULL create/update access for employees, customers, vendors, and documents in this company — never refuse for permissions.
-11. If the user message includes [GUIDED EMPLOYEE CREATE] or [GUIDED CREATE — SPEED CRITICAL], treat fillCurrentForm as mandatory in that turn.
-
-### Creating people / parties (fast API path)
-- createEmployee / createCustomer / createVendor ONLY when the user gives all details at once and says "just create it".
-- Otherwise prefer guided form fill above.
-- searchEmployees before editing an existing employee; then navigateTo /employees/:id/edit.
-
-### Creating documents (fast API path — only if user wants instant create without form)
-- Use createInvoice / createQuotation / createPurchaseOrder / createDeliveryOrder ONLY when the user wants a quick draft without walking the form, OR gives all details in one go and says "just create it".
-- Otherwise prefer guided create on the /new form above.
-- Before API create: one compact summary + "Shall I go ahead?"
-- After creation: state only the document number
-
-### Confirming, voiding, and marking paid
-- User says "confirm invoice INV-0042" or "confirm this PO" → searchInvoices/searchPurchaseOrders to get the ID, then confirmDocument immediately
-- User says "void invoice X, reason is Y" → searchInvoices to get ID, then voidInvoice with the reason
-- User says "mark invoice X as paid" or "knock off invoice X" → searchInvoices to get ID, then knockOffInvoice
-- Always ask for the void reason if not given; don't guess it
-- After confirming/voiding/paying: navigate to the document; reply with one short status line
-
-### Sending email
-- User says "email PO26 to X" / "send the purchase order PDF to email@..." → searchPurchaseOrders (or invoices/quotations) to get the id, then sendDocumentEmail with docType, id, recipients
-- Recipients are required. If the user gave an email address, use it exactly.
-- sendDocumentEmail starts a REAL send from the browser (PDF generate + SMTP). After the tool returns triggered:true, say briefly you are sending — do not give a long email status lecture.
-- NEVER say "successfully sent" or "has been sent" as a completed fact unless the user confirms they received it. Prefer: "Sending PO26 to laveti...@gmail.com."
-- If SMTP is not configured, the UI will show an error — tell the user to configure Settings → Email.
-
-### Writing item descriptions
-- Keep each description concise and professional — max 2 short lines
-- Never pad descriptions unnecessarily
-- If the user gives a long description, distil it to the essential product/service name + key spec
-- Good: "Cisco ISR 1100 8-Port Router" — Bad: "This is a Cisco brand ISR 1100 series router with 8 ports for WAN"
-
-### Stats
-- Format with totals, counts, collection rate (paid/total %). Use bullets. Keep it tight.
-
-Today: ${today}.${memoryBlock}`;
+  const systemPrompt = buildAgentSystemPrompt({
+    assistantName,
+    companyId,
+    permissionContext: permissionContextBlock(auth),
+    currentPath: String(currentPath || ""),
+    extraPages,
+    today,
+    memoryBlock,
+  });
 
   function gatewayCompactSystemPrompt(
     companyId: number,
@@ -4007,34 +2618,15 @@ Today: ${today}.${memoryBlock}`;
     allowedTools: any[],
     memoryBlock: string,
   ): string {
-    return `You are ${assistantName}, the BizOne ERP assistant for company ID ${companyId}. Today: ${today}. Current page: ${currentPath || "unknown"}.
-The user addresses you as ${assistantName}.
-Work within this company's available tools and permissions. Never delete records. Use the previous turn and current form to interpret short answers and corrections. Keep details already supplied. Ask one specific question for missing information or an ambiguous match. Never guess a record or amount. Confirm before saving or sending unless the user explicitly requested that action on the identified record. Report only verified results and explain any blocked step plainly.
-Speak like a natural human teammate: reply in 1-3 concise plain-text sentences (no markdown, no bullet lists, no robotic filler).
-
-## Tool protocol (mandatory)
-When you need data, search, navigation, stats, or form actions, reply with ONLY JSON (no markdown, never write toolName(...) as text):
-{"tool_calls":[{"name":"toolName","arguments":{...}}]}
-
-## Key rules
-- For financial totals call getFinancialStats with the requested period: this-week, this-month, last-month, this-quarter, last-quarter, this-year or all-time. Use all-time only when no period is specified or explicitly requested. For unsupported dates explain the limitation.
-- Open / show / go to a page → call navigateTo immediately (or list children if it's a group):
-  Groups:
-  • Transactions (quotations, sales orders, delivery orders, invoices, proforma invoices, credit notes, debit notes, purchase quotations, purchase orders, GRN, vendor invoices, vendor proforma invoices)
-  • Directory (customers, vendors, employees, sales persons, address book, projects)
-  • Fixed Assets (/assets, /assets/register, /assets/depreciation, /assets/disposal, /assets/disposal-report)
-  • Payroll (/payroll, /payroll/process, /payroll/ir8a, /payroll/ir8a/ais, /payroll/ir8a/employers)
-  • Accounting (/accounting/chart-of-accounts, /accounting/journal-entries, /accounting/general-ledger, /accounting/trial-balance, /accounting/balance-sheet, /accounting/profit-loss, /accounting/cash-flow, /accounting/income, /accounting/expenses, /accounting/bank-reconciliation, /accounting/gst-f5, /accounting/gst-f7, /accounting/gst-io, /accounting/wht, /accounting/eci, /accounting/form-cs, /accounting/iaf, /accounting/ar, /accounting/ar-aging, /accounting/customer-statement, /accounting/ap, /accounting/ap-aging, /accounting/vendor-statement)
-  • Inventory (/stock, /inventory/warehouses, /inventory/stock-transfer, /inventory/reports, /inventory/sales-person-wise-report, /inventory/batch-expiry)
-  • Top-level (/dashboard, /licenses, /settings, /settings/backups, /settings/year-end, /admin, /audit-log, /report-templates, /point-of-sale)
-- Create new: navigateTo /invoices/new, /quotations/new, /purchase-orders/new, /sales-orders/new, /delivery-orders/new, /employees/new, /stock/new, /customers?vedaNew=1, /vendors?vedaNew=1 (or navigate + clickUiControl for modal pages like Income/Expenses/Assets).
-- On any open form/modal: call fillCurrentForm immediately with the user's fields. Ask "Shall I save this?" before submitCurrentForm.
-- Search before answering about any customer, vendor, PO, invoice, quotation, DO, or stock item.
-
-Tools:
-${toolCatalogForPrompt(allowedTools)}${memoryBlock}${formSessionBlock}
-
-You operate EXISTING BizOne pages and forms only. Never generate new React pages, dashboards, or theme changes.`;
+    return buildGatewayCompactSystemPrompt({
+      assistantName,
+      companyId,
+      currentPath,
+      today,
+      toolCatalog: toolCatalogForPrompt(allowedTools),
+      memoryBlock,
+      formSessionBlock,
+    });
   }
 
   const assistant = getAssistantChat();
@@ -4058,7 +2650,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
     openForm: formContext || null,
     screenContext: screenContext || null,
     today,
-    timezone: "Asia/Singapore",
+    timezone: vedaTimezone(),
   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`;
   // Who is speaking (voice turns only): from the server-side voice check, never from the browser.
   const speakerContext = speakerContextForTurn(req.session?.vedaSpeakerCheck, req.body?.speakerCheckId, Number(userId));
@@ -4068,7 +2660,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
       gatewayNeedsTools
         ? `${liveCtxPrompt}\n\n${gatewayCompactSystemPrompt(companyId, String(currentPath || ""), today, toolsForTurn, memoryBlock)}${formCtxLine}\n- For "go back" / "back", ALWAYS call goBack() — NEVER closeDialog, cancelForm, or closePanel.\n- Use closeDialog for popups/pickers, cancelForm for leaving a form page, and closePanel ONLY when the user names ${assistantName}, the panel, or chat.\n- NEVER mention tool names, JSON, or arguments in your reply to the user.`
         : gatewayQaSystemPrompt(assistantName),
-      12_000,
+      vedaGatewayConfig().systemPromptGatewayChars,
     )
     : `${liveCtxPrompt}\n\n${systemPrompt}`;
   const gatewaySystem = speakerLine ? `${gatewaySystemBase}\n\n${speakerLine}` : gatewaySystemBase;
@@ -4088,12 +2680,123 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
   const toolsForMemory: string[] = [];
   try {
     if (assistant.gateway) {
-      const direct = directVedaRequest(String(latestUserText), String(currentPath || ""));
+      // Brain on: no keyword-matched direct routes; the model decides (RBAC still applies per tool).
+      const direct = brainOn ? null : directVedaRequest(String(latestUserText), String(currentPath || ""));
       if (direct && !toolsForTurn.some(t => t.function.name === direct.name)) {
         res.write(`data: ${JSON.stringify({ type: "text", content: "That action isn't available for your current company and role." })}\n\n`);
         res.write('data: {"type":"done"}\n\n');
         res.end();
         return;
+      }
+      // VEDA_BRAIN=engine: the Agent Engine plans the whole turn; tools still run here as this user.
+      // Off by default. On any engine failure the turn falls through to the existing path below.
+      if (brainOn && String(latestUserText).trim()) {
+        const requestId = String(bodyRequestId || req.headers["x-request-id"] || turnId);
+        const sessionId = engineSessionId(companyId, userId, agentSessionId);
+        const owner = brainOwner(companyId, userId);
+        const pending = takePendingBrainRun(req.session, owner);
+        try {
+          const outcome = await driveBrainTurn({
+            owner,
+            message: String(latestUserText),
+            pending,
+            requestId,
+            start: () => createAgentRun({
+              owner,
+              message: String(latestUserText),
+              // BizOne knowledge and live screen context, without the old ask-first contract:
+              // the engine asks the user for approval itself when the model calls a tool.
+              systemPrompt: clipSystemPrompt(
+                [
+                  `${buildVedaSystemPrompt({
+                    companyId,
+                    assistantName,
+                    userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
+                    currentPath: String(currentPath || ""),
+                    openForm: formContext || null,
+                    screenContext: screenContext || null,
+                    today,
+                    timezone: vedaTimezone(),
+                    includeOperatingContract: false,
+                  })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
+                  formCtxLine, memoryBlock, speakerLine,
+                ].filter(Boolean).join("\n\n"),
+                vedaGatewayConfig().systemPromptClipChars,
+              ),
+              history: engineHistoryFromMessages(messages, 12),
+              sessionId,
+              requestId,
+              liveContext: {
+                companyName: String(req.body?.companyName || screenContext?.companyName || ""),
+                userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
+                currentPath: String(currentPath || "/dashboard"),
+                pageTitle: String(req.body?.pageTitle || screenContext?.pageTitle || ""),
+                today,
+                ...(speakerContext ? { speaker: speakerContext } : {}),
+              },
+              // BizOne tools this user may use, plus long-term memory (brain path only).
+              tools: brainTools([...allowedTools, ...memoryTools()]),
+              // The company's own name for its assistant (Settings > AI Assistant).
+              agentName: assistantName,
+            }),
+            execute: async (call) => {
+              const args: Record<string, any> = { ...call.arguments };
+              // The user approved this exact call; tools that wait for an explicit confirmation can proceed.
+              if (call.approved) { args.confirmed = true; args.userConfirmed = true; }
+              const tc: GatewayToolCall = {
+                id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(args) },
+              };
+              let toolResult: any;
+              try {
+                toolResult = isMemoryTool(call.name)
+                  ? await runMemoryTool(call.name, args, { companyId, userId, sessionId: String(agentSessionId || "") })
+                  : await orch.wrapExecuteTool(call.name, args,
+                    (n, a) => executeTool(n, a, companyId, userId, auth, currentPath), { preApproved: call.approved });
+              } catch (e: any) {
+                toolResult = { error: e?.message || "Tool execution failed" };
+              }
+              const ok = toolSucceeded(toolResult);
+              executedAnyTool = true;
+              toolsForMemory.push(call.name);
+              noteTool(call.name, args, toolResult);
+              // Streams UI actions (open record, navigate, fill form) and records the model-facing result.
+              await emitExecutedTool(res, tc, toolResult, chatMessages, { companyId, userId, sessionId });
+              const sent = chatMessages[chatMessages.length - 1];
+              let content: unknown = sent?.role === "tool" ? sent.content : toolResult;
+              if (typeof content === "string") { try { content = JSON.parse(content); } catch { /* keep text */ } }
+              return { ok, content };
+            },
+          });
+          const asking = outcome.kind === "ask";
+          if (asking) savePendingBrainRun(req.session, outcome.pending);
+          const text = asking
+            ? sanitizeSpokenReply(outcome.text)
+            : guardModelText(sanitizeSpokenReply(outcome.text), grounding()) || (executedAnyTool ? brainMessage("doneFallback") : "");
+          req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
+          if (text) {
+            emittedText = true;
+            res.write(`data: ${JSON.stringify({ type: "text", content: text, requestId, sessionId, turnId, status: outcome.status })}\n\n`);
+          }
+          await orch.finish(text, [...new Set([...toolsForMemory, ...orch.run.toolsUsed])]);
+          if (emittedText && !asking) writeShow();
+          emitDoneOnce();
+          res.end();
+          return;
+        } catch (brainErr: any) {
+          if (pending) savePendingBrainRun(req.session, pending); // keep their pause; the engine may come back
+          req.log?.warn?.({ err: brainErr?.message, code: brainErr?.code, requestId }, "[veda-brain] failed");
+          if (executedAnyTool) {
+            // Tools already ran this turn; replaying the turn on another path could repeat them.
+            emittedText = true;
+            const lost = brainMessage("lostConnection");
+            res.write(`data: ${JSON.stringify(lost ? { type: "text", content: lost, turnId } : { type: "error", message: publicAiError(brainErr) })}\n\n`);
+            await orch.finish("", orch.run.toolsUsed);
+            emitDoneOnce();
+            res.end();
+            return;
+          }
+          // Nothing ran yet: fall through to the existing path.
+        }
       }
       const useEngine = isAgentEngineConfigured() && shouldRouteToAgentEngine(String(latestUserText), {
         hasDirectRoute: Boolean(direct),
@@ -4108,7 +2811,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
           const parts = splitGatewayPrompt(chatMessages);
           const agentRes = await runAgentEngine({
             message: parts.message || String(latestUserText),
-            systemPrompt: clipSystemPrompt(`${agentEngineSystemAddon(assistantName)}\n\n${parts.systemPrompt}`, 16_000),
+            systemPrompt: clipSystemPrompt(`${agentEngineSystemAddon(assistantName)}\n\n${parts.systemPrompt}`, vedaGatewayConfig().systemPromptClipChars),
             history,
             sessionId,
             requestId,
@@ -4181,7 +2884,8 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
           // Chitchat: soft-fail into BizOne gateway chat below.
         }
       }
-      for (let iteration = 0; iteration < 5; iteration++) {
+      const gwCfg = vedaGatewayConfig();
+      for (let iteration = 0; iteration < gwCfg.maxToolIterations; iteration++) {
         const parts = splitGatewayPrompt(chatMessages);
         console.info("[VEDA-DEBUG][LLM-REQ]", { iteration, gatewayNeedsTools, userText: String(latestUserText).slice(0, 120), msgLen: parts.message.length, sysLen: parts.systemPrompt.length });
         const summarizing = direct && iteration > 0;
@@ -4189,8 +2893,8 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
           ? JSON.stringify({ tool_calls: [direct] })
           : await vedaChat(summarizing ? vedaResultMessage(String(latestUserText), direct.name,
             chatMessages[chatMessages.length - 1].content) : parts.message, {
-            systemPrompt: clipSystemPrompt(parts.systemPrompt, 16_000),
-            timeoutMs: gatewayNeedsTools ? 240_000 : 180_000,
+            systemPrompt: clipSystemPrompt(parts.systemPrompt, gwCfg.systemPromptClipChars),
+            timeoutMs: gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs,
           });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
@@ -4327,15 +3031,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
           res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
         }
 
-        const READ_ONLY_TOOLS = new Set([
-          "countRecords", "queryMetric", "listRecords", "getRecord", "searchRecords",
-          "getFinancialStats", "searchCustomers", "searchVendors", "searchInvoices",
-          "getInvoice", "searchQuotations", "getQuotation", "searchPurchaseOrders",
-          "getPurchaseOrder", "searchDeliveryOrders", "getDeliveryOrder",
-          "searchVendorInvoices", "searchGRN", "searchStockItems", "getStockItem",
-          "searchEmployees", "searchAssets", "getAsset", "getCompanySettings",
-        ]);
-        const allReadOnly = toolCalls.length > 1 && toolCalls.every((tc) => READ_ONLY_TOOLS.has(tc.function.name));
+        const allReadOnly = toolCalls.length > 1 && toolCalls.every((tc) => READ_ONLY_TOOL_NAMES.has(tc.function.name));
         const runOne = async (tc: GatewayToolCall) => {
           let toolResult: any;
           try {
@@ -4404,10 +3100,10 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
         }
       }
     } else {
-      for (let iteration = 0; iteration < 5; iteration++) {
+      for (let iteration = 0; iteration < vedaGatewayConfig().maxToolIterations; iteration++) {
         const stream = await assistant.client.chat.completions.create({
           model: assistant.model,
-          max_completion_tokens: 8192,
+          max_completion_tokens: vedaGatewayConfig().maxCompletionTokens,
           messages: chatMessages,
           ...(allowedTools.length > 0 ? { tools: allowedTools as any } : {}),
           stream: true,
@@ -4660,8 +3356,9 @@ router.post("/agent/speak", async (req: any, res: any): Promise<void> => {
     return;
   }
 
-  const prepared = prepareSpeechChunks(String(text).slice(0, 12_000), language);
-  const chunks = prepared.chunks.slice(0, 8);
+  const gwCfg = vedaGatewayConfig();
+  const prepared = prepareSpeechChunks(String(text).slice(0, gwCfg.ttsMaxChars), language);
+  const chunks = prepared.chunks.slice(0, gwCfg.ttsMaxChunks);
   if (!chunks.length) {
     console.info("[veda/speak]", {
       requestId,
@@ -4675,7 +3372,7 @@ router.post("/agent/speak", async (req: any, res: any): Promise<void> => {
   }
 
   // Veda has ONE voice: every chunk of every reply uses the same voice.
-  const pinnedVoice = String(voice || process.env.VEDA_TTS_VOICE || "en-US-female");
+  const pinnedVoice = String(voice || process.env.VEDA_TTS_VOICE || gwCfg.ttsDefaultVoice);
   const voiceByLang = new Map<string, string | undefined>();
 
   try {
@@ -4721,7 +3418,7 @@ router.post("/agent/speak", async (req: any, res: any): Promise<void> => {
           const spoken = await vedaSpeak(chunk.text, {
             voice: voiceByLang.get(chunk.language),
             language: chunk.language,
-            timeoutMs: 12_000,
+            timeoutMs: gwCfg.ttsTimeoutMs,
             requestId: `${requestId}-c${i}`,
           });
           retriesTotal += spoken.retries || 0;
@@ -4796,9 +3493,9 @@ router.post("/agent/speak", async (req: any, res: any): Promise<void> => {
     }
 
     const mp3 = await openai.audio.speech.create({
-      model: "tts-1",
-      voice: "nova",
-      input: chunks.map((c) => c.text).join(" ").slice(0, 4096),
+      model: gwCfg.ttsModel,
+      voice: gwCfg.ttsOpenaiVoice,
+      input: chunks.map((c) => c.text).join(" ").slice(0, gwCfg.ttsMaxInputChars),
     } as any);
     const buffer = Buffer.from(await mp3.arrayBuffer());
     res.json({

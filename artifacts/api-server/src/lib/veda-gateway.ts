@@ -9,6 +9,7 @@
  * Model: VEDA_LLM_MODEL (for example qwen3.5:9b). The gateway selects that model.
  * If /api/v1/chat is missing, fall back to OpenAI /v1/chat/completions, then Ollama /api/chat.
  */
+import { vedaGatewayConfig } from "./veda-config.js";
 
 export function isVedaGatewayConfigured(): boolean {
   return Boolean((process.env.VEDA_GATEWAY_URL || "").trim());
@@ -75,7 +76,7 @@ function configuredModelName(): string {
 export function ensureGatewayModel(): Promise<string> {
   const configured = configuredModelName();
   if (configured) return Promise.resolve(configured);
-  if (!modelLookup || Date.now() - modelLookupAt > 30_000) {
+  if (!modelLookup || Date.now() - modelLookupAt > vedaGatewayConfig().modelLookupTtlMs) {
     modelLookupAt = Date.now();
     modelLookup = discoverGatewayModel();
   }
@@ -84,7 +85,7 @@ export function ensureGatewayModel(): Promise<string> {
 
 async function readJson(url: string): Promise<{ status: number; body: any } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), vedaGatewayConfig().modelProbeTimeoutMs);
   try {
     const res = await fetch(url, { headers: gatewayHeaders(), signal: controller.signal });
     const raw = await res.text();
@@ -99,8 +100,9 @@ async function readJson(url: string): Promise<{ status: number; body: any } | nu
 }
 
 async function discoverGatewayModel(): Promise<string> {
+  const cfg = vedaGatewayConfig();
   const base = gatewayBase();
-  if (!base) return "qwen";
+  if (!base) return cfg.defaultModel;
   const root = base.replace(/\/v1$/i, "");
   const names: string[] = [];
   const platform = await readJson(`${root}/api/v1/models`);
@@ -124,7 +126,13 @@ async function discoverGatewayModel(): Promise<string> {
       }
     }
   }
-  const chosen = names.find((name) => /qwen/i.test(name)) || names[0] || "qwen";
+  let preferred: RegExp | null = null;
+  try {
+    preferred = new RegExp(cfg.preferredModelPattern, "i");
+  } catch {
+    preferred = null;
+  }
+  const chosen = (preferred ? names.find((name) => preferred!.test(name)) : undefined) || names[0] || cfg.defaultModel;
   if (names.length > 0 && !configuredModelName()) process.env.VEDA_LLM_MODEL = chosen;
   return chosen;
 }
@@ -155,9 +163,10 @@ export async function logGatewayStatus(log?: { info?: Function; warn?: Function 
 }
 
 function clipGatewayMessage(text: string): string {
+  const limit = vedaGatewayConfig().maxMessageChars;
   const trimmed = text.trim();
-  if (trimmed.length <= 20000) return trimmed;
-  return trimmed.slice(trimmed.length - 20000);
+  if (trimmed.length <= limit) return trimmed;
+  return trimmed.slice(trimmed.length - limit);
 }
 
 /** Simple chat completion against the Veda gateway. Returns plain text. */
@@ -172,7 +181,8 @@ export async function vedaChat(
 
   const controller = new AbortController();
   // qwen3.5:9b on the Ubuntu box often needs 1–2+ minutes on a cold start.
-  const timeoutMs = opts?.timeoutMs ?? 180_000;
+  const cfg = vedaGatewayConfig();
+  const timeoutMs = opts?.timeoutMs ?? cfg.chatTimeoutMs;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const model = await ensureGatewayModel();
   const root = base.replace(/\/v1$/i, "");
@@ -209,7 +219,7 @@ export async function vedaChat(
     const messages = systemPrompt
       ? [{ role: "system", content: systemPrompt }, { role: "user", content: userMessage }]
       : [{ role: "user", content: userMessage }];
-    res = await post(completionsUrl, { model, messages, max_tokens: 2048, temperature: 0.2, think: !disableThink });
+    res = await post(completionsUrl, { model, messages, max_tokens: cfg.maxTokens, temperature: cfg.temperature, think: !disableThink });
   }
 
     if (res.status === 404 || res.status === 405) {
@@ -220,7 +230,7 @@ export async function vedaChat(
           : [{ role: "user", content: userMessage }],
         stream: false,
         think: !disableThink,
-        options: { temperature: 0.2, num_predict: 2048 },
+        options: { temperature: cfg.temperature, num_predict: cfg.maxTokens },
       });
     }
 
@@ -246,7 +256,7 @@ export async function vedaChat(
     const isTransient = !status || status >= 500 || /empty response/i.test(String(firstErr?.message || ""));
     const retries = opts?.retries ?? 1;
     if (!isTransient || retries < 1) throw firstErr;
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, cfg.retryDelayMs));
     return await doRequest();
   }
 } finally {
@@ -259,7 +269,7 @@ export async function vedaTranscribe(audio: Buffer, filename = "audio.webm"): Pr
   const base = gatewayBase();
   if (!base) throw new Error("VEDA_GATEWAY_URL is not configured");
   const root = base.replace(/\/v1$/i, "");
-  const engine = (process.env.VEDA_STT_ENGINE || "fast-whisper").trim();
+  const engine = (process.env.VEDA_STT_ENGINE || vedaGatewayConfig().sttEngine).trim();
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(audio)]), filename);
   if (engine) {
@@ -270,7 +280,7 @@ export async function vedaTranscribe(audio: Buffer, filename = "audio.webm"): Pr
   delete headers["Content-Type"];
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60_000);
+  const timer = setTimeout(() => controller.abort(), vedaGatewayConfig().sttTimeoutMs);
   try {
     const res = await fetch(`${root}/api/v1/stt/transcribe`, {
       method: "POST",
@@ -438,9 +448,10 @@ let breakerState: BreakerState = "closed";
 let ttsFailTimestamps: number[] = [];
 let ttsCircuitOpenUntil = 0;
 let halfOpenProbeInFlight = false;
-const TTS_CIRCUIT_FAILS = 5;
-const TTS_CIRCUIT_WINDOW_MS = 30_000;
-const TTS_CIRCUIT_COOLDOWN_MS = 15_000;
+const TTS_CFG = vedaGatewayConfig();
+const TTS_CIRCUIT_FAILS = TTS_CFG.ttsCircuitFails;
+const TTS_CIRCUIT_WINDOW_MS = TTS_CFG.ttsCircuitWindowMs;
+const TTS_CIRCUIT_COOLDOWN_MS = TTS_CFG.ttsCircuitCooldownMs;
 
 function logBreaker(from: BreakerState, to: BreakerState, reason: string) {
   console.warn("[veda-gateway][tts][breaker]", { from, to, reason, openUntil: ttsCircuitOpenUntil || null });
@@ -509,7 +520,7 @@ export type TtsVoiceInfo = {
 let voicesCache: TtsVoiceInfo[] = [];
 let voicesCacheAt = 0;
 let voicesRefreshTimer: ReturnType<typeof setInterval> | null = null;
-const VOICES_TTL_MS = 60_000;
+const VOICES_TTL_MS = TTS_CFG.ttsVoicesTtlMs;
 
 export function getCachedAvailableVoices(): TtsVoiceInfo[] {
   return voicesCache.filter((v) => v.available);
@@ -522,7 +533,7 @@ export async function refreshTtsVoicesCache(): Promise<TtsVoiceInfo[]> {
   try {
     const res = await fetch(`${root}/api/v1/tts/voices?only_available=true`, {
       headers: gatewayHeaders(),
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(TTS_CFG.ttsProbeTimeoutMs),
     });
     if (!res.ok) {
       console.warn("[veda-gateway][tts] voices refresh failed", { status: res.status });
@@ -709,7 +720,7 @@ async function halfOpenProbe(root: string): Promise<boolean> {
     const voice = selectAvailableVoice("en");
     const payload: TtsPayload = { text: "Ready", language: "en" };
     if (voice) payload.voice = voice;
-    await synthesizeOnce(root, payload, 8_000, requestId);
+    await synthesizeOnce(root, payload, TTS_CFG.ttsProbeTimeoutMs, requestId);
     noteTtsSuccess("half_open_probe_ok");
     return true;
   } catch (e) {
@@ -781,7 +792,7 @@ export async function vedaSpeak(
 
   const payload: TtsPayload = { text: clean, language };
   if (voice) payload.voice = voice;
-  const timeoutMs = opts?.timeoutMs ?? 12_000;
+  const timeoutMs = opts?.timeoutMs ?? TTS_CFG.ttsTimeoutMs;
 
   let retries = 0;
   try {
@@ -793,7 +804,7 @@ export async function vedaSpeak(
       const err = e as VedaSpeakError;
       if (err instanceof VedaSpeakError && err.retryable) {
         retries = 1;
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, TTS_CFG.retryDelayMs));
         const result = await synthesizeOnce(root, payload, timeoutMs, requestId);
         noteTtsSuccess();
         return { ...result, retries };
@@ -833,7 +844,7 @@ export async function probeTtsEngines(): Promise<{
     const voice = selectAvailableVoice("en");
     const payload: TtsPayload = { text: "Ready", language: "en" };
     if (voice) payload.voice = voice;
-    const r = await synthesizeOnce(root, payload, 8_000, requestId);
+    const r = await synthesizeOnce(root, payload, TTS_CFG.ttsProbeTimeoutMs, requestId);
     engines.piper = { ok: true, latencyMs: r.latencyMs };
     return { ok: true, circuitOpen: false, engines, voicesAvailable: getCachedAvailableVoices().length };
   } catch (e) {

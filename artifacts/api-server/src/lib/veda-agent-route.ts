@@ -3,6 +3,41 @@
  * UI design requests stay out of the ERP tool loop.
  */
 import { isUiDesignRequest } from "./veda-ui-intent.js";
+import { getVedaRuntimeConfig, vedaAgentName } from "./veda-config.js";
+
+const DEFAULT_BIZONE_KEYWORDS = [
+  "invoice",
+  "quotation",
+  "payroll",
+  "employee",
+  "customer",
+  "vendor",
+  "gst",
+  "receivable",
+  "payable",
+  "purchase order",
+  "sales order",
+];
+
+const DEFAULT_ENGINE_INTENTS = ["infra_monitor", "chitchat"];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function bizoneKeywordPattern(): RegExp | null {
+  const configured = getVedaRuntimeConfig().routing?.bizoneKeywords;
+  const words = (Array.isArray(configured) && configured.length ? configured : DEFAULT_BIZONE_KEYWORDS)
+    .map((word) => String(word || "").trim())
+    .filter(Boolean);
+  if (!words.length) return null;
+  return new RegExp(`\\b(?:${words.map(escapeRegex).join("|")})\\b`, "i");
+}
+
+function engineIntents(): string[] {
+  const configured = getVedaRuntimeConfig().routing?.engineIntents;
+  return Array.isArray(configured) && configured.length ? configured.map(String) : DEFAULT_ENGINE_INTENTS;
+}
 
 export type VedaIntent =
   | "navigate"
@@ -19,7 +54,7 @@ export function isInfraMonitorIntent(text: string): boolean {
   const t = String(text || "").trim().toLowerCase();
   if (!t) return false;
   // Explicit BizOne ERP topics win over infra keywords that might appear in prose.
-  if (/\b(?:invoice|quotation|payroll|employee|customer|vendor|gst|receivable|payable|purchase\s*order|sales\s*order)\b/i.test(t)) {
+  if (bizoneKeywordPattern()?.test(t)) {
     return false;
   }
   return (
@@ -66,8 +101,7 @@ export function shouldRouteToAgentEngine(
 ): boolean {
   if (opts?.hasDirectRoute) return false;
   const intent = classifyIntent(text);
-  if (intent === "infra_monitor") return true;
-  if (intent === "chitchat") return true;
+  if (engineIntents().includes(intent)) return true;
   // Follow-ups about infra after a prior engine turn (short context questions)
   if (!opts?.gatewayNeedsTools && /^(?:and|what about|how about|also)\b/i.test(String(text || "").trim())) {
     return isInfraMonitorIntent(text) || /^(?:and|what about|how about|also)\s+(?:temp|temperature|vram|memory|ram|cpu|gpu|that)[.?!]*$/i.test(String(text || "").trim());
@@ -99,8 +133,8 @@ export function engineHistoryFromMessages(
   return withoutLatestUser.slice(-Math.max(2, cap));
 }
 
-export function agentEngineSystemAddon(assistantName = "Veda"): string {
-  const name = String(assistantName || "Veda").slice(0, 40);
+export function agentEngineSystemAddon(assistantName = vedaAgentName()): string {
+  const name = String(assistantName || vedaAgentName()).slice(0, 40);
   return [
     `You are ${name} speaking to a BizOne user. Be concise and natural (1–2 short sentences by default).`,
     "Use your monitoring tools for GPU, host, gateway, models, and AI service status. Never invent metrics.",

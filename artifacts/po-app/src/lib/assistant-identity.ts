@@ -11,6 +11,8 @@ export type AssistantIdentity = {
   allowInterruptions: boolean;
   /** Someone in this company has a voice learnt by the server's speaker recognition. */
   hasEnrolledVoices?: boolean;
+  /** The server's agent engine is on (VEDA_BRAIN=engine): every message goes to it, no browser shortcuts. */
+  agentBrain?: boolean;
 };
 
 const VEDA_ALIASES = [
@@ -32,7 +34,13 @@ export const DEFAULT_ASSISTANT: AssistantIdentity = {
   continuousListening: true,
   allowInterruptions: true,
   hasEnrolledVoices: false,
+  agentBrain: false,
 };
+
+/** True when the agent engine decides every turn: browser shortcuts must stand aside. */
+export function agentBrainOn(): boolean {
+  return Boolean(current.agentBrain);
+}
 
 let current: AssistantIdentity = { ...DEFAULT_ASSISTANT };
 
@@ -58,6 +66,8 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     hasEnrolledVoices: Array.isArray((next as any)?.speakers)
       ? (next as any).speakers.length > 0
       : typeof next?.hasEnrolledVoices === "boolean" ? next.hasEnrolledVoices : Boolean(current.hasEnrolledVoices),
+    // Only GET /api/ai-assistant reports it; a settings save keeps what we knew.
+    agentBrain: typeof next?.agentBrain === "boolean" ? next.agentBrain : Boolean(current.agentBrain),
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("ai-assistant-config", { detail: current }));

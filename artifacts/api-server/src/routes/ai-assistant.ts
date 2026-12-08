@@ -18,6 +18,7 @@ import {
   VOICE_ENGINE_MISSING,
   ASSISTANT_DEFAULTS,
 } from "../lib/ai-assistant.js";
+import { vedaBrainEnabled } from "../lib/veda-brain.js";
 
 const router = Router();
 
@@ -64,7 +65,7 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
     config = await getCompanyAssistant(ids.companyId);
   } catch (err: any) {
     console.error("[ai-assistant] settings unavailable:", err?.message || err);
-    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true });
+    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true, agentBrain: vedaBrainEnabled() });
     return;
   }
   // Samples saved while the speaker service was down are learnt now (one at a time).
@@ -74,7 +75,9 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
     listVoices(ids.companyId).catch(() => []),
     speakerEngineReady().catch(() => false),
   ]);
-  res.json({ ...config, speakers, voices, voiceEngineReady });
+  // agentBrain: the agent engine decides every turn, so the browser must send each message to it
+  // instead of answering from its own shortcuts.
+  res.json({ ...config, speakers, voices, voiceEngineReady, agentBrain: vedaBrainEnabled() });
 });
 
 router.put("/ai-assistant", async (req, res): Promise<void> => {

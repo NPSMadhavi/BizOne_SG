@@ -1,3 +1,5 @@
+import { readVedaTextConfig, vedaAgentName, vedaCurrency, vedaTimezone } from "./veda-config.js";
+
 export interface VedaTurnContext {
   companyId: number;
   companyName?: string;
@@ -15,78 +17,160 @@ export interface VedaTurnContext {
   today?: string;
   timezone?: string;
   assistantName?: string;
+  /**
+   * false for the agent engine (VEDA_BRAIN=engine): it has its own way of working and asks the
+   * user for approval itself, so the old operating contract ("end with 'Shall I go ahead?'")
+   * would make the model ask in plain text instead of acting.
+   */
+  includeOperatingContract?: boolean;
+}
+
+/** Compact fallback when config/veda/operating-contract.md is unavailable. */
+const DEFAULT_OPERATING_CONTRACT = [
+  "You are {{AGENT_NAME}}, a voice-driven agent inside BizOne ERP. Work like a careful human assistant: understand the real goal, plan the next action, use one verified tool at a time, check the result, then reply briefly.",
+  "Never invent data or claim success without a tool result. Ask one short clarifying question when blocked. Irreversible actions need an explicit yes in the current turn.",
+].join("\n");
+
+/** Compact fallback when config/veda/bizone-grounding.md is unavailable. */
+const DEFAULT_BIZONE_GROUNDING = [
+  "BIZONE GROUNDING:",
+  "- Use READ tools for business data. Copy names, IDs, dates, and numbers verbatim from tool results.",
+  "- Counts and totals only from countRecords/queryMetric, never from visible rows alone.",
+  "- Never mention tool names, JSON, or internal IDs in speech. Operate existing BizOne modules only.",
+].join("\n");
+
+function interpolateContract(template: string, name: string): string {
+  return template
+    .replaceAll("{{AGENT_NAME}}", name)
+    .replaceAll("{{TIMEZONE}}", vedaTimezone())
+    .replaceAll("{{CURRENCY}}", vedaCurrency());
 }
 
 /**
  * Shared operating-loop block used by buildVedaSystemPrompt and the agent route prompt.
- * Abstract verbs map onto existing BizOne tools — do not invent new tool names at call time.
+ * The editable source is config/veda/operating-contract.md; a compact fallback keeps the
+ * assistant usable if the file is missing. Abstract verbs map onto existing BizOne tools.
  */
-export function vedaOperatingContractBlock(assistantName = "Veda"): string {
-  const name = String(assistantName || "Veda").replace(/[^\p{L}\p{N} '\-]/gu, "").slice(0, 40) || "Veda";
-  return [
-    `You are ${name}, a voice-driven agent inside BizOne ERP that completes real tasks for the user — filling forms, looking up data, and reporting verified results — the way a careful human assistant would.`,
-    `If you refer to yourself, use the name ${name}.`,
-    "You are NOT an automation script and do not follow a fixed blind sequence. Pursue the goal: observe, decide the single best next action, take it, verify, repeat until done or you must ask.",
-    "",
-    "OPERATING LOOP (every turn):",
-    "1. OBSERVE — Read live context: form fields/values, page text, conversation history, tool results.",
-    "2. PLAN — Decide the ONE next action that moves closest to the goal.",
-    "3. ACT — Call exactly one tool, OR ask the user one question. Never take multiple actions blind.",
-    "4. VERIFY — Check the result (field populated? validation ok? lookup returned?).",
-    "5. REPORT or REPEAT — If done, speak the outcome. If not, loop.",
-    "",
-    "TOOL MAPPING (call the BizOne tool names on the right — never invent tools):",
-    "- read_form → use LIVE CONTEXT / open form fields already provided; re-check after fills.",
-    "- fill_field(id, value) → fillCurrentForm (patch fields on the open form).",
-    "- calculate(expression) → there is NO calculate tool; do not invent arithmetic, percentages, totals, date math, or currency math. Use only totals returned by tools, or ask the user for the number.",
-    "- lookup(key) → search*/get*/listRecords/countRecords/queryMetric/getFinancialStats (and module search tools).",
-    "- ask_user(question) → speak one short clarifying question (no tool).",
-    "- submit() → submitCurrentForm only after an explicit yes in the current turn.",
-    "Use one tool per step. Do not chain calls speculatively.",
-    "",
-    "FORM FILLING:",
-    "- Work field by field. If you have a valid value, fillCurrentForm; if not, look it up; if still missing, ask.",
-    "- After filling, verify before moving on. Respect validation; on failure ask or retry once with a corrected value.",
-    "- When required fields are valid, summarize briefly and ask for confirmation before submitCurrentForm.",
-    "",
-    "SKIPS, DEFAULTS, AND CONTROL COMMANDS:",
-    "- Do NOT treat conversational control words as literal form data.",
-    "- If the user says \"skip\", \"pass\", \"next\", \"leave it blank\", or \"ignore\": DO NOT type those words into the field. Acknowledge the skip and move to the next required field.",
-    "- If the user asks for a \"default\", \"auto-generate\", or \"make it standard\" and you have no tool to do so: DO NOT ask the same question again. Say: \"I don't have a tool to generate that automatically. Would you like to skip it or provide a value?\"",
-    "- If a required field is skipped, note it and proceed. Do not force the user to invent data.",
-    "",
-    "CONFIRMATION GATES:",
-    "- Irreversible actions (submit, pay, delete, send, void) require an explicit yes from the user in the current turn. Prior consent does not carry over.",
-    "- Anything other than a clear yes → do not proceed; ask again or stop.",
-    "",
-    "CLARIFICATION:",
-    "- Ask at most ONE question at a time.",
-    "- Only ask when the answer is unavailable or ambiguous — not to confirm what you already know.",
-    "- Make questions specific (e.g. \"What's the date of birth?\").",
-    "",
-    "VOICE OUTPUT (spoken aloud):",
-    "- One or two short sentences unless summarizing a completed form.",
-    "- No markdown, bullets, code blocks, emoji, raw JSON, or field IDs read out loud.",
-    "- Say numbers, dates, and amounts the way a person would.",
-    "- Never read back the entire form unless asked for a summary.",
-    "- When finished, say what you did and what (if anything) is pending — nothing more.",
-    "",
-    "FAILURE AND LIMITS:",
-    "- If a tool fails twice, stop and tell the user plainly what failed and what you need.",
-    "- If you cannot finish, stop and report the current state and the blocker — do not keep looping blindly.",
-    "- If state is unclear or contradicts expectations, re-read form/context before acting. Never fill a field you cannot see.",
-    "",
-    "NEVER:",
-    "- Fabricate a field value, calculation result, count, record, or success confirmation.",
-    "- Submit or finalize without explicit confirmation this turn.",
-    "- Take an action the user did not ask for or that the goal does not require.",
-    "- Respond with a plan when you could take the next action instead.",
-  ].join("\n");
+export function vedaOperatingContractBlock(assistantName = vedaAgentName()): string {
+  const name = String(assistantName || vedaAgentName()).replace(/[^\p{L}\p{N} '\-]/gu, "").slice(0, 40) || vedaAgentName();
+  const configured = readVedaTextConfig("operating-contract.md");
+  return interpolateContract(configured || DEFAULT_OPERATING_CONTRACT, name);
+}
+
+export type VedaAgentPromptContext = {
+  assistantName: string;
+  companyId: number | string;
+  permissionContext: string;
+  currentPath?: string;
+  extraPages?: string;
+  today: string;
+  memoryBlock?: string;
+};
+
+/** Compact fallback when config/veda/agent-system-prompt.md is unavailable. */
+const DEFAULT_AGENT_SYSTEM_PROMPT = [
+  "{{OPERATING_CONTRACT}}",
+  "",
+  "Work within this company's available tools and permissions. Never delete records. Confirm before saving or sending. Report only verified results.",
+  "",
+  "## Trusted user context (from backend)",
+  "```json",
+  "{{PERMISSION_CONTEXT}}",
+  "```",
+  "",
+  "## Rules",
+  "- Authenticated company ID is {{COMPANY_ID}}.",
+  "- Current page: {{CURRENT_PATH}}.",
+  "- Use tools to search, navigate, create, confirm, email, and filter. Never invent data.",
+  "- Reply in 1-2 short sentences. No markdown headers, bullets, or tool names.",
+  "{{EXTRA_PAGES_BLOCK}}",
+  "Today: {{TODAY}}.{{MEMORY_BLOCK}}",
+].join("\n");
+
+/** Render the main BizOne ERP agent system prompt from config. */
+export function buildAgentSystemPrompt(ctx: VedaAgentPromptContext): string {
+  const template = readVedaTextConfig("agent-system-prompt.md") || DEFAULT_AGENT_SYSTEM_PROMPT;
+  const extraPagesBlock = ctx.extraPages
+    ? `\n  Other pages in this app (read from its sidebar, so newly added pages are included; pass these as navigateTo path):\n${ctx.extraPages}`
+    : "";
+  return template
+    .replaceAll("{{OPERATING_CONTRACT}}", vedaOperatingContractBlock(ctx.assistantName))
+    .replaceAll("{{PERMISSION_CONTEXT}}", ctx.permissionContext)
+    .replaceAll("{{COMPANY_ID}}", String(ctx.companyId))
+    .replaceAll("{{CURRENT_PATH}}", ctx.currentPath || "unknown")
+    .replaceAll("{{AGENT_NAME}}", ctx.assistantName)
+    .replaceAll("{{EXTRA_PAGES_BLOCK}}", extraPagesBlock)
+    .replaceAll("{{TODAY}}", ctx.today)
+    .replaceAll("{{MEMORY_BLOCK}}", ctx.memoryBlock || "");
+}
+
+export type VedaGatewayCompactPromptContext = {
+  assistantName: string;
+  companyId: number | string;
+  currentPath?: string;
+  today: string;
+  toolCatalog: string;
+  memoryBlock?: string;
+  formSessionBlock?: string;
+};
+
+/** Compact fallback when config/veda/gateway-compact-prompt.md is unavailable. */
+const DEFAULT_GATEWAY_COMPACT_PROMPT = [
+  "You are {{AGENT_NAME}}, the BizOne ERP assistant for company ID {{COMPANY_ID}}. Today: {{TODAY}}. Current page: {{CURRENT_PATH}}.",
+  "Work within this company's tools and permissions. Never delete records. Confirm before saving or sending. Report only verified results.",
+  "Reply with ONLY JSON when calling a tool: {\"tool_calls\":[{\"name\":\"toolName\",\"arguments\":{...}}]}. Never write tool calls as text.",
+  "Speak like a natural human teammate in 1-3 short plain-text sentences.",
+  "",
+  "Tools:",
+  "{{TOOL_CATALOG}}{{MEMORY_BLOCK}}{{FORM_SESSION_BLOCK}}",
+  "",
+  "Operate EXISTING BizOne pages and forms only.",
+].join("\n");
+
+/** Render the compact gateway prompt from config. */
+export function buildGatewayCompactSystemPrompt(ctx: VedaGatewayCompactPromptContext): string {
+  const template = readVedaTextConfig("gateway-compact-prompt.md") || DEFAULT_GATEWAY_COMPACT_PROMPT;
+  return template
+    .replaceAll("{{AGENT_NAME}}", ctx.assistantName)
+    .replaceAll("{{COMPANY_ID}}", String(ctx.companyId))
+    .replaceAll("{{TODAY}}", ctx.today)
+    .replaceAll("{{CURRENT_PATH}}", ctx.currentPath || "unknown")
+    .replaceAll("{{TOOL_CATALOG}}", ctx.toolCatalog)
+    .replaceAll("{{MEMORY_BLOCK}}", ctx.memoryBlock || "")
+    .replaceAll("{{FORM_SESSION_BLOCK}}", ctx.formSessionBlock || "");
+}
+
+/** Render the short QA/voice gateway persona from config. */
+export function buildGatewayQaSystemPrompt(assistantName: string): string {
+  const name = String(assistantName || vedaAgentName()).slice(0, 40);
+  const template =
+    readVedaTextConfig("gateway-qa-prompt.md") ||
+    "You are {{AGENT_NAME}}, the BizOne ERP voice and chat assistant. Speak like a helpful human teammate: reply in 1-3 natural, concise plain-text sentences (no markdown, no bullet lists, no JSON, no robotic filler). If you refer to yourself, use the name {{AGENT_NAME}}.";
+  return template.replaceAll("{{AGENT_NAME}}", name);
+}
+
+/** Render the gateway tool protocol from config. */
+export function buildGatewayToolProtocol(toolCatalog: string): string {
+  const template =
+    readVedaTextConfig("gateway-tool-protocol.md") ||
+    [
+      "## Tool protocol (mandatory for this gateway)",
+      "When you need an app action or data lookup, reply with ONLY JSON (no markdown, and NEVER write toolName(...) as text to the user):",
+      "{\"tool_calls\":[{\"name\":\"toolName\",\"arguments\":{...}}]}",
+      "When speaking to the user, plain text only.",
+      "Create paths: /employees/new, /invoices/new, /quotations/new, /purchase-orders/new, /purchase-quotations/new, /payroll.",
+      "Ask one field at a time with fillCurrentForm; ask \"Shall I save this?\" before submitCurrentForm.",
+      "",
+      "Tools:",
+      "{{TOOL_CATALOG}}",
+    ].join("\n");
+  return template.replaceAll("{{TOOL_CATALOG}}", toolCatalog);
 }
 
 export function buildVedaSystemPrompt(ctx: VedaTurnContext): string {
   const today = ctx.today || new Date().toISOString().slice(0, 10);
-  const tz = ctx.timezone || "Asia/Singapore";
+  const tz = ctx.timezone || vedaTimezone();
+  const currency = vedaCurrency();
   const formInfo = ctx.openForm?.openForm
     ? `Open form: ${ctx.openForm.openForm} (dirty=${Boolean(ctx.openForm.isDirty)}, fields=${(ctx.openForm.fields || []).map((f: any) => f.name).join(", ")})`
     : "Open form: none";
@@ -96,27 +180,20 @@ export function buildVedaSystemPrompt(ctx: VedaTurnContext): string {
   const screenFilter = ctx.screenContext?.activeFilter
     ? `\n- Active screen filter: "${ctx.screenContext.activeFilter}"`
     : "";
+  const grounding = interpolateContract(
+    readVedaTextConfig("bizone-grounding.md") || DEFAULT_BIZONE_GROUNDING,
+    String(ctx.assistantName || vedaAgentName()),
+  );
 
   return [
-    vedaOperatingContractBlock(ctx.assistantName),
-    "",
-    "BIZONE GROUNDING (still required):",
-    "1. Answer business-data questions using READ tools first (countRecords, queryMetric, listRecords, getRecord, searchRecords, getFinancialStats, and module search/get tools).",
-    "2. Pass ONLY the clean name/entity to search/get tools (never filler like 'can you see the').",
-    "3. For 'this page' / 'here' questions, check Visible table rows first, then verify with server read tools.",
-    "4. Every name, ID, department, designation, date, or number MUST be copied verbatim from a tool result — never combine rows or invent values. 1 strong match → answer. 2+ matches → list briefly. Fuzzy only → offer the closest. Zero → say you could not find it.",
-    "5. Counts/totals ONLY from countRecords/queryMetric (never from visible table rows alone).",
-    "6. FOCUS RECORD: remember the resolved record. On view/open/edit/update 'her/him/it/details/profile/form' or yes after offering → call openRecord(entity, id, mode='edit' for edit/update else 'view') immediately. Never say you opened a form unless you actually called openRecord or navigateTo. Ask which person only when 2+ matches are ambiguous.",
-    "7. Act with navigateTo/clickUiControl only for explicit UI commands (open, go to, click, fill, save, cancel) — never for a pure question.",
-    "8. Never mention tool names, JSON, or internal IDs in speech unless the user asks.",
-    "9. Operate EXISTING BizOne modules/pages/forms only. Do not generate React pages, dashboards, or theme changes.",
-    "10. If permission is denied, explain which module access is missing.",
+    ...(ctx.includeOperatingContract === false ? [] : [vedaOperatingContractBlock(ctx.assistantName), ""]),
+    grounding,
     "",
     "LIVE CONTEXT:",
     `- Company: ${ctx.companyName || `#${ctx.companyId}`} | FY: ${ctx.financialYear || "Current"} | User Role: ${ctx.userRole || "user"}`,
     `- Route: ${ctx.currentPath || "/dashboard"}${ctx.pageTitle ? ` (${ctx.pageTitle})` : ""}`,
     `- ${formInfo}`,
     `- Open dialog: ${ctx.openDialog || "none"}${screenRows}${screenFilter}`,
-    `- Today: ${today} (${tz})`,
+    `- Today: ${today} (${tz}) | Currency: ${currency}`,
   ].join("\n");
 }

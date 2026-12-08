@@ -3,6 +3,7 @@
  */
 import type { AgentAuthContext } from "./agent-rbac.js";
 import { authorizeTool } from "./agent-rbac.js";
+import { getVedaRuntimeConfig } from "./veda-config.js";
 
 export type OpenAiTool = {
   type: "function";
@@ -33,30 +34,75 @@ export type RegisteredTool = {
 };
 
 const DEFAULT_TIMEOUT_MS = 45_000;
-const CONSEQUENTIAL = new Set([
-  "submitCurrentForm",
-  "confirmDocument",
-  "voidInvoice",
-  "knockOffInvoice",
-  "sendDocumentEmail",
-  "createInvoice",
-  "createQuotation",
-  "createPurchaseOrder",
-  "createEmployee",
-  "createAsset",
-  "createStockItem",
-  "applyPreviewToApp",
-]);
 
-const UI_DOM = new Set([
-  "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl",
-  "fillCurrentForm", "submitCurrentForm", "previewCurrentDocument", "downloadCurrentDocument",
-  "openForm", "openDirectoryForm", "openRecord", "closeDialog", "cancelForm", "closePanel",
-  "waitForPath", "assertVisible",
-]);
+/**
+ * Which tools only read, which need the user's approval, and which act on the
+ * screen come from config/veda/agent-config.json ("tools"), not from code.
+ * If that section is missing, every tool that is not listed as read-only is
+ * treated as needing approval (fail safe), and a warning is logged once.
+ */
+type ToolLists = {
+  readOnly: Set<string>;
+  requiresApproval: Set<string> | null;
+  uiActions: Set<string>;
+  noApproval: Set<string>;
+};
+let toolListsCache: ToolLists | null = null;
+
+function toolLists(): ToolLists {
+  if (toolListsCache) return toolListsCache;
+  const cfg = getVedaRuntimeConfig().tools;
+  const list = (v: unknown) => new Set(Array.isArray(v) ? v.map(String) : []);
+  if (!cfg) console.warn("[veda-tools] config/veda/agent-config.json has no \"tools\" section; all non-read-only tools will need approval");
+  toolListsCache = {
+    readOnly: list(cfg?.readOnly),
+    requiresApproval: Array.isArray(cfg?.requiresApproval) ? list(cfg?.requiresApproval) : null,
+    uiActions: list(cfg?.uiActions),
+    noApproval: list(cfg?.noApproval),
+  };
+  return toolListsCache;
+}
+
+/**
+ * The agent engine's rule (VEDA_BRAIN=engine): anything that can change data needs the user's
+ * approval unless it is known to be harmless — it only reads (tools.readOnly), only acts on the
+ * screen (tools.uiActions), or is explicitly harmless (tools.noApproval, e.g. remembering a
+ * preference the user asked to keep). tools.requiresApproval always asks, even for screen actions
+ * such as saving the open form. A new tool is therefore safe by default: nobody has to list it.
+ */
+function brainNeedsApproval(name: string): boolean {
+  const lists = toolLists();
+  if (lists.requiresApproval?.has(name)) return true;
+  if (lists.readOnly.has(name) || lists.uiActions.has(name) || lists.noApproval.has(name)) return false;
+  return true;
+}
+
+function needsApproval(name: string): boolean {
+  const lists = toolLists();
+  return lists.requiresApproval ? lists.requiresApproval.has(name) : !lists.readOnly.has(name);
+}
+
+/** Tools that only read data (config "tools.readOnly"). Safe to run in parallel; never need approval. */
+export const READ_ONLY_TOOL_NAMES: Pick<ReadonlySet<string>, "has"> = {
+  has: (name: string) => toolLists().readOnly.has(name),
+};
+
+/**
+ * Safety metadata the AI Agent Engine reads (x_veda on each tool). The engine
+ * strips it before the model sees the tools, and waits for the user's approval
+ * before asking BizOne to run a tool that requires it.
+ */
+export function vedaToolMeta(name: string): { read_only: boolean; requires_approval: boolean; category: string } {
+  const readOnly = READ_ONLY_TOOL_NAMES.has(name);
+  return {
+    read_only: readOnly,
+    requires_approval: !readOnly && brainNeedsApproval(name),
+    category: skillForTool(name),
+  };
+}
 
 export function skillForTool(name: string): RegisteredTool["skill"] {
-  if (UI_DOM.has(name)) return "ui_dom";
+  if (toolLists().uiActions.has(name)) return "ui_dom";
   if (name.startsWith("ui") || name.includes("Preview") || name.includes("Sandbox")) return "ui_code";
   if (name.includes("Screenshot") || name.includes("assert")) return "verify";
   return "erp";
@@ -73,7 +119,7 @@ export function buildToolRegistry(tools: readonly OpenAiTool[]): Map<string, Reg
       schema: t,
       timeoutMs: DEFAULT_TIMEOUT_MS,
       skill: skillForTool(name),
-      consequential: CONSEQUENTIAL.has(name),
+      consequential: needsApproval(name),
     });
   }
   return map;

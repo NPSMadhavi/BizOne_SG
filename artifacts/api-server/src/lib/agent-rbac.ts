@@ -210,6 +210,13 @@ const STATIC_TOOL_ACCESS: Record<string, { module: string; action: string }> = {
   updateVendor: { module: "vendors", action: "edit" },
   voidInvoice: { module: "invoices", action: "edit" },
   knockOffInvoice: { module: "invoices", action: "edit" },
+  // Projects > Organizations & Sites
+  findOrganizations: { module: "projects", action: "view" },
+  listOrganizationSites: { module: "projects", action: "view" },
+  listSiteLevels: { module: "projects", action: "view" },
+  updateOrganization: { module: "projects", action: "edit" },
+  updateSite: { module: "projects", action: "edit" },
+  updateSiteLevel: { module: "projects", action: "edit" },
 };
 
 export function moduleLabel(module: string): string {

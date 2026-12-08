@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { AgentEngineError, AgentRunConflict, type AgentRunView } from "../agent-engine-client.ts";
+import {
+  brainOwner,
+  brainTools,
+  driveBrainTurn,
+  savePendingBrainRun,
+  takePendingBrainRun,
+  toolSucceeded,
+  vedaBrainEnabled,
+} from "../veda-brain.ts";
+
+const OWNER = brainOwner(1, 7);
+const view = (v: Partial<AgentRunView>): AgentRunView => ({ run_id: "r1", session_id: "s", status: "completed", ...v } as AgentRunView);
+
+// Off unless explicitly turned on.
+delete process.env.VEDA_BRAIN;
+assert.equal(vedaBrainEnabled(), false);
+process.env.VEDA_BRAIN = "engine";
+delete process.env.AGENT_ENGINE_URL;
+assert.equal(vedaBrainEnabled(), false, "needs the engine URL and key too");
+
+// Safety metadata rides along with each tool.
+const tools = brainTools([{ type: "function", function: { name: "searchCustomers" } }, { type: "function", function: { name: "voidInvoice" } }]);
+assert.deepEqual(tools[0].x_veda, { read_only: true, requires_approval: false, category: "erp" });
+assert.equal(tools[1].x_veda.requires_approval, true);
+assert.equal(tools[1].x_veda.read_only, false);
+
+assert.equal(toolSucceeded({ id: 1 }), true);
+for (const bad of [{ error: "x" }, { denied: true }, { needsConfirmation: true }]) assert.equal(toolSucceeded(bad), false);
+
+async function main() {
+  // Tool round trip: engine asks, BizOne executes, results go back, final answer.
+  {
+    const executed: string[] = [];
+    const sent: any[] = [];
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "how much does acme owe", pending: null, requestId: "q1",
+      start: async () => view({ status: "awaiting_tool_execution", pending_id: "p1",
+        tool_calls: [{ id: "c1", name: "searchCustomers", arguments: { query: "acme" } }] }),
+      execute: async (call) => { executed.push(call.name); return { ok: true, content: [{ id: 4 }] }; },
+      continueRun: async (runId, p) => { sent.push({ runId, ...p }); return view({ status: "completed", response: "Acme owes 1,500." }); },
+    });
+    assert.deepEqual(executed, ["searchCustomers"]);
+    assert.deepEqual(sent[0].toolResults, [{ id: "c1", ok: true, content: [{ id: 4 }] }]);
+    assert.equal(sent[0].pendingId, "p1");
+    assert.deepEqual({ kind: out.kind, text: out.text, status: out.status }, { kind: "answer", text: "Acme owes 1,500.", status: "completed" });
+  }
+
+  // A thrown executor becomes a failed result; it never stops the run.
+  {
+    const sent: any[] = [];
+    await driveBrainTurn({
+      owner: OWNER, message: "x", pending: null, requestId: "q2",
+      start: async () => view({ status: "awaiting_tool_execution", pending_id: "p", tool_calls: [{ id: "c1", name: "t", arguments: {} }] }),
+      execute: async () => { throw new Error("db down"); },
+      continueRun: async (_r, p) => { sent.push(p); return view({ status: "failed", response: "Could not." }); },
+    });
+    assert.deepEqual(sent[0].toolResults, [{ id: "c1", ok: false, content: { error: "db down" } }]);
+  }
+
+  // Approval pauses the turn and is kept for the next message, which continues the same run.
+  {
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "void inv 5", pending: null, requestId: "q3",
+      start: async () => view({ status: "awaiting_approval", pending_id: "pa", question: "Void INV-5?" }),
+      execute: async () => { throw new Error("must not run"); },
+      continueRun: async () => { throw new Error("must not continue"); },
+    });
+    assert.equal(out.kind, "ask");
+    assert.equal(out.text, "Void INV-5?");
+    const session: any = {};
+    if (out.kind === "ask") savePendingBrainRun(session, out.pending);
+    assert.equal(takePendingBrainRun(session, brainOwner(2, 9)), null, "another user's pause is ignored");
+    savePendingBrainRun(session, (out as any).pending);
+    const pending = takePendingBrainRun(session, OWNER);
+    assert.equal(pending?.runId, "r1");
+    assert.equal(session.vedaBrainPending, undefined, "taken once");
+
+    const calls: any[] = [];
+    const next = await driveBrainTurn({
+      owner: OWNER, message: "yes", pending, requestId: "q4",
+      start: async () => { throw new Error("must continue, not start"); },
+      execute: async (call) => { calls.push(call); return { ok: true, content: { voided: true } }; },
+      continueRun: async (_r, p) => p.userInput === "yes"
+        ? view({ status: "awaiting_tool_execution", pending_id: "pt", tool_calls: [{ id: "c9", name: "voidInvoice", arguments: { id: 5 }, approved: true }] })
+        : view({ status: "completed", response: "Voided." }),
+    });
+    assert.equal(calls[0].approved, true);
+    assert.equal(next.text, "Voided.");
+  }
+
+  // Expired pause: what they said starts a new run.
+  {
+    let started = false;
+    await driveBrainTurn({
+      owner: OWNER, message: "hello", requestId: "q5",
+      pending: { runId: "old", pendingId: "p", status: "awaiting_input", owner: OWNER, at: Date.now() },
+      start: async () => { started = true; return view({ response: "Hi" }); },
+      execute: async () => ({ ok: true, content: null }),
+      continueRun: async () => { throw new AgentEngineError("gone", "http", 404); },
+    });
+    assert.equal(started, true);
+  }
+
+  // Engine down mid-way is not hidden.
+  await assert.rejects(driveBrainTurn({
+    owner: OWNER, message: "x", pending: null, requestId: "q6",
+    start: async () => { throw new AgentEngineError("timeout", "timeout"); },
+    execute: async () => ({ ok: true, content: null }),
+  }));
+
+  // A retried continue (409) carries on from where the run already is.
+  {
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "x", pending: null, requestId: "q7",
+      start: async () => view({ status: "awaiting_tool_execution", pending_id: "p", tool_calls: [{ id: "c1", name: "t", arguments: {} }] }),
+      execute: async () => ({ ok: true, content: 1 }),
+      continueRun: async () => { throw new AgentRunConflict(view({ status: "completed", response: "Already done." })); },
+    });
+    assert.equal(out.text, "Already done.");
+  }
+
+  // Runaway loops stop and say so.
+  {
+    let rounds = 0;
+    const loop = view({ status: "awaiting_tool_execution", pending_id: "p", tool_calls: [{ id: "c", name: "t", arguments: {} }] });
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "x", pending: null, requestId: "q8", maxRounds: 3,
+      start: async () => loop,
+      execute: async () => { rounds++; return { ok: true, content: 1 }; },
+      continueRun: async () => loop,
+    });
+    assert.equal(rounds, 3);
+    assert.equal(out.status, "partial");
+  }
+  console.log("veda-brain tests passed");
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
