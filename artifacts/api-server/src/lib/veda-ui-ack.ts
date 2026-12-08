@@ -2,6 +2,7 @@
  * Short-lived store for client UI action acknowledgements.
  * Used so the orchestrator does not claim click/fill/navigate success without ACK.
  */
+import type { ScreenInfo } from "./veda-screen-check.js";
 export type UiAck = {
   action: string;
   ok: boolean;
@@ -9,6 +10,9 @@ export type UiAck = {
   label?: string;
   selector?: string;
   fields?: string[];
+  /** action "screen": what the browser really shows after a UI action. */
+  screen?: ScreenInfo | null;
+  /** Server receive time (browser clocks can differ from the server's). */
   at: number;
   sessionId?: string;
   companyId?: number | string;
@@ -49,13 +53,15 @@ export function latestUiAck(
 export async function awaitUiAck(
   scope: { companyId?: number | string; userId?: number | string; sessionId?: string },
   action: string,
-  opts?: { timeoutMs?: number; match?: (ack: UiAck) => boolean },
+  opts?: { timeoutMs?: number; match?: (ack: UiAck) => boolean; since?: number },
 ): Promise<UiAck | null> {
   const timeoutMs = opts?.timeoutMs ?? 2500;
   const start = Date.now();
+  // Acks recorded after `since` (default: just before this call) count.
+  const since = opts?.since ?? start - 200;
   while (Date.now() - start < timeoutMs) {
     const ack = latestUiAck(scope, action);
-    if (ack && ack.at >= start - 200 && (!opts?.match || opts.match(ack))) return ack;
+    if (ack && ack.at >= since && (!opts?.match || opts.match(ack))) return ack;
     await new Promise((r) => setTimeout(r, 80));
   }
   return null;

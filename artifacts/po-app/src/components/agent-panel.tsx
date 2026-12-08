@@ -171,6 +171,7 @@ import {
 import { vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { isUiDesignRequest } from "@/lib/veda-ui-intent";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
+import { settledScreen } from "@/lib/veda-screen-report";
 import { useToast } from "@/hooks/use-toast";
 
 /** Page or record an answer is about (sent by the server as a "show" event). */
@@ -2491,6 +2492,18 @@ function safeAssistantMessage(error: unknown, userText = ""): string {
 }
 
 // ── SSE stream ────────────────────────────────────────────────────────────────
+/** UI events after which the screen may look different: the server is told what it now shows. */
+const SCREEN_CHANGING_EVENTS = new Set([
+  "navigate", "open_form", "open_directory_form", "go_back", "close_dialog", "cancel_form",
+  "ui_click", "fill_form", "form_action", "open_record",
+]);
+
+function reportScreenAfter(eventType: string) {
+  void settledScreen().then((screen) => {
+    postVedaUiAck({ action: "screen", ok: true, after: eventType, screen, at: Date.now() });
+  }).catch(() => { /* non-fatal: the server then says the screen was not confirmed */ });
+}
+
 function postVedaUiAck(payload: Record<string, unknown>) {
   try {
     let agentSessionId = "";
@@ -2652,6 +2665,8 @@ async function streamChat(
         if (ev.type === "record_results" || ev.type === "open_record" || (ev.type === "show" && ev.path)) {
           onRecordEvent?.(ev);
         }
+        // After acting on the screen, report what it really shows (any page, any form).
+        if (SCREEN_CHANGING_EVENTS.has(ev.type)) reportScreenAfter(ev.type);
         if (ev.type === "error") throw new Error("SOFT_RECOVER");
       } catch (e: any) { if (e.message && !e.message.includes("JSON")) throw e; }
     }

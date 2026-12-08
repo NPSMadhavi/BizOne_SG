@@ -16,4 +16,10 @@ assert.deepEqual(resolveKeyedNavPath("/employees", "new"), { path: "/employees/n
 assert.deepEqual(resolveKeyedNavPath("/employees", "/new"), { path: "/employees", followPath: false, ignoredPath: "/new" });
 assert.deepEqual(resolveKeyedNavPath("/employees", "/customers"), { path: "/employees", followPath: false, ignoredPath: "/customers" });
 
+// "/new" with a key is followed under the key only when the app has that page.
+const known = new Set(["/employees", "/employees/new", "/invoices"]);
+assert.deepEqual(resolveKeyedNavPath("/employees", "/new", known), { path: "/employees/new", followPath: true });
+assert.deepEqual(resolveKeyedNavPath("/employees", "/new?x=1", known), { path: "/employees/new?x=1", followPath: true });
+assert.deepEqual(resolveKeyedNavPath("/invoices", "/new", known), { path: "/invoices", followPath: false, ignoredPath: "/new" });
+
 console.log("veda nav path: ok");

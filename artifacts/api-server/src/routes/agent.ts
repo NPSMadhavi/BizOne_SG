@@ -49,6 +49,7 @@ import { tryDeterministicReadTurn, TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } fr
 import { focusPromptLine, parseFocusHint, resolveFocus, tryRecordFocusTurn } from "../lib/veda-record-focus.js";
 import { createAgentRun, isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
+import { sanitizeScreen, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
 import {
   brainMessage,
   brainOwner,
@@ -130,6 +131,19 @@ function tokenOr(col: any, raw: string): SQL {
  * `path` is the canonical (General) route and is what RBAC checks; `manpowerPath` is where the
  * same page lives in the Manpower sidebar. Order matters: more specific phrases first.
  */
+/** The app's real pages (page keys and form routes), lower-case, without query strings. */
+let knownAppPathsCache: Set<string> | null = null;
+function knownAppPaths(): ReadonlySet<string> {
+  if (!knownAppPathsCache) {
+    const clean = (p: string) => (p.split("?")[0].replace(/\/+$/, "") || "/").toLowerCase();
+    knownAppPathsCache = new Set([
+      ...Object.values(NAV_KEY_TO_PATH).map(clean),
+      ...OPEN_FORM_ENTITY_MAP.flatMap((e) => [e.path, e.manpowerPath].filter((x): x is string => !!x)).map(clean),
+    ]);
+  }
+  return knownAppPathsCache;
+}
+
 const OPEN_FORM_ENTITY_MAP: Array<{ keys: RegExp; entity: string; path: string; label: string; manpowerPath?: string }> = [
   { keys: /\b(customer|client)\s*time\s*sheets?\b/i, entity: "customer_timesheet", path: "/manpower/customers/timesheets/new", label: "New Customer Timesheet" },
   { keys: /\btime\s*sheets?\b/i, entity: "timesheet", path: "/manpower/suppliers/timesheets/new", label: "New Timesheet" },
@@ -1080,7 +1094,7 @@ async function executeTool(
         }
         const listPath = registryList || NAV_KEY_TO_PATH[requestedKey];
         // A key and a fuller path ("employees" + "/employees/new"): follow the path below.
-        const keyed = listPath ? resolveKeyedNavPath(listPath, args.path) : null;
+        const keyed = listPath ? resolveKeyedNavPath(listPath, args.path, knownAppPaths()) : null;
         if (keyed && !keyed.followPath) {
           return {
             _navigate: true,
@@ -2012,7 +2026,11 @@ async function emitExecutedTool(
   toolResult: any,
   chatMessages: any[],
   ackScope?: { companyId?: number | string; userId?: number | string; sessionId?: string },
+  opts?: { verifyScreen?: boolean },
 ): Promise<void> {
+  // Agent brain: after a UI action, look at what the screen really shows before reporting it done.
+  const uiStart = Date.now();
+  const screenIntent = opts?.verifyScreen && ackScope ? screenIntentFor(toolResult) : null;
   if (toolResult?.denied) {
     chatMessages.push({
       role: "tool",
@@ -2236,6 +2254,25 @@ async function emitExecutedTool(
     };
   }
 
+  if (screenIntent && ackScope && toolResult && typeof toolResult === "object") {
+    // The browser reports the settled screen (page, heading, dialog, form) after acting.
+    const ack = await awaitUiAck(ackScope, "screen", { timeoutMs: 4000, since: uiStart });
+    const screen = ack?.screen ?? null;
+    const outcome = screenOutcome(screenIntent, screen);
+    toolResult = {
+      ...toolResult,
+      screen: screen ?? "not reported by the browser",
+      ...(outcome.confirmed === false
+        ? {
+          error: outcome.note,
+          ...("opened" in toolResult ? { opened: false } : {}),
+          ...("navigated" in toolResult ? { navigated: false } : {}),
+          ...("openedRecord" in toolResult ? { openedRecord: false } : {}),
+        }
+        : {}),
+    };
+  }
+
   chatMessages.push({
     role: "tool",
     tool_call_id: tc.id,
@@ -2299,6 +2336,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
+  // Proxies (nginx on Plesk) must pass events through at once: the browser acts on them mid-turn
+  // and reports the screen back while the server waits.
+  res.setHeader("X-Accel-Buffering", "no");
 
   // Page or record the answer is about; the panel opens it in voice mode and offers a button in typed chat.
   let show: ShowTarget | null = null;
@@ -2767,15 +2807,18 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               } catch (e: any) {
                 toolResult = { error: e?.message || "Tool execution failed" };
               }
-              const ok = toolSucceeded(toolResult);
               executedAnyTool = true;
               toolsForMemory.push(call.name);
               noteTool(call.name, args, toolResult);
               // Streams UI actions (open record, navigate, fill form) and records the model-facing result.
-              await emitExecutedTool(res, tc, toolResult, chatMessages, { companyId, userId, sessionId });
+              // The browser files its screen reports under its own session id (not the engine's).
+              await emitExecutedTool(res, tc, toolResult, chatMessages,
+                { companyId, userId, sessionId: String(agentSessionId || "") }, { verifyScreen: true });
               const sent = chatMessages[chatMessages.length - 1];
               let content: unknown = sent?.role === "tool" ? sent.content : toolResult;
               if (typeof content === "string") { try { content = JSON.parse(content); } catch { /* keep text */ } }
+              // Done only if the tool worked AND (for UI actions) the screen shows it.
+              const ok = toolSucceeded(toolResult) && toolSucceeded(content);
               return { ok, content };
             },
           });
@@ -3240,7 +3283,9 @@ router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
     label: body.label ? String(body.label) : undefined,
     selector: body.selector ? String(body.selector) : undefined,
     fields: Array.isArray(body.fields) ? body.fields.map(String) : undefined,
-    at: Number(body.at) || Date.now(),
+    screen: body.action === "screen" ? sanitizeScreen(body.screen) : undefined,
+    // Server time: the browser's clock may differ from this server's.
+    at: Date.now(),
     sessionId: String(body.sessionId || body.agentSessionId || ""),
     companyId: req.session.companyId,
     userId: req.session.userId,
