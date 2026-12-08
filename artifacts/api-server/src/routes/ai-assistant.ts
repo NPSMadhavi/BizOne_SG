@@ -76,26 +76,12 @@ router.put("/ai-assistant", async (req, res): Promise<void> => {
     return;
   }
   const body = req.body || {};
-  // Voice-locked modes need a working voice check and an enrolled voice, or nobody could use voice.
-  const mode = body.voiceAccessMode;
-  if (mode === "personal" || mode === "restricted") {
-    if (!(await speakerEngineReady())) {
-      res.status(409).json({ error: "Voice recognition is not running on the server, so voice access must stay Standard for now.", code: "SPEAKER_SERVICE_UNAVAILABLE" });
-      return;
-    }
-    const speakers = await listSpeakers(ids.companyId);
-    const mine = speakers.some((row: { userId: number }) => row.userId === ids.userId);
-    if (mode === "personal" ? !mine : speakers.length === 0) {
-      res.status(409).json({ error: mode === "personal" ? "Record your voice samples first." : "Record at least one voice first.", code: "NO_ENROLLED_VOICE" });
-      return;
-    }
-  }
   const config = await saveCompanyAssistant(ids.companyId, ids.userId, {
     agentName: body.agentName,
     wakeWord: typeof body.wakeWord === "string" ? body.wakeWord : undefined,
     aliases: Array.isArray(body.aliases) ? body.aliases : String(body.aliases || "").split(",").map((item: string) => item.trim()).filter(Boolean),
     speakingVoice: body.speakingVoice,
-    voiceAccessMode: body.voiceAccessMode,
+    voiceAccessMode: "standard", // no voice lock
     continuousListening: body.continuousListening !== false,
     allowInterruptions: body.allowInterruptions !== false,
   });

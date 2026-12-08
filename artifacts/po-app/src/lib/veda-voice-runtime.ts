@@ -3,7 +3,7 @@
  * Timeline events go through voiceTimelineMark (flagged).
  */
 import { getAssistantName, matchAssistantWake } from "@/lib/assistant-identity";
-import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
+import { stopVoiceRing } from "@/lib/voice-sample";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
@@ -863,7 +863,7 @@ function ensureRecognition() {
     rec.lang = _lang;
     rec.maxAlternatives = 3;
     _rec = rec;
-    startVoiceRing();
+    // No second microphone capture: it only fed the voice check, which is off (anyone's voice is taken).
     let buf = "";
     let lastFinalAt = 0;
 

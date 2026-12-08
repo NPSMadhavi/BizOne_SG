@@ -13,6 +13,8 @@ import { recentWavBase64 } from "@/lib/voice-sample";
  * Login and permissions always apply; a recognised voice never grants anything.
  */
 
+/** The assistant acts on anyone's voice; voice checks are switched off. */
+const ACCEPT_ANY_VOICE = true;
 const CONTEXT_WAIT_MS = 1200;
 const CHECK_ID_TTL_MS = 25_000;
 
@@ -46,6 +48,8 @@ async function runCheck(signal?: AbortSignal): Promise<{ ok: boolean; checkId: s
 
 /** Blocks spoken commands for the wrong speaker (personal / restricted). Standard: always true. */
 export function assertSpeakerForVoice(): Promise<boolean> {
+  // Anyone's voice is accepted: no voice check, no waiting. (The check below is kept for later.)
+  if (ACCEPT_ANY_VOICE) return Promise.resolve(true);
   const identity = getAssistantIdentity();
   if (identity.voiceAccessMode === "standard") return noteSpeakerForContext().then(() => true);
   if (inflight) return inflight;
