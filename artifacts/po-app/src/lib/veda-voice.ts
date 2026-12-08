@@ -21,14 +21,25 @@ export function detectSpeechLang(navLang?: string, override?: string | null): Ve
 export function getSpeechVoicePrefs(navLang?: string, override?: string | null) {
   const lang = detectSpeechLang(navLang, override);
   const prefs = { lang, ...VOICE_BY_LANG[lang] };
-  // "en-US-female" → "en-US-male" when the company chose a male voice (Settings → AI Assistant).
-  prefs.ttsVoice = `${prefs.ttsVoice.replace(/-(?:fe)?male$/i, "")}-${speakingGender()}`;
+  // Settings → AI Assistant chose a named voice of this language ("en-US-female-bella"): use it.
+  // Otherwise keep the language's voice in the chosen gender ("en-US-female" → "en-US-male").
+  const chosen = parseVoiceId(getAssistantIdentity().speakingVoice);
+  prefs.ttsVoice = chosen && chosen.language === prefs.ttsLanguage
+    ? chosen.voiceId
+    : `${prefs.ttsVoice.replace(/-(?:fe)?male$/i, "")}-${speakingGender()}`;
   return prefs;
+}
+
+/** "en-US-female-bella" → its language and gender; null for "", "male", "female" and anything else. */
+export function parseVoiceId(value: string): { voiceId: string; language: string; gender: "male" | "female" } | null {
+  const m = /^([a-z]{2})-[A-Z]{2}-((?:fe)?male)(?:-[a-z0-9]+)?$/.exec(String(value || ""));
+  return m ? { voiceId: m[0], language: m[1], gender: m[2] as "male" | "female" } : null;
 }
 
 /** The company's chosen speaking voice: "male" or "female" (Default = female). */
 export function speakingGender(): "male" | "female" {
-  return getAssistantIdentity().speakingVoice === "male" ? "male" : "female";
+  const saved = getAssistantIdentity().speakingVoice;
+  return parseVoiceId(saved)?.gender ?? (saved === "male" ? "male" : "female");
 }
 
 /** Drop empty / duplicate finals within a short window. */

@@ -20,6 +20,9 @@ type StoredVoice = { userId: number; displayName: string; samples: number; recor
 /** One row per person: stored samples and/or a learnt voice. */
 type VoiceRow = { userId: number; displayName: string; samples: number; enrolled: boolean };
 
+/** A voice the assistant can speak in, as the TTS service lists it. */
+type SpeakingVoiceOption = { voiceId: string; languageCode: string; gender: string; displayName: string; engine: string };
+
 type StepStatus = "empty" | "recording" | "checking" | "review" | "confirmed";
 type VoiceStep = {
   status: StepStatus;
@@ -69,6 +72,8 @@ export function AiAssistantSettings() {
   const [elapsed, setElapsed] = useState(0);
   const [savingVoice, setSavingVoice] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [speakingVoices, setSpeakingVoices] = useState<SpeakingVoiceOption[]>([]);
+  const [previewing, setPreviewing] = useState<string | null>(null);
   const playing = useRef<HTMLAudioElement | null>(null);
 
   async function load() {
@@ -88,6 +93,7 @@ export function AiAssistantSettings() {
     };
     setForm(next);
     setSaved(next);
+    setSpeakingVoices(Array.isArray(data.speakingVoices) ? data.speakingVoices : []);
     const rows = new Map<number, VoiceRow>();
     for (const v of (data.voices || []) as StoredVoice[]) {
       rows.set(v.userId, { userId: v.userId, displayName: v.displayName, samples: v.samples, enrolled: v.enrolled });
@@ -125,6 +131,49 @@ export function AiAssistantSettings() {
   const allConfirmed = activeIndex === -1;
   const allStored = steps.every((s) => s.stored);
   const busy = recordingIndex >= 0 || checking || saving || savingVoice;
+
+  // English voices from the TTS service, female first. "default"/"female"/"male" (older saves)
+  // show as the first voice of that gender.
+  const voiceOptions = speakingVoices
+    .filter((v) => v.languageCode === "en" && (v.gender === "female" || v.gender === "male"))
+    .sort((a, b) => (a.gender === b.gender ? 0 : a.gender === "female" ? -1 : 1));
+  const chosenGender = form.speakingVoice === "male" || /-male(?:-|$)/.test(form.speakingVoice) ? "male" : "female";
+  const selectedVoice = voiceOptions.some((v) => v.voiceId === form.speakingVoice)
+    ? form.speakingVoice
+    : voiceOptions.find((v) => v.gender === chosenGender)?.voiceId ?? "";
+
+  function voiceLabel(v: SpeakingVoiceOption) {
+    const engine = v.engine ? new RegExp(`^${v.engine.replace(/[^\w]/g, "")}\\s+`, "i") : null;
+    const plain = v.displayName.replace(/\s*\([^)]*\)\s*$/, "");
+    return (engine ? plain.replace(engine, "") : plain) || v.voiceId;
+  }
+
+  /** Play a short sentence in one voice (the same server route the assistant speaks through). */
+  async function previewVoice(voiceId: string) {
+    playing.current?.pause();
+    if (previewing === voiceId) {
+      setPreviewing(null);
+      return;
+    }
+    setPreviewing(voiceId);
+    try {
+      const res = await fetch("/api/agent/speak", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: `Hi, I'm ${name}. How can I help you today?`, language: "en", voice: voiceId }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.audio) throw new Error(data?.message || "No audio");
+      const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audio}`);
+      playing.current = audio;
+      audio.onended = () => setPreviewing((p) => (p === voiceId ? null : p));
+      await audio.play();
+    } catch {
+      setPreviewing(null);
+      toast({ title: "Can't play this voice", description: "The voice service didn't answer. Try again in a moment.", variant: "destructive" });
+    }
+  }
 
   function patchStep(i: number, patch: Partial<VoiceStep>) {
     setSteps((list) => list.map((s, j) => (j === i ? { ...s, ...patch } : s)));
@@ -311,7 +360,7 @@ export function AiAssistantSettings() {
           <div className="h-12 w-px bg-blue-200" />
           <div>
             <h2 className="text-2xl font-semibold tracking-tight text-slate-900">AI Assistant</h2>
-            <p className="text-sm text-slate-500">Configure your AI assistant's name and wake word</p>
+            <p className="text-sm text-slate-500">Configure your AI assistant's name, wake word and voice</p>
           </div>
         </div>
 
@@ -346,7 +395,86 @@ export function AiAssistantSettings() {
             />
           </div>
         </div>
-        {!isAdmin && <p className="-mt-4 text-xs text-slate-500">Only a company administrator can change the name and wake word.</p>}
+        {!isAdmin && <p className="-mt-4 text-xs text-slate-500">Only a company administrator can change the name, wake word and voice.</p>}
+
+        {/* ── Speaking voice ── */}
+        <section className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/70 via-white to-violet-50/60 p-5 sm:p-7">
+          <div className="flex items-start gap-4">
+            <AudioLines className="mt-0.5 h-8 w-8 shrink-0 text-sky-600" />
+            <div>
+              <h3 className="text-lg font-semibold text-slate-900">Speaking Voice</h3>
+              <p className="text-sm text-slate-600">Choose how {name} sounds. Press play to hear a voice before you save.</p>
+            </div>
+          </div>
+          {voiceOptions.length === 0 ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <p className="text-sm text-slate-600">The voice service isn't answering, so only the voice type can be chosen now.</p>
+              {(["female", "male"] as const).map((g) => (
+                <Button
+                  key={g}
+                  type="button"
+                  size="sm"
+                  variant={chosenGender === g ? "default" : "outline"}
+                  disabled={!isAdmin || busy}
+                  onClick={() => setForm({ ...form, speakingVoice: g })}
+                >
+                  {g === "female" ? "Female" : "Male"}
+                </Button>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-5 grid gap-5 sm:grid-cols-2">
+              {(["female", "male"] as const).map((g) => {
+                const list = voiceOptions.filter((v) => v.gender === g);
+                if (!list.length) return null;
+                return (
+                  <div key={g} className="space-y-2">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{g === "female" ? "Female" : "Male"}</p>
+                    <div role="radiogroup" aria-label={`${g} voices`} className="space-y-2">
+                      {list.map((v) => {
+                        const selected = v.voiceId === selectedVoice;
+                        return (
+                          <div
+                            key={v.voiceId}
+                            className={cn(
+                              "flex items-center gap-3 rounded-xl border px-3 py-2 transition-colors",
+                              selected ? "border-sky-400 bg-sky-50 ring-1 ring-sky-300" : "border-slate-200 bg-white/80",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              disabled={!isAdmin || busy}
+                              className="flex flex-1 items-center gap-3 text-left disabled:cursor-default"
+                              onClick={() => setForm({ ...form, speakingVoice: v.voiceId })}
+                            >
+                              <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded-full border", selected ? "border-sky-600" : "border-slate-300")}>
+                                {selected && <span className="h-2 w-2 rounded-full bg-sky-600" />}
+                              </span>
+                              <span className="text-sm font-medium text-slate-800">{voiceLabel(v)}</span>
+                              {selected && <Check className="h-3.5 w-3.5 text-sky-600" />}
+                            </button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 rounded-full px-2.5"
+                              aria-label={`${previewing === v.voiceId ? "Stop" : "Play"} ${voiceLabel(v)}`}
+                              onClick={() => void previewVoice(v.voiceId)}
+                            >
+                              {previewing === v.voiceId ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* ── Voice recording (hidden: the assistant takes anyone's voice) ── */}
         {SHOW_VOICE_RECORDING && (

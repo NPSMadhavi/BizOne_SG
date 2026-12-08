@@ -228,12 +228,26 @@ export async function getCompanyAssistant(companyId: number): Promise<AssistantC
   return { ...ASSISTANT_DEFAULTS };
 }
 
+/**
+ * The assistant's speaking voice as stored in company_ai_assistants.speaking_voice:
+ * "" (default), "female", "male", or a TTS voice id such as "en-US-female-bella".
+ * Anything else returns undefined, so the saved value is kept.
+ */
+export function normalizeSpeakingVoice(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const v = value.trim();
+  if (v === "" || v === "default") return "";
+  if (v === "female" || v === "male") return v;
+  return /^[a-z]{2}-[A-Z]{2}-(?:fe)?male(?:-[a-z0-9]{1,30})?$/.test(v) ? v : undefined;
+}
+
 export async function saveCompanyAssistant(companyId: number, patch: Partial<AssistantConfig>): Promise<AssistantConfig> {
   const pool = companyDbContext.getStore() ?? masterPool;
   const current = await getCompanyAssistant(companyId);
   const next = {
     ...current,
     ...patch,
+    speakingVoice: normalizeSpeakingVoice(patch.speakingVoice) ?? current.speakingVoice,
     agentName: String(patch.agentName || current.agentName || "Veda").slice(0, 40),
     wakeWord: String(patch.wakeWord ?? current.wakeWord ?? "").replace(/[^\p{L}\p{N} '\-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 60),
   };
