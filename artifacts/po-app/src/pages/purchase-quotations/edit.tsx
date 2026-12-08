@@ -65,7 +65,7 @@ const schema = z.object({
   paymentTerms: z.string().optional(),
   notes: z.string().optional(),
   currency: z.string().default("SGD"),
-  status: z.enum(["draft", "confirmed", "cancelled"]),
+  status: z.enum(["draft", "confirmed", "cancelled", "sent", "converted_to_po"]),
   tax: z.coerce.number().min(0).max(100).default(9),
   discountAmount: z.coerce.number().min(0).default(0),
   isPrivate: z.boolean().default(false),
@@ -260,7 +260,12 @@ export default function PurchaseQuotationEdit() {
       return { ...i, discount: disc, isFoc: !!(i as any).isFoc, amount: quotationLineAmount({ ...i, discount: disc }).toFixed(2) };
     });
     const isCancelled = values.status === "cancelled";
-    const newStatus = isCancelled ? "cancelled" : (openPreview ? "confirmed" : "draft");
+    // Keep emailed / converted status — do not force back to draft (blocks save after email)
+    const newStatus = isCancelled
+      ? "cancelled"
+      : openPreview
+        ? (values.status === "sent" || values.status === "converted_to_po" ? values.status : "confirmed")
+        : values.status;
     const payload: any = { ...values, status: newStatus, discountAmount: values.discountAmount, items: itemsWithAmount, ...attachment.payload };
     payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
       if (isManpower && payload.manpowerDetails && typeof payload.manpowerDetails === "object") {
@@ -272,7 +277,7 @@ export default function PurchaseQuotationEdit() {
         await invalidateDocumentList(queryClient, "purchase-quotations");
         setIsSubmitting(false);
         if (openPreview) { setPreviewOpen(true); }
-        else { toast({ title: "Draft saved." }); }
+        else { toast({ title: "Changes saved." }); }
       },
       onError: (err: any) => {
         toast({ title: "Error", description: err?.message || "Update failed.", variant: "destructive" });
@@ -442,7 +447,9 @@ export default function PurchaseQuotationEdit() {
                     <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring">
                       <option value="draft">Draft</option>
                       <option value="confirmed">Confirmed</option>
+                      <option value="sent">Sent</option>
                       <option value="cancelled">Cancelled</option>
+                      {field.value === "converted_to_po" && <option value="converted_to_po">Converted to PO</option>}
                     </select></FormItem>
                 )} />
                 <FormField control={form.control} name="issueDate" render={({ field }) => (

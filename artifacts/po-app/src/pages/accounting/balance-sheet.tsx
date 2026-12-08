@@ -379,7 +379,7 @@ export default function BalanceSheetPage() {
         </div>
         <div className="flex items-end gap-4 flex-wrap">
           {data && (
-            <span className={cn("text-xs font-semibold px-2.5 py-1 rounded border mb-0.5", data.balanced ? "border-green-200 text-green-700 bg-green-50" : "border-red-200 text-red-700 bg-red-50")}>
+            <span className={cn("text-xs font-semibold px-2.5 py-1 rounded border mb-0.5", data.balanced ? "border-green-200 text-green-700 bg-green-50" : "border-amber-200 text-amber-800 bg-amber-50")}>
               {data.balanced ? "Balanced ✓" : "Out of balance"}
             </span>
           )}
@@ -564,14 +564,11 @@ export default function BalanceSheetPage() {
                 isRowClickable={() => true}
                 renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />}
               />
-              <div className="mt-auto">
-                <Section rows={[]} subtotalLabel="Total Assets" subtotal={data.totalAssets} isGrandTotal />
-              </div>
             </div>
 
             <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
               <div className="px-5 py-3 border-b border-gray-200 bg-white">
-                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Liabilities &amp; Equity</h2>
+                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Equity &amp; Liabilities</h2>
               </div>
               <Section
                 groupLabel="Current Liabilities"
@@ -906,21 +903,30 @@ export default function BalanceSheetPage() {
               })}
               <div className="flex items-baseline justify-between px-5 py-2 border-b border-gray-100 hover:bg-gray-50/60">
                 <span className="flex items-baseline gap-3 text-sm text-gray-500 italic">
-                  <span className="w-10 shrink-0" />Retained Earnings
+                  <span className="w-10 shrink-0" />Profit/(Loss) for the Period (from Profit &amp; Loss)
                 </span>
                 <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(data.retainedEarnings)}</span>
               </div>
               <SubtotalBar label="Total Equity" amount={data.totalEquity} />
+            </div>
+          </div>
 
-              <div className="mt-auto flex items-baseline justify-between px-5 py-3 bg-gray-900">
-                <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Liabilities &amp; Equity</span>
-                <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity)}</span>
-              </div>
+          {/* Both grand totals on one shared row so they sit exactly level */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Assets</span>
+              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalAssets)}</span>
+            </div>
+            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Equity &amp; Liabilities</span>
+              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity)}</span>
             </div>
           </div>
 
           {!data.balanced && (
-            <p className="text-xs text-red-500">Difference: {fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.</p>
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+              Difference: {fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.
+            </p>
           )}
         </>
       )}

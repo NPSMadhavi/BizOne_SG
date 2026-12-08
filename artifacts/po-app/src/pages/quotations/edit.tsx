@@ -319,7 +319,7 @@ export default function QuotationEdit() {
       : isCancelled
         ? "cancelled"
         : openPreview
-          ? "confirmed"
+          ? (values.status === "sent" || values.status === "converted_to_so" ? values.status : "confirmed")
           : values.status;
     const payload: any = { ...values, status: newStatus, discountAmount: values.discountAmount, items: itemsWithAmount, ...attachment.payload };
     payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? payload.manpowerDetails : {}) : null;
@@ -610,7 +610,9 @@ export default function QuotationEdit() {
                       >
                         <option value="draft">Draft</option>
                         <option value="confirmed">Confirmed</option>
+                        <option value="sent">Sent</option>
                         <option value="cancelled">Cancelled</option>
+                        {field.value === "converted_to_so" && <option value="converted_to_so">Converted to SO</option>}
                       </select>
                     </FormItem>
                   )} />
@@ -669,7 +671,9 @@ export default function QuotationEdit() {
                       >
                         <option value="draft">Draft</option>
                         <option value="confirmed">Confirmed</option>
+                        <option value="sent">Sent</option>
                         <option value="cancelled">Cancelled</option>
+                        {field.value === "converted_to_so" && <option value="converted_to_so">Converted to SO</option>}
                       </select>
                     </FormItem>
                   )} />

@@ -2983,9 +2983,9 @@ export async function generateBalanceSheet_PDF(
   equity.filter(e => Math.abs(e.amount) > 0.005).forEach(e => {
     tableBody.push([e.code, e.name, fmtBsAmt(e.amount)]);
   });
-  tableBody.push(["", "Retained Earnings (P&L)", fmtBsAmt(retainedEarnings)]);
+  tableBody.push(["", "Profit/(Loss) for the Period", fmtBsAmt(retainedEarnings)]);
   tableBody.push(["", "Total Equity", fmtBsAmt(totalEquity)]);
-  tableBody.push(["", "TOTAL LIABILITIES & EQUITY", fmtBsAmt(totalLiabilitiesAndEquity)]);
+  tableBody.push(["", "TOTAL EQUITY & LIABILITIES", fmtBsAmt(totalLiabilitiesAndEquity)]);
 
   const totalLEIdx = tableBody.length - 1;
   const totalAssetsIdx = tableBody.findIndex(r => r[1] === "TOTAL ASSETS");

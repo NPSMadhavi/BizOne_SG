@@ -1028,11 +1028,6 @@ export default function StockItemFormPage() {
       toast({ title: "Error", description: "Item name is required.", variant: "destructive" });
       return;
     }
-    if (form.trackInventory && String(form.openingQty ?? "").trim() === "") {
-      toast({ title: "Opening Qty is required", description: "Enter the opening quantity before saving.", variant: "destructive" });
-      return;
-    }
-
     const levelPricing = flushActiveLevelPricing(form);
     const retailSell = levelPricing.retail?.unitPrice;
     const resolvedUnitPrice =
@@ -1503,7 +1498,7 @@ export default function StockItemFormPage() {
         <section className="space-y-4">
           <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Opening Qty <span className="text-destructive">*</span></Label>
+              <Label className="text-sm font-medium text-[#111827]">Opening Qty</Label>
               <Input
                 type="number"
                 min={0}

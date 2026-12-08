@@ -9,9 +9,36 @@ import { and, asc, eq, sql } from "drizzle-orm";
 
 const CASH_CODES = new Set(["1000", "1030"]);
 const BANK_CODES = new Set(["1010", "1020"]);
-const CASH_BANK_CODES = new Set([...CASH_CODES, ...BANK_CODES]);
-/** GST control accounts — never income/expense */
+/** GST / AR / AP / inventory — never treated as cash or bank */
+const NON_CASH_BANK_CODES = new Set([
+  "1100", "1110", "1111", "1112", "1113", "1120", "1200", "1300", "1400",
+  "2000", "2010", "2011", "2012", "2013", "2040", "2050",
+]);
 const GST_CODES = new Set(["1110", "1111", "1112", "1113", "2010", "2011", "2012", "2013"]);
+
+type AcctRef = { code: string; name: string; type?: string | null; subType?: string | null };
+
+function isCashAccount(acct: AcctRef | undefined | null): boolean {
+  if (!acct?.code) return false;
+  if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
+  if (CASH_CODES.has(acct.code)) return true;
+  const n = String(acct.name || "");
+  if (/cash\s*at\s*bank|\bbank\b/i.test(n)) return false;
+  return /petty\s*cash|^cash\b|cash\s*(on\s*hand|&|and)\s*cash|cash\s*equivalents/i.test(n);
+}
+
+function isBankAccount(acct: AcctRef | undefined | null): boolean {
+  if (!acct?.code) return false;
+  if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
+  if (BANK_CODES.has(acct.code)) return true;
+  if (isCashAccount(acct)) return false;
+  const n = String(acct.name || "");
+  return /cash\s*at\s*bank|\bbank\b|uob|ocbc|dbs|posb|maybank|hsbc|citi|standard\s*chartered|giro|cheque|checking|savings/i.test(n);
+}
+
+function isCashOrBankAccount(acct: AcctRef | undefined | null): boolean {
+  return isCashAccount(acct) || isBankAccount(acct);
+}
 
 const REF_SOURCE: Record<string, string> = {
   invoice: "Sales Invoice",
@@ -155,13 +182,10 @@ async function loadAccounts(companyId: number) {
 
 function isPureCashBankTransfer(
   lines: { accountId: number; debit: string | null; credit: string | null }[],
-  byId: Map<number, { code: string }>,
+  byId: Map<number, AcctRef>,
 ): boolean {
   if (lines.length === 0) return false;
-  return lines.every((l) => {
-    const code = byId.get(l.accountId)?.code;
-    return code && CASH_BANK_CODES.has(code);
-  });
+  return lines.every((l) => isCashOrBankAccount(byId.get(l.accountId)));
 }
 
 export async function buildIncomeExpenseTransactions(
@@ -197,21 +221,22 @@ export async function buildIncomeExpenseTransactions(
 
   for (const entry of entries) {
     const lines = linesByEntry.get(entry.id) || [];
+    // Pure non-cash accruals (depreciation, etc.) never belong in cash/bank IE.
+    if (entry.refType === "asset_depreciation") continue;
     if (isPureCashBankTransfer(lines, byId)) continue;
 
     let hasCash = false;
     let hasBank = false;
     for (const l of lines) {
-      const code = byId.get(l.accountId)?.code;
-      if (!code) continue;
-      if (CASH_CODES.has(code)) hasCash = true;
-      if (BANK_CODES.has(code)) hasBank = true;
+      const acct = byId.get(l.accountId);
+      if (isCashAccount(acct)) hasCash = true;
+      if (isBankAccount(acct)) hasBank = true;
     }
     const paymentMethod: IePaymentMethod =
       hasCash && hasBank ? "mixed" : hasCash ? "cash" : hasBank ? "bank" : "accrual";
 
-    // Cash & Bank report only — skip accrual / AR / AP journals with no cash movement.
-    if (paymentMethod === "accrual") continue;
+    // Only Cash / Bank movements — skip accrual, AR, AP, receivables, payables.
+    if (paymentMethod === "accrual" || (!hasCash && !hasBank)) continue;
 
     for (const l of lines) {
       const acct = byId.get(l.accountId);
@@ -277,6 +302,8 @@ export async function buildIncomeExpenseTransactions(
 
   const f = filters || {};
   return out.filter((r) => {
+    // Hard rule: cash & bank only (never accrual / receivables / payables)
+    if (r.paymentMethod === "accrual") return false;
     if (f.type && f.type !== "all" && r.transactionType !== f.type) return false;
     if (f.category && f.category !== "all" && r.category !== f.category) return false;
     if (f.paymentMethod && f.paymentMethod !== "all" && r.paymentMethod !== f.paymentMethod) return false;
@@ -302,10 +329,8 @@ export async function buildCashBankFlows(
   openingBalance: number;
   closingBalance: number;
 }> {
-  const { byId, byCode } = await loadAccounts(companyId);
-  const cashBankIds = [...byCode.entries()]
-    .filter(([code]) => CASH_BANK_CODES.has(code))
-    .map(([, a]) => a.id);
+  const { byId, rows } = await loadAccounts(companyId);
+  const cashBankIds = rows.filter((a) => isCashOrBankAccount(a)).map((a) => a.id);
   if (cashBankIds.length === 0) {
     return {
       cashReceived: 0,
@@ -375,19 +400,19 @@ export async function buildCashBankFlows(
       if (isPureCashBankTransfer(lines, byId)) {
         // still affects closing balance but not "income/expense cash flows"
         for (const l of lines) {
-          const code = byId.get(l.accountId)?.code;
-          if (!code || !CASH_BANK_CODES.has(code)) continue;
+          const acct = byId.get(l.accountId);
+          if (!isCashOrBankAccount(acct)) continue;
           periodNet += (parseFloat(l.debit ?? "0") || 0) - (parseFloat(l.credit ?? "0") || 0);
         }
         continue;
       }
       for (const l of lines) {
-        const code = byId.get(l.accountId)?.code;
-        if (!code || !CASH_BANK_CODES.has(code)) continue;
+        const acct = byId.get(l.accountId);
+        if (!isCashOrBankAccount(acct)) continue;
         const debit = parseFloat(l.debit ?? "0") || 0;
         const credit = parseFloat(l.credit ?? "0") || 0;
         periodNet += debit - credit;
-        if (CASH_CODES.has(code)) {
+        if (isCashAccount(acct)) {
           cashReceived += debit;
           cashPayments += credit;
         } else {
