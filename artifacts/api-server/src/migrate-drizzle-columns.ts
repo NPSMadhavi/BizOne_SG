@@ -822,6 +822,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()`,
 
   // ── soft delete (is_deleted: 0 = visible in app, 1 = hidden; row kept in DB) ──
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
   `ALTER TABLE vendors ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,
   `ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`,

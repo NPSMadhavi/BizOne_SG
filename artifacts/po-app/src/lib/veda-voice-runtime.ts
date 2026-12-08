@@ -2,14 +2,18 @@
  * Single-owner Veda voice runtime: mic state machine, AudioContext unlock, singleton TTS.
  * Timeline events go through voiceTimelineMark (flagged).
  */
-import { getSpeechVoicePrefs } from "@/lib/veda-voice";
+import { getAssistantName, matchAssistantWake } from "@/lib/assistant-identity";
+import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
+import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
 import {
   classifyEchoDrop,
   ECHO_TAIL_MS as ECHO_TAIL_MS_SHARED,
+  isRepeatOfRecentSpeech,
   isWakeOnlyUtterance,
   overlapsSpokenText,
+  rememberSpokenLine,
   type EchoDropReason,
 } from "@/lib/veda-echo-guard";
 
@@ -30,6 +34,11 @@ const BASE = typeof import.meta !== "undefined"
   : "";
 
 let _phase: MicPhase = "IDLE";
+/** When the user's voice was last heard (partial or final words, echo excluded). */
+let _lastHeardAt = 0;
+export function lastHeardSpeechAt(): number {
+  return _lastHeardAt;
+}
 let _sessionActive = false; // after wake until stop — commands without wake
 let _rec: any = null;
 let _recDesired = false;
@@ -43,6 +52,15 @@ let _audioCtx: AudioContext | null = null;
 let _unlocked = false;
 let _needUnlockUi = false;
 let _pendingSpeak: string | null = null;
+let _pendingSpeakAt = 0;
+/** A reply that could not be spoken is only worth saying if the user unlocks audio right away. */
+const PENDING_SPEAK_MAX_AGE_MS = 8_000;
+
+/** Forget a reply that could not be spoken: waking the assistant must never read old chat aloud. */
+export function clearPendingSpeech(): void {
+  _pendingSpeak = null;
+  _pendingSpeakAt = 0;
+}
 
 let _isSpeaking = false;
 const _speakingListeners = new Set<(speaking: boolean) => void>();
@@ -69,8 +87,8 @@ let _cachedVoice: SpeechSynthesisVoice | null = null;
 let _voicesReady: Promise<void> | null = null;
 let _gatewayFails = 0;
 let _gatewayCooldownUntil = 0;
-/** Veda's single, consistent voice (sent to the server so every reply sounds the same). */
-const VEDA_VOICE = "en-US-female";
+// The voice sent to the server is prefs.ttsVoice: the language plus the company's chosen
+// male/female voice (Settings → AI Assistant). One voice for every reply.
 let _voiceUnavailableNotice: ((msg: string) => void) | null = null;
 let _ttsDegraded = false;
 const _ttsAudioCache = new Map<string, string>();
@@ -89,20 +107,8 @@ function markTtsDegraded(degraded: boolean) {
   _onTtsDegraded?.(degraded);
 }
 
-const WAKE_RE =
-  /\b(wake\s*up(?:\s*veda)?|wake\s*veda|hey\s*veda|hi\s*veda|hello\s*veda|ok\s*veda|okay\s*veda|yo\s*veda|oye\s*veda|veda|veeda|vida|vada|weda|agent|hey\s*agent)\b/i;
-
 function defaultMatchWake(raw: string): { hit: boolean; followOn?: string } {
-  const t = String(raw || "").toLowerCase().replace(/[^\w\s']/g, " ").replace(/\s+/g, " ").trim();
-  if (!t) return { hit: false };
-  if (/^(hey\s+)?(veda|veeda|vida|vada|weda|wake(\s+up)?(\s+veda)?|hey\s+veda|hi\s+veda|hello\s+veda|ok\s+veda)$/i.test(t)) {
-    return { hit: true };
-  }
-  if (!WAKE_RE.test(t)) return { hit: false };
-  WAKE_RE.lastIndex = 0;
-  let follow = t.replace(WAKE_RE, " ").replace(/\s+/g, " ").trim();
-  follow = follow.replace(/^(hey|hi|ok|okay|please|um|uh)\s+/i, "").trim();
-  return { hit: true, followOn: follow.length > 1 ? follow : undefined };
+  return matchAssistantWake(raw);
 }
 
 export function getMicPhase(): MicPhase {
@@ -143,6 +149,7 @@ function killRec(reason: string) {
   const rec = _rec;
   _rec = null;
   if (!rec) return;
+  stopVoiceRing();
   voiceTimelineMark("sr_abort", { reason });
   try {
     rec.onresult = null;
@@ -180,10 +187,15 @@ export async function unlockVoiceAudio(source = "gesture"): Promise<boolean> {
     voiceTimelineMark("audio_unlock", { source, state: _audioCtx.state, unlocked: _unlocked });
     _callbacks.onNeedUnlock?.(_needUnlockUi);
 
-    if (_unlocked && _pendingSpeak) {
-      const text = _pendingSpeak;
-      _pendingSpeak = null;
+    // Only an explicit tap right after a reply failed to play may say it. Panel open, wake,
+    // focus and speak attempts never do — that read the previous chat aloud on every wake.
+    const fresh = _pendingSpeak && Date.now() - _pendingSpeakAt < PENDING_SPEAK_MAX_AGE_MS;
+    if (_unlocked && fresh && source === "tap_enable") {
+      const text = _pendingSpeak as string;
+      clearPendingSpeech();
       void speakText(text);
+    } else if (_unlocked) {
+      clearPendingSpeech();
     }
     return _unlocked;
   } catch (err) {
@@ -229,6 +241,14 @@ export function playWakeChime(): void {
   }
 }
 
+// Settings → AI Assistant saved a new male/female choice: pick the browser voice again.
+if (typeof window !== "undefined") {
+  window.addEventListener("ai-assistant-config", () => {
+    _voicesReady = null;
+    _cachedVoice = null;
+  });
+}
+
 function ensureVoices(): Promise<void> {
   if (_voicesReady) return _voicesReady;
   _voicesReady = new Promise((resolve) => {
@@ -239,8 +259,14 @@ function ensureVoices(): Promise<void> {
     const pick = () => {
       const voices = window.speechSynthesis.getVoices();
       if (!voices.length) return false;
+      // Browser fallback voice follows the company's male/female choice too.
+      const male = speakingGender() === "male";
+      const named = male
+        ? /(?:david|mark|ravi|prabhat|hemant|george|guy|daniel|alex|fred|rishi|aaron|male)/i
+        : /(?:heera|neerja|zira|samantha|hazel|susan|catherine|karen|moira|female)/i;
       _cachedVoice =
-        voices.find((v) => v.localService && /heera|neerja|zira|samantha/i.test(v.name))
+        voices.find((v) => v.localService && named.test(v.name) && /^en/i.test(v.lang))
+        || voices.find((v) => named.test(v.name) && /^en/i.test(v.lang))
         || voices.find((v) => v.localService && /en-SG|en-IN|en-US|en-GB/i.test(v.lang))
         || voices.find((v) => v.localService && v.lang.startsWith("en"))
         || voices.find((v) => v.lang.startsWith("en"))
@@ -288,6 +314,8 @@ export function classifyTranscriptEcho(text: string, now = Date.now()): EchoDrop
     now,
   });
   if (primary) return primary;
+  // Her own sentence heard back late (room echo, a slow final result): never a command.
+  if (isRepeatOfRecentSpeech(t, now)) return "overlap";
 
   const age = _lastSpokenAt > 0 ? now - _lastSpokenAt : 99_999;
   if (age < 2500 && /^(ok|okay|yes|yeah|sure|ready|listening|hi(?:\s+\w+)?[, ]+i\s*m\s+(?:here|listening)|i\s*m\s+here)[.!]?$/i.test(t)) {
@@ -315,7 +343,7 @@ let _degradedNoticeShown = false;
 
 /** Only fixed UI phrases — never cache amounts or personal data. */
 const TTS_CACHEABLE_RE =
-  /^(opening\s+vendors|opening\s+customers|ready|listening|i'?m\s+here|hi(?:\s+[\p{L}][\p{L}\p{M}'’-]{0,39})?[, ]+i'?m\s+(?:here|listening)|okay[,.]?\s*stopped|done|went\s+back|please\s+try\s+again|i\s+didn'?t\s+quite\s+get\s+that.*)$/iu;
+  /^(opening\s+vendors|opening\s+customers|ready|listening|i'?m\s+here|hi(?:\s+[\p{L}][\p{L}\p{M}'’-]{0,39})?[, ]+i'?m\s+(?:here|listening)|hi[, ]+[\p{L}][\p{L}\p{M}'’ -]{0,39}\s+here\.?|i'?m\s+here\.\s+what\s+should\s+i\s+do\??|i'?m\s+listening\.?|no\s+command\s+received\.\s+shutting\s+down\s+myself\.?|okay[,.]?\s*stopped|done|went\s+back|please\s+try\s+again|i\s+didn'?t\s+quite\s+get\s+that.*)$/iu;
 
 /** Fixed wake greeting phrase (pre-synthesized at warm-up). */
 let _wakeGreetingPhrase = "Hi, I'm here.";
@@ -336,13 +364,13 @@ export async function prepareWakeGreeting(phrase: string): Promise<boolean> {
       typeof navigator !== "undefined" ? navigator.language : "en",
       (() => { try { return localStorage.getItem("vedaSpeechLang"); } catch { return null; } })(),
     );
-    const cacheKey = `${prefs.lang}:${clean}`;
+    const cacheKey = `${prefs.ttsVoice}:${clean}`;
     if (_ttsAudioCache.has(cacheKey)) return true;
     const r = await fetch(`${BASE}/api/agent/speak`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ text: clean, language: prefs.ttsLanguage, voice: VEDA_VOICE }),
+      body: JSON.stringify({ text: clean, language: prefs.ttsLanguage, voice: prefs.ttsVoice }),
     });
     const data = await r.json().catch(() => ({} as any));
     if (!r.ok || !data?.audio) return false;
@@ -376,6 +404,38 @@ export function resetVoiceRuntimeForTests(): void {
   _gatewayCooldownUntil = 0;
 }
 
+/**
+ * Split a long reply into sentences for speaking: a short first piece so audio starts fast,
+ * then pieces up to ~220 characters. Short replies stay one piece.
+ */
+export function splitForSpeech(text: string): string[] {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  // Voice is made per clip, and a clip can't play until it is fully made: keep the FIRST clip
+  // short (one short sentence or clause) so Veda starts talking quickly; the rest is prepared
+  // while she speaks.
+  if (t.length <= 60) return t ? [t] : [];
+  const sentences = t.split(/(?<=[.!?;:])\s+(?=[A-Z0-9"'(])/).map((s) => s.trim()).filter(Boolean);
+  const first = sentences[0] || t;
+  if (first.length > 80) {
+    const cut = first.slice(25, 80).search(/[,—–]\s|\s(?:and|but|so|which|because)\s/);
+    if (cut >= 0) {
+      const at = 25 + cut + 1;
+      sentences.splice(0, 1, first.slice(0, at).trim(), first.slice(at).trim());
+    }
+  }
+  if (sentences.length < 2) return [t];
+  const out: string[] = [];
+  let cur = "";
+  for (const s of sentences) {
+    const limit = out.length === 0 ? 60 : 220;
+    if (!cur) cur = s;
+    else if ((cur + " " + s).length <= limit) cur = `${cur} ${s}`;
+    else { out.push(cur); cur = s; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 async function speakViaGateway(text: string, signal: AbortSignal, messageId?: string): Promise<boolean> {
   if (Date.now() < _gatewayCooldownUntil) {
     voiceTimelineMark("tts_gateway_skip", { cooldown: true });
@@ -386,7 +446,7 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
     typeof navigator !== "undefined" ? navigator.language : "en",
     (() => { try { return localStorage.getItem("vedaSpeechLang"); } catch { return null; } })(),
   );
-  const cacheKey = `${prefs.lang}:${text}`;
+  const cacheKey = `${prefs.ttsVoice}:${text}`;
   const cached = _ttsAudioCache.get(cacheKey);
   voiceTimelineMark("tts_gateway_request", { textPreview: text.slice(0, 60), cached: Boolean(cached) });
 
@@ -443,6 +503,52 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
       _degradedNoticeShown = false;
       return true;
     }
+    // Long reply: start talking after the first sentence is ready, and prepare the next
+    // sentence while the current one plays (was: wait ~2 s for the whole reply's audio).
+    const parts = splitForSpeech(text);
+    if (parts.length > 1) {
+      const clipAbort = new AbortController();
+      const onAbortClips = () => clipAbort.abort();
+      signal.addEventListener("abort", onAbortClips, { once: true });
+      const clip = async (part: string): Promise<string> => {
+        const timer = setTimeout(() => clipAbort.abort(), 20_000);
+        try {
+          const res = await fetch(`${BASE}/api/agent/speak`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ text: part, language: prefs.ttsLanguage, voice: prefs.ttsVoice }),
+            signal: clipAbort.signal,
+          });
+          const d = await res.json().catch(() => ({} as any));
+          if (res.ok && d?.audio) return `data:${d.mimeType || "audio/wav"};base64,${d.audio}`;
+          if ((res.ok && d?.silent) || res.status === 400 || res.status === 422) return "";
+          throw Object.assign(new Error(d?.reason || d?.code || `http ${res.status}`), { reason: d?.reason, status: res.status });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      try {
+        let next = clip(parts[0]);
+        for (let i = 0; i < parts.length; i++) {
+          const src = await next;
+          if (i + 1 < parts.length) {
+            next = clip(parts[i + 1]);
+            next.catch(() => { /* surfaced when awaited */ });
+          }
+          if (signal.aborted) return true;
+          voiceTimelineMark("tts_gateway_chunk", { index: i, of: parts.length, len: parts[i].length });
+          if (src) await playSrc(src);
+          if (signal.aborted) return true;
+        }
+      } finally {
+        signal.removeEventListener("abort", onAbortClips);
+      }
+      _gatewayFails = 0;
+      markTtsDegraded(false);
+      _degradedNoticeShown = false;
+      return true;
+    }
     const gwAbort = new AbortController();
     // Veda speaks with ONE voice (the server voice). Give it time for long replies
     // rather than switching to a different browser voice.
@@ -455,7 +561,7 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ text, language: prefs.ttsLanguage, voice: VEDA_VOICE }),
+        body: JSON.stringify({ text, language: prefs.ttsLanguage, voice: prefs.ttsVoice }),
         signal: gwAbort.signal,
       });
     } finally {
@@ -654,6 +760,7 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
   setSpeakingFlag(true);
   _lastSpoken = clean;
   _lastSpokenAt = Date.now();
+  rememberSpokenLine(clean, _lastSpokenAt);
   voiceTimelineMark("tts_speak_start", { textPreview: clean.slice(0, 60) });
 
   try {
@@ -673,6 +780,7 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
     voiceTimelineMark("tts_gateway_unavailable_text_only", { messageId: opts?.messageId });
     if (!_unlocked) {
       _pendingSpeak = clean;
+      _pendingSpeakAt = Date.now();
       _needUnlockUi = true;
       _callbacks.onNeedUnlock?.(true);
     }
@@ -737,6 +845,7 @@ function scheduleRestart(delayMs: number) {
 }
 
 function ensureRecognition() {
+  if (_micHeld) return;
   if (!_recDesired || micBlocked() || _phase === "SPEAKING" || _phase === "THINKING") {
     if (_recDesired && micBlocked()) scheduleRestart(80);
     return;
@@ -754,6 +863,7 @@ function ensureRecognition() {
     rec.lang = _lang;
     rec.maxAlternatives = 3;
     _rec = rec;
+    startVoiceRing();
     let buf = "";
     let lastFinalAt = 0;
 
@@ -772,13 +882,11 @@ function ensureRecognition() {
         if (!match.hit) return;
         voiceTimelineMark("wake_match", { transcript: text.slice(0, 80), followOn: match.followOn || null });
         _sessionActive = true;
+        clearPendingSpeech();
         playWakeChime();
-        setPhase("LISTENING", "wake");
+        setPhase(match.followOn ? "THINKING" : "LISTENING", match.followOn ? "wake_with_command" : "wake");
+        // onWake gets the command too; calling onUtterance as well ran it twice.
         _callbacks.onWake?.(match.followOn);
-        if (match.followOn) {
-          setPhase("THINKING", "wake_with_command");
-          _callbacks.onUtterance?.(match.followOn);
-        }
         return;
       }
       // Session: wake again with follow-on, or bare wake = re-ack, or plain command
@@ -789,6 +897,7 @@ function ensureRecognition() {
         return;
       }
       if (match.hit && !match.followOn) {
+        clearPendingSpeech();
         playWakeChime();
         setPhase("LISTENING", "wake_again");
         _callbacks.onWake?.(undefined);
@@ -802,11 +911,27 @@ function ensureRecognition() {
       const hardSpeaking = _isSpeaking || _phase === "SPEAKING";
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
         const res = evt.results[i];
-        const text = String(res?.[0]?.transcript || "").trim();
+        let text = String(res?.[0]?.transcript || "").trim();
+        // Waiting for "Veda": a soft or once-said "Veda" is often only the 2nd/3rd guess
+        // ("Vedha", "Beta" first), so check every alternative, and accept it without waiting
+        // for the final result.
+        let wakeAlt = false;
+        if (!_sessionActive) {
+          const n = Math.min(res?.length || 0, 3);
+          for (let j = 0; j < n; j++) {
+            const alt = String(res?.[j]?.transcript || "").trim();
+            if (!alt || alt.split(/\s+/).length > 4) continue;
+            if (isWakeOnlyUtterance(alt) || (_callbacks.matchWake || defaultMatchWake)(alt).hit && !(_callbacks.matchWake || defaultMatchWake)(alt).followOn) {
+              text = alt;
+              wakeAlt = true;
+              break;
+            }
+          }
+        }
         if (!text) continue;
 
         // Allow bare wake through the post-TTS echo tail (micBlocked); still block during hard TTS.
-        const wakeOnly = isWakeOnlyUtterance(text);
+        const wakeOnly = wakeAlt || isWakeOnlyUtterance(text);
         if (hardSpeaking && !wakeOnly) {
           voiceTimelineMark("transcript_dropped", { reason: "speaking", text: text.slice(0, 80) });
           continue;
@@ -823,7 +948,8 @@ function ensureRecognition() {
           continue;
         }
         voiceTimelineMark("sr_result", { text: text.slice(0, 80), isFinal: Boolean(res.isFinal), phase: _phase, wakeOnly });
-        if (res.isFinal || (wakeOnly && text.length <= 24)) {
+        _lastHeardAt = Date.now();
+        if (res.isFinal || (wakeOnly && text.length <= 32)) {
           // Wake-only: accept strong interim so short "veda" is not lost waiting for final
           if (res.isFinal) {
             buf = `${buf} ${text}`.replace(/\s+/g, " ").trim();
@@ -835,10 +961,12 @@ function ensureRecognition() {
           lastFinalAt = Date.now();
           if (_silenceTimer) clearTimeout(_silenceTimer);
           // Faster flush for bare wake so "veda" alone feels as snappy as "hey veda"
-          const delay = wakeOnly ? 180 : 500;
+          // The browser only marks a result final after its own end-of-speech pause, so a short
+          // extra wait (to join a split sentence) is enough; 500 ms made every turn feel slow.
+          const delay = wakeOnly ? 180 : 250;
           _silenceTimer = setTimeout(() => {
             _silenceTimer = null;
-            if (Date.now() - lastFinalAt >= (wakeOnly ? 120 : 450)) flushUtterance();
+            if (Date.now() - lastFinalAt >= (wakeOnly ? 120 : 220)) flushUtterance();
           }, delay);
         }
       }
@@ -856,7 +984,7 @@ function ensureRecognition() {
       voiceTimelineMark("sr_onerror", { error: code, phase: _phase });
       _rec = null;
       if (code === "not-allowed" || code === "service-not-allowed") {
-        _callbacks.onError?.(code, "Microphone permission blocked — allow mic for Veda");
+        _callbacks.onError?.(code, `Microphone permission blocked — allow mic for ${getAssistantName()}`);
         _recDesired = false;
         return;
       }
@@ -889,6 +1017,30 @@ function ensureRecognition() {
     voiceTimelineMark("sr_start_fail", { error: err instanceof Error ? err.message : String(err) });
     scheduleRestart(300);
   }
+}
+
+let _micHeld = false;
+
+/**
+ * Hand the microphone to another recorder (Settings: voice samples, wake-word test) so the
+ * assistant neither hears nor answers what is said there. Released → listening resumes as before.
+ */
+export function holdMicrophone(on: boolean): void {
+  if (on === _micHeld) return;
+  _micHeld = on;
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("veda-mic-hold", { detail: { hold: on } }));
+  if (on) {
+    clearTimers();
+    killRec("mic_hold");
+    cancelSpeak("mic_hold");
+    stopVoiceRing();
+  } else {
+    ensureRecognition();
+  }
+}
+
+export function isMicrophoneHeld(): boolean {
+  return _micHeld;
 }
 
 export function configureVoiceRuntime(cb: VoiceRuntimeCallbacks, lang?: string) {

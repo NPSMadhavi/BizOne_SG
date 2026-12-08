@@ -19,7 +19,11 @@ export type FormConvIntent =
   | "CONFIRM_ACTION"
   | "REJECT_ACTION"
   | "SAVE_FORM"
+  /** Not a field value: scroll, show the fields, upload a photo, or a request for Veda. */
+  | "PAGE_REQUEST"
   | "UNKNOWN_OR_AMBIGUOUS";
+
+export type FormPageAction = "scroll_down" | "scroll_up" | "scroll_top" | "scroll_bottom" | "show_fields" | "upload_photo" | "agent";
 
 export type FormFieldRef = {
   key: string;
@@ -42,6 +46,8 @@ export type FormIntentResult = {
   valueText?: string;
   /** True when the utterance is incomplete discourse and should not be validated as a field value. */
   awaitContinuation?: boolean;
+  /** For PAGE_REQUEST: what the user wants done on the page. */
+  pageAction?: FormPageAction;
   clarifyAsk?: string;
 };
 
@@ -57,12 +63,30 @@ function stripTrailingPunct(s: string): string {
   return String(s || "").replace(/[.!?,;:]+$/g, "").trim();
 }
 
+/** Scroll / show-fields / photo requests spoken while a form is being filled. */
+export function detectPageAction(n: string): FormPageAction | null {
+  const s = String(n || "").toLowerCase();
+  if (/\b(?:upload|add|attach|take|change)\s+(?:a\s+|the\s+|their\s+|his\s+|her\s+)?(?:photo(?:graph)?|picture|pic|image|selfie)\b/.test(s)
+    || /^(?:photo(?:graph)?|picture|image)\s+upload\b/.test(s)) return "upload_photo";
+  if (/\b(?:see|show|view|list|display)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:remaining\s+|other\s+|missing\s+)?(?:inputs?|fields?|form|questions?)\b/.test(s)
+    || /\bwhat\s+(?:fields?|inputs?)\s+(?:are\s+)?(?:left|remaining|missing|there)\b/.test(s)) return "show_fields";
+  if (/\bscroll(?:\s+(?:the\s+)?(?:page|form|screen))?\s+(?:to\s+(?:the\s+)?)?top\b|\b(?:go|jump)\s+to\s+(?:the\s+)?top\b/.test(s)) return "scroll_top";
+  if (/\bscroll(?:\s+(?:the\s+)?(?:page|form|screen))?\s+(?:to\s+(?:the\s+)?)?(?:bottom|end)\b|\b(?:go|jump)\s+to\s+(?:the\s+)?(?:bottom|end)\b/.test(s)) return "scroll_bottom";
+  if (/\bscroll\b.*\bup\b|\bpage\s+up\b|^up$/.test(s)) return "scroll_up";
+  if (/\bscroll\b|\bpage\s+down\b|^(?:go\s+)?down$/.test(s)) return "scroll_down";
+  return null;
+}
+
 /** Incomplete clarification starters — not field answers. */
 function isIncompleteClarifier(t: string): boolean {
   const s = stripTrailingPunct(t).toLowerCase();
   if (!s) return true;
   // Trailing discourse markers with little/no content after
   if (/^(?:i\s+mean|i\s+meant|actually|wait|hold\s+on|no\s+wait|sorry|uhm+|um+|uh+|hmm+|well|like)\s*$/i.test(s)) {
+    return true;
+  }
+  // Filler / pointing words with no value ("this", "that one", "one second", "let me check")
+  if (/^(?:this|that|it|these|those|this\s+one|that\s+one|so|okay\s+so|ok\s+so|and|er+|ah+|one\s+(?:sec|second|moment|minute)|just\s+a\s+(?:sec|second|moment)|let\s+me\s+(?:see|check|think|look))$/i.test(s)) {
     return true;
   }
   if (/^(?:i\s+mean|i\s+meant|actually|wait|no\s+wait)\s*[,…]?\s*$/i.test(s)) return true;
@@ -149,7 +173,8 @@ export function extractUserCommand(raw: string, previousQuestion?: string | null
 
   // Prefer the clause that starts at a command verb (even mid-utterance after echo)
   const cmdAt = u.search(CMD_VERB_RE);
-  if (cmdAt > 0) {
+  // "don't save" must stay "don't save": never cut a negation off its verb.
+  if (cmdAt > 0 && !/\b(?:don'?t|do\s+not|never|not)\s*$/i.test(u.slice(0, cmdAt))) {
     u = u.slice(cmdAt).trim();
   }
 
@@ -188,7 +213,7 @@ function tryParseFieldUpdate(
 ): FormIntentResult | null {
   // Embedded or leading: (can you|please|ok)? change|rename|… <field> to|as <value>
   const upd = t.match(
-    /(?:(?:can|could)\s+you\s+|please\s+|ok(?:ay)?[, ]+|alright[, ]+)?(?:change|update|set|rename|edit|fix|put|make)\s+(?:the\s+)?(.+?)\s+(?:to|as|=|:|→)\s+(.+?)$/i,
+    /(?:(?:can|could)\s+you\s+|please\s+|ok(?:ay)?[, ]+|alright[, ]+)?\b(?:change|update|set|rename|edit|fix|put|make)\s+(?:the\s+)?(.+?)\s+(?:to|as|=|:|→)\s+(.+?)$/i,
   );
   if (upd) {
     const valueText = stripTrailingPunct(upd[2].trim());
@@ -211,7 +236,7 @@ function tryParseFieldUpdate(
 
   // Retarget without value: "change the email" / "can you edit the phone"
   const retarget = t.match(
-    /(?:(?:can|could)\s+you\s+|please\s+)?(?:change|edit|update|fix|go\s+to|jump\s+to|rename)\s+(?:the\s+)?(.+)$/i,
+    /(?:(?:can|could)\s+you\s+|please\s+)?\b(?:change|edit|update|fix|go\s+to|jump\s+to|rename)\s+(?:the\s+)?(.+)$/i,
   );
   if (retarget && !/\b(?:to|as|=)\b/i.test(retarget[1])) {
     const fieldHit = resolveUpdateTarget(retarget[1], undefined, fields);
@@ -230,6 +255,16 @@ function tryParseFieldUpdate(
  * Classify a form-context utterance.
  * Prefer USER COMMANDS (update / undo / nav) over answering the active field.
  */
+/** "basic salary is 5000" answering Monthly Salary → "5000"; "the name is Acme" → "Acme". */
+function stripFieldLeadIn(text: string, key: string, label: string): string {
+  const m = text.match(/^(?:the\s+|my\s+|his\s+|her\s+)?((?:[a-z]+\s+){0,3}[a-z]+)\s+(?:is|are|was|=|:|should\s+be|will\s+be|as)\s+(.+)$/i);
+  if (!m) return text;
+  const fieldWords = new Set(`${key} ${label}`.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  const lead = m[1].toLowerCase().split(/\s+/);
+  const nouns = /^(?:name|id|code|number|salary|amount|price|cost|date|email|phone|mobile|address|basic|monthly|annual|value|rate|budget|total|designation|department|nationality)$/;
+  return lead.some((w) => fieldWords.has(w) || nouns.test(w)) ? m[2].trim() : text;
+}
+
 export function classifyFormUtterance(
   raw: string,
   ctx: FormIntentContext,
@@ -244,6 +279,20 @@ export function classifyFormUtterance(
     return { intent: "UNKNOWN_OR_AMBIGUOUS", confidence: 0.9, awaitContinuation: true, clarifyAsk: "Okay — go ahead, I'm listening." };
   }
 
+  // Speech cut off mid-sentence ("Project name is Alpha. Code is") — never fill half an answer.
+  {
+    const words = n.split(/\s+/).filter(Boolean);
+    if (words.length >= 2 && /^(?:is|are|was|were|and|or|the|to|of|with|as|for|be)$/i.test(words[words.length - 1])) {
+      const tail = words.slice(-2).join(" ");
+      return {
+        intent: "CLARIFY_PREVIOUS_STATEMENT",
+        confidence: 0.9,
+        awaitContinuation: true,
+        clarifyAsk: `You stopped at "${tail}". Please say that again in full.`,
+      };
+    }
+  }
+
   // Incomplete clarifiers first — never validate as field values
   if (isIncompleteClarifier(t)) {
     return {
@@ -252,6 +301,12 @@ export function classifyFormUtterance(
       awaitContinuation: true,
       clarifyAsk: "Okay — go ahead, I'm listening.",
     };
+  }
+
+  // Page requests (scroll / show all fields / upload a photo) — never a field value.
+  const pageAction = detectPageAction(n);
+  if (pageAction) {
+    return { intent: "PAGE_REQUEST", confidence: 0.9, pageAction };
   }
 
   // USER COMMANDS FIRST — never force them into the active field
@@ -293,12 +348,20 @@ export function classifyFormUtterance(
   if (/^(?:yes|yeah|yep|yup|ok|okay|sure|confirm|go\s+ahead|proceed|do\s+it)(?:\s+please)?$/i.test(n)) {
     return { intent: "CONFIRM_ACTION", confidence: 0.9 };
   }
-  if (/^(?:no|nope|nah|not\s+yet|don'?t|do\s+not)(?:\s+(?:save|submit|confirm))?$/i.test(n)) {
+  if (/^(?:no|nope|nah|not\s+yet|don'?t|don\s+t|do\s+not)(?:\s+(?:save|submit|confirm))?$/i.test(n)
+    // "don't save" / "do not save it yet" must never save (norm turns "don't" into "don t").
+    || /\b(?:don'?t|don\s+t|do\s+not|never|not\s+yet)\s+(?:save|submit)\b/i.test(n)) {
     return { intent: "REJECT_ACTION", confidence: 0.88 };
   }
   if (/^(?:(?:please\s+)?(?:save|submit)(?:\s+(?:it|this|now|the\s+form|form|employee))?|i'?m\s+done|finished)$/i.test(n)
-    || /^(?:yes|ok|okay|sure)[, ]+(?:please\s+)?(?:save|submit)/i.test(n)
-    || /(?:can|could)\s+you\s+(?:please\s+)?(?:save|submit)\b/i.test(n)) {
+    || /^(?:yes|yeah|yep|ok|okay|sure)[, ]+(?:you\s+can\s+)?(?:please\s+)?(?:save|submit)\b/i.test(n)
+    || /(?:can|could)\s+you\s+(?:please\s+)?(?:save|submit)\b/i.test(n)
+    // "yeah, create this project" / "add it" on an open create form = save it.
+    || /^(?:(?:yes|yeah|yep|ok|okay|sure|great|perfect)[, ]+)?(?:please\s+)?(?:go\s+ahead\s+and\s+)?(?:create|add)\s+(?:it|this|that)(?:\s+[a-z]+){0,2}(?:\s+now)?$/i.test(n)
+    || (!/\b(?:don'?t|do\s+not|not)\b/i.test(n) && /\byou\s+can\s+(?:please\s+)?(?:save|submit)\b/i.test(n))
+    // Spoken "save" is often repeated or followed by a stray word: "save save", "save the phone",
+    // "save the organization", "ok save it now". Up to three plain words, no values (digits, @).
+    || /^(?:(?:ok|okay|now|please|yes|yeah|so|then)\s+)*(?:save|submit)(?:\s+(?:save|submit))*(?:\s+[a-z]+){0,3}$/i.test(n)) {
     return { intent: "SAVE_FORM", confidence: 0.92 };
   }
 
@@ -327,7 +390,7 @@ export function classifyFormUtterance(
   // Named field assignment without verb: "email john@x.com" / "employee id 1"
   {
     const named = t.match(
-      /^((?:employee\s*id|emp\s*id|full\s*name|email(?:\s*address)?|phone(?:\s*number)?|mobile|gender|date\s+of\s+birth|dob|joining\s+date|join\s+date|department|designation|salary(?:\s*type)?|nationality|pr\s+status|address|name|id))\s+(?:is\s+|as\s+|to\s+)?(.+)$/i,
+      /^((?:employee\s*id|emp\s*id|employee\s*name|emp\s*name|full\s*name|email(?:\s*address)?|phone(?:\s*number)?|mobile|gender|date\s+of\s+birth|dob|joining\s+date|join\s+date|department|designation|salary(?:\s*type)?|nationality|pr\s+status|address|name|id))\s+(?:is\s+|as\s+|to\s+|=\s*)?(.+)$/i,
     );
     if (named) {
       const fieldHit = resolveUpdateTarget(named[1], named[2], fields);
@@ -340,6 +403,33 @@ export function classifyFormUtterance(
         };
       }
     }
+  }
+
+  // "keep it as it is" / "leave it" / "skip" — keep the current value, move on. Never a field value.
+  if (/^(?:(?:no|ok(?:ay)?|just)[, ]+)?(?:keep|leave)\s+(?:it|that|this|the\s+\w+)(?:\s+(?:as\s+it\s+is|as\s+is|the\s+same|same|unchanged|like\s+that|blank|empty))?$/i.test(n)
+    || /^(?:no\s+change|don'?t\s+change\s+(?:it|that)|skip(?:\s+(?:it|this|that))?|next(?:\s+(?:one|field|question))?|leave\s+it\s+blank)$/i.test(n)) {
+    return { intent: "NAVIGATE_FORWARD", confidence: 0.86 };
+  }
+
+  // "<field label> is <value>" for any form ("asset name is Dell laptop", "purchase cost = 1200").
+  for (const f of fields) {
+    const names = [f.label, ...(f.aliases || [])].map((x) => norm(String(x || ""))).filter((x) => x.length >= 3);
+    for (const name of names) {
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      const m = t.match(new RegExp(`^(?:the\\s+)?${esc}\\s+(?:is|as|to|=|:)\\s+(.+)$`, "i"));
+      if (m && m[1].trim()) {
+        return { intent: "UPDATE_SPECIFIC_FIELD", confidence: 0.9, targetFieldKey: f.key, valueText: stripTrailingPunct(m[1].trim()) };
+      }
+    }
+  }
+
+  // Requests to Veda ("can you…", "I want…", "please open…") — hand to the assistant, keep the form.
+  if (
+    /^(?:hey\s+)?(?:veda[, ]+)?(?:can|could|would|will)\s+(?:you|u)\b/i.test(n)
+    || /^(?:please\s+)?(?:i\s+(?:want|need|would\s+like|wanna)|let'?s|help\s+me|show\s+me|tell\s+me\s+about|search\s+for|look\s+up)\b/i.test(n)
+    && !/\b(?:go\s+to|take\s+me|navigate|open)\b/i.test(n) // leaving the form is handled as OPEN_MODULE
+  ) {
+    return { intent: "PAGE_REQUEST", confidence: 0.82, pageAction: "agent" };
   }
 
   // Ask a question — AFTER commands so "can you rename…" is never treated as a question
@@ -361,13 +451,18 @@ export function classifyFormUtterance(
     };
   }
 
+  // "Create project" / "open employees" / "new invoice" is a request, never a field value.
+  if (/^(?:create|open|new|go\s+to|goto|navigate\s+to|take\s+me\s+to)\s+(?:a\s+|an\s+|the\s+|new\s+)*[a-z]+(?:\s+[a-z]+){0,2}$/i.test(n)) {
+    return { intent: "PAGE_REQUEST", confidence: 0.75, pageAction: "agent" };
+  }
+
   // Only then treat as an answer to the current expected field
   if (ctx.currentExpectedField) {
     return {
       intent: "ANSWER_CURRENT_FIELD",
       confidence: 0.7,
       targetFieldKey: ctx.currentExpectedField.key,
-      valueText: t,
+      valueText: stripFieldLeadIn(t, ctx.currentExpectedField.key, ctx.currentExpectedField.label),
     };
   }
 

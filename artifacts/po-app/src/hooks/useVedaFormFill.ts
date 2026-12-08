@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { parseSingaporePhoneDigits } from "@/lib/singapore-phone";
 import { normalizeCurrency } from "@/lib/currencies";
+import { checkFieldValue, reportRejectedValue } from "@/lib/veda-field-value";
 
 const PENDING_KEY = "__vedaPendingFormFill";
 
@@ -184,7 +185,13 @@ function normalizeFields(fields: Record<string, unknown>): Record<string, unknow
   const out: Record<string, unknown> = {};
   for (const [rawKey, rawVal] of Object.entries(fields)) {
     const key = FIELD_ALIASES[rawKey] || FIELD_ALIASES[rawKey.replace(/([A-Z])/g, "_$1").toLowerCase()] || rawKey;
-    out[key] = coerceValue(key, rawVal);
+    // Spoken lead-ins stripped, wrong kinds refused ("John" is never written into a date field).
+    const check = checkFieldValue(key, rawVal);
+    if (!check.ok) {
+      reportRejectedValue(check.reason);
+      continue;
+    }
+    out[key] = coerceValue(key, check.value);
   }
   if (out.salary != null && out.salary !== "" && (out.annualSalary == null || out.annualSalary === "")) {
     const n = parseFloat(String(out.salary));
@@ -488,6 +495,38 @@ export function blurGlobalSearchInput() {
   if (searchEl && document.activeElement === searchEl) {
     try { searchEl.blur(); } catch {}
   }
+}
+
+/** The top open pop-up (never Veda's panel) when it has fields of its own, else null. */
+export function openDialogFormRoot(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const dialogs = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="dialog"]:not([aria-hidden="true"]):not([data-state="closed"]), [aria-modal="true"]:not([aria-hidden="true"])')
+  ).filter((el) => !el.closest("[data-veda-panel]") && !el.closest("[data-veda-ignore]"));
+  const top = dialogs[dialogs.length - 1];
+  if (!top || !top.querySelector("input:not([type=hidden]), textarea, select, button[role='combobox']")) return null;
+  return top;
+}
+
+/**
+ * True when a pop-up is open on top of the page and this react-hook-form instance is NOT inside it
+ * (the page's form behind the pop-up). Then Veda's values belong to the pop-up, not to this form.
+ */
+function formIsBehindOpenDialog(form: UseFormReturn<any>): boolean {
+  const dlg = openDialogFormRoot();
+  if (!dlg) return false;
+  const refs: Element[] = [];
+  const walk = (o: any, depth: number) => {
+    if (!o || typeof o !== "object" || depth > 5) return;
+    for (const v of Object.values(o)) {
+      const ref = (v as any)?._f?.ref;
+      if (ref instanceof Element) refs.push(ref);
+      else if (v && typeof v === "object" && !(v as any)._f) walk(v, depth + 1);
+    }
+  };
+  try { walk((form.control as any)?._fields, 0); } catch { /* ignore */ }
+  if (refs.length === 0) return true; // no DOM refs: cannot be the pop-up's form → the pop-up wins
+  return !refs.some((r) => dlg.contains(r));
 }
 
 export function getActiveFormRoot(): Element | null {
@@ -926,6 +965,48 @@ export function applyStructuredFormFill(
   return { field: fieldName, label, previousValue, newValue: check.value };
 }
 
+/**
+ * Veda just asked about a field ("And what's their email address?"): scroll the open form to the
+ * empty field her reply names (the last one named wins), so fields lower down come into view.
+ */
+export function scrollToAskedField(reply: string): boolean {
+  if (typeof document === "undefined" || !reply) return false;
+  const text = reply.toLowerCase();
+  let best: { el: HTMLElement; at: number; len: number } | null = null;
+  for (const el of getVisibleFormInputs(getActiveFormRoot())) {
+    const v = fieldValueFromDom(el);
+    if (v != null && String(v).trim() !== "") continue;
+    const label = cleanElementLabel(el).replace(/\s*\([^)]*\)/g, " ").replace(/[*:]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    if (label.length < 3) continue;
+    // "email address" / "phone number" belong to Email / Phone, not to an Address field below:
+    // a label's match runs on over such a trailing noun, and the match that ends last wins
+    // (the longer one on a tie).
+    const find = (phrase: string, weight: number) => {
+      const re = new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+(?:address|number|no|name|date|id))?\\b`, "g");
+      let m: RegExpExecArray | null;
+      let end = -1;
+      let l = 0;
+      while ((m = re.exec(text))) { end = m.index + m[0].length; l = m[0].length + weight; }
+      return { end, l };
+    };
+    // Full label first; else the label without its first word ("Employee Name" → "name" for
+    // "what's the employee's full name?"), ranked below any full-label match.
+    let { end: at, l: len } = find(label, 0);
+    if (at < 0 && label.includes(" ")) {
+      const tail = label.split(" ").slice(1).join(" ");
+      if (tail.length >= 4) ({ end: at, l: len } = find(tail, -100));
+    }
+    if (at < 0) continue;
+    if (!best || at > best.at || (at === best.at && len > best.len)) best = { el, at, len };
+  }
+  if (!best) return false;
+  const r = best.el.getBoundingClientRect();
+  if (r.top < 60 || r.bottom > window.innerHeight - 40) {
+    try { best.el.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { /* ignore */ }
+  }
+  return true;
+}
+
 export type DomFillReport = { filled: string[]; missed: string[] };
 
 async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<DomFillReport> {
@@ -942,9 +1023,21 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
       continue;
     }
     used.add(match);
+    // Bring the field being filled into view, so a long form follows along.
+    try { match.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { /* ignore */ }
+    let value: unknown = rawVal;
+    if (controlKind(match) === "text") {
+      const check = checkFieldValue(rawKey, rawVal, cleanElementLabel(match), (match as HTMLInputElement).type || "");
+      if (!check.ok) {
+        reportRejectedValue(check.reason);
+        report.missed.push(rawKey);
+        continue;
+      }
+      value = check.value;
+    }
     let ok = false;
     try {
-      ok = await operateControl(match, rawVal);
+      ok = await operateControl(match, value);
     } catch {
       ok = false;
     }
@@ -969,6 +1062,8 @@ export function useVedaFormFill(form: UseFormReturn<any>) {
   useEffect(() => {
     const apply = (fields: Record<string, unknown>) => {
       if (!fields || typeof fields !== "object") return;
+      // A pop-up is open over this page's form: leave it to the pop-up fill (DOM fallback).
+      if (formIsBehindOpenDialog(form)) return;
       try {
         _reactHookFormHandledAt = Date.now();
         applyFields(form, fields);
@@ -1006,7 +1101,8 @@ export function useVedaFormFill(form: UseFormReturn<any>) {
 
 /** Call from agent panel when no form listener is ready yet. */
 export function queueVedaFormFill(fields: Record<string, unknown>) {
-  queuePending(fields);
+  // Values said while a pop-up is open are for the pop-up; never park them for the page's form.
+  if (!openDialogFormRoot()) queuePending(fields);
   const before = _reactHookFormHandledAt;
   window.dispatchEvent(new CustomEvent("veda:fill-form", { detail: fields }));
   // Universal human-like DOM fallback for modals/pages without useVedaFormFill

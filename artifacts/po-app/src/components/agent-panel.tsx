@@ -17,6 +17,7 @@ import {
   cancelSpeak as runtimeCancelSpeak,
   classifyTranscriptEcho,
   configureVoiceRuntime,
+  clearPendingSpeech,
   endSessionToIdle,
   enterListening,
   enterThinking,
@@ -36,6 +37,7 @@ import {
   warmVoiceServices,
   prepareWakeGreeting,
   getWakeGreetingPhrase,
+  lastHeardSpeechAt,
 } from "@/lib/veda-voice-runtime";
 import {
   beginPendingAssistantListen,
@@ -50,6 +52,8 @@ import {
 import {
   classifyEchoDrop,
   ECHO_TAIL_MS as ECHO_TAIL_MS_SHARED,
+  isRepeatOfRecentSpeech,
+  isWakeOnlyUtterance,
   overlapsSpokenText,
 } from "@/lib/veda-echo-guard";
 
@@ -64,6 +68,7 @@ import {
   getVoiceMetrics,
   vadConfigForSensitivity,
   ResponseGenerationGuard,
+  MIC_CONSTRAINTS,
 } from "@/lib/veda-voice-engine";
 
 const _responseGen = new ResponseGenerationGuard();
@@ -83,6 +88,7 @@ import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
 import { NAV_ROUTES, resolveNav, findNavByKey, getParentListRoute } from "@/lib/veda-nav";
+import { CATALOG_GROUPS, CATALOG_PAGES, pageCatalogForServer, pagesInGroup, speakableLabel, labelFromPath, moduleForPath, visibleSidebarPaths } from "@/lib/veda-page-catalog";
 import {
   collectVisibleScreenContext,
   correctSttNameTokens,
@@ -90,17 +96,22 @@ import {
   preloadEntityNames,
 } from "@/lib/veda-stt-names";
 import { markHistoryCleared, useVedaHistorySync } from "@/lib/veda-history-sync";
-import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm } from "@/hooks/useVedaFormFill";
+import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm, scrollToAskedField } from "@/hooks/useVedaFormFill";
 import { getActiveVedaForm } from "@/hooks/useVedaForm";
 import { executeVedaRecordAction, queueVedaRecordAction, type VedaRecordMode } from "@/hooks/useVedaActions";
 import { queueVedaFormAction, dispatchVedaFormAction } from "@/hooks/useVedaFormActions";
 import { clickUiControl, matchPickerCommand } from "@/lib/veda-ui-click";
+import { findScreenAction, splitOpenThenAct, waitForScreenAction, screenActionReply } from "@/lib/veda-screen-actions";
+import { matchSectionCommand, leftoverAfterPage, waitAndClickTab } from "@/lib/veda-page-sections";
 import {
   clickControl,
   getPendingDestructiveControl,
   handlePickerUtterance,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText } from "@/lib/assistant-identity";
+import { useAssistantName } from "@/contexts/ai-assistant-context";
+import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import {
   dispatchOptimisticGuidedFill,
   guidedAnswerHint,
@@ -113,6 +124,7 @@ import {
 import {
   applyGuidedEmployeeAnswer,
   createGuidedEmployeeSession,
+  prepareGuidedEmployeeSession,
   currentEmployeeQuestion,
   currentGuidedChoiceOptions,
   guidedSilenceMs,
@@ -313,6 +325,35 @@ export function isVedaModuleUnlocked(): boolean {
   try { return sessionStorage.getItem("veda_module_unlock") === "1"; } catch { return false; }
 }
 
+/**
+ * "open projects" for a user without the Projects module: go where the sidebar's own "Projects" link
+ * goes (a page they can open) instead of refusing. Create/edit pages are never redirected.
+ */
+function resolveAccessiblePath(path: string, hasModuleAccess: (m: any) => boolean): string {
+  const clean = String(path || "").split("?")[0].replace(/\/+$/, "") || "/";
+  if (/\/(?:new|edit)$/.test(clean) || /[?&]vedaNew=1/.test(path)) return path;
+  const entry = NAV_ROUTES.find(r => r.path === clean);
+  const mod = entry?.module || moduleForPath(clean);
+  if (!mod || hasModuleAccess(mod)) return path;
+  const want = speakableLabel(entry?.label || "").toLowerCase();
+  if (!want) return path;
+  const visible = visibleSidebarPaths();
+  const page = CATALOG_PAGES.find(p => !p.hidden && p.path !== clean
+    && speakableLabel(p.label).toLowerCase() === want
+    && (!visible || visible.has(p.path)));
+  if (!page) return path;
+  const pageMod = moduleForPath(page.path);
+  if (pageMod && !hasModuleAccess(pageMod)) return path;
+  return page.path;
+}
+
+/** Route entry with its path swapped for the accessible sidebar page, when resolveAccessiblePath finds one. */
+function accessibleNavEntry<T extends { path: string; module?: string }>(entry: T, isNew: boolean, hasModuleAccess: (m: any) => boolean): T {
+  if (isNew) return entry;
+  const alt = resolveAccessiblePath(entry.path, hasModuleAccess);
+  return alt === entry.path ? entry : { ...entry, path: alt, module: undefined };
+}
+
 function checkPathAccess(path: string, hasModuleAccess: (m: any) => boolean): { allowed: boolean; label?: string } {
   const clean = path.split("?")[0].replace(/\/new$/, "");
   const entry = NAV_ROUTES.find(r => r.path === clean || r.newPath === path.split("?")[0]);
@@ -327,10 +368,11 @@ function checkPathAccess(path: string, hasModuleAccess: (m: any) => boolean): { 
  * Mirrors openRecordRequest() on the server; "open employees", "open employee list/form/payroll" stay page navigation.
  */
 function looksLikeOneRecordOpen(t: string): boolean {
+  t = canonicalAssistantText(t); // company assistant name → built-in wake word
   const m = t.match(/^(?:can\s+you\s+|could\s+you\s+|please\s+|veda\s+)*(?:open|show|view|display|pull\s+up|bring\s+up|edit)\s+(?:me\s+)?(?:the\s+)?(?:employee|employees|empolyee|staff|worker|customer|customers|client|clients|vendor|vendors|supplier|suppliers)(?:['’]s)?\s+(.+)$/i);
   if (!m) return false;
   const ident = m[1]
-    .replace(/^(?:with\s+(?:the\s+)?)?(?:(?:employee\s+)?(?:id|code|number|no\.?|#)\s*(?:is\s+|of\s+|=\s*)?|named\s+|called\s+)/i, "")
+    .replace(/^(?:with\s+(?:the\s+)?)?(?:(?:employee\s+)?(?:(?:id|code|number|no)\b\.?|#)\s*(?:is\s+|of\s+|=\s*)?|named\s+|called\s+)/i, "")
     .replace(/(?:\s+(?:profile|details?|record|page|in\s+(?:view|edit)\s+mode|for\s+editing|please|now))+$/i, "")
     .replace(/[.!?]+$/, "")
     .trim();
@@ -342,6 +384,7 @@ function looksLikeOneRecordOpen(t: string): boolean {
 }
 
 function looksLikePageNavOnly(command: string): boolean {
+  command = canonicalAssistantText(command); // company assistant name → built-in wake word
   const t = command.toLowerCase().trim();
   const hasNavVerb = /^(?:can\s+you\s+|could\s+you\s+|please\s+|veda\s+)*(?:go\s*to|goto|open|show|navigate\s*to|take\s+me\s+to|switch\s+to)\b/i.test(t);
   if (!hasNavVerb) {
@@ -626,8 +669,10 @@ function conversationalCreateKickoffHint(path: string, userSaid: string): string
   if (/\/projects\//.test(path)) {
     return (
       `CONVERSATIONAL CREATE (not a form wizard).${quoted} ` +
-      "Fill name/description from the request in one fillCurrentForm when possible. " +
-      "Ask one natural clarifying question only if name is missing. Confirm before save."
+      "Fill name/code/description from THIS request in one fillCurrentForm when possible (never reuse names from earlier chats). " +
+      "Only Project Name is required; code, description, budget, start and end date are optional — never demand them or list them. " +
+      "If the name is missing, ask only: \"What's the project name?\" Once the name is filled, ask only: \"Anything else to add, or shall I create it?\" " +
+      "When the user says create/save/yes, call submitCurrentForm. Speak in one short sentence."
     );
   }
   if (/\/licenses\//.test(path)) {
@@ -672,6 +717,7 @@ function guidedCreateKickoffHint(path: string, partyHint?: string, userSaid?: st
 }
 
 function matchClosePanelCommand(text: string): boolean {
+  text = canonicalAssistantText(text); // company assistant name → built-in wake word
   const t = normalizeVoiceTranscript(String(text || ""))
     .toLowerCase()
     .replace(/^(?:veda|please|kindly|can\s+you|could\s+you)\s+/i, "")
@@ -682,6 +728,7 @@ function matchClosePanelCommand(text: string): boolean {
 }
 
 function matchExplicitFormAction(text: string): "save" | "preview" | "download" | "close" | "browseFolder" | null {
+  text = canonicalAssistantText(text); // company assistant name → built-in wake word
   const t = normalizeVoiceTranscript(String(text || "")).toLowerCase().replace(/\s+/g, " ").trim();
   if (!t) return null;
   if (matchClosePanelCommand(t)) return null;
@@ -844,6 +891,7 @@ function cancelForm(
 }
 
 function matchDocViewEditAction(command: string, currentPath: string): { path: string; label: string } | null {
+  command = canonicalAssistantText(command); // company assistant name → built-in wake word
   const t = normalizeVoiceTranscript(String(command || "")).toLowerCase().replace(/\s+/g, " ").trim();
   const clean = t.replace(/^(?:veda|please|kindly|can\s+you|could\s+you)\s+/i, "").replace(/[.!?]+$/g, "").trim();
 
@@ -884,6 +932,7 @@ function hasUnsavedFormChanges(): boolean {
 }
 
 function isGoBackCommand(text: string): boolean {
+  text = canonicalAssistantText(text); // company assistant name → built-in wake word
   const t = normalizeVoiceTranscript(String(text || "")).toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
   return /^(?:can\s+you\s+|could\s+you\s+|please\s+|veda\s+)*(?:go\s*back|back|previous\s+page|navigate\s+back|return\s+back)$/.test(t);
 }
@@ -897,7 +946,138 @@ function logNavTrace(payload: Record<string, unknown>) {
 }
 
 /** Instant client-side navigate for clear "go to / open / create …" phrases (no LLM wait). */
+/** Sidebar menus (groups). Saying one opens its dropdown; pages are listed only when asked. */
+type SidebarFolder = { groupId: string; subBranch?: "general" | "manpower"; label: string; pages: string[] };
+const SIDEBAR_FOLDERS: Array<SidebarFolder & { re: RegExp }> = [
+  { groupId: "payroll", label: "Payroll", re: /payroll/, pages: ["Employees", "Payroll Processing", "IR8A", "Employers (IR8A)"] },
+  { groupId: "fixed_assets", label: "Fixed Assets", re: /fixed\s*(?:assets?|assests?)/, pages: ["Add Asset", "Asset Register", "Depreciation Schedule", "Asset Disposal", "Asset Disposal Report", "Licenses"] },
+  { groupId: "business_entities", label: "Business Entities", re: /business\s+entit(?:y|ies)|directory|director/, pages: ["Vendors", "Customers", "Address Book"] },
+  { groupId: "documents", subBranch: "manpower", label: "Manpower Supply", re: /man\s*power(?:\s+supply)?/, pages: ["Manpower Quotations", "Manpower Purchase Orders", "Manpower Vendor Invoices", "Customer Quotations", "Sales Orders", "Time Sheets", "Tax Invoices", "Credit Notes"] },
+  { groupId: "documents", label: "Transactions", re: /transactions?/, pages: ["Quotations", "Sales Orders", "Delivery Orders", "Tax Invoices", "Proforma Invoices", "Credit Notes", "Debit Notes", "Purchase Quotations", "Purchase Orders", "Goods Receipt Notes", "Vendor Invoices", "Vendor Proforma Invoices"] },
+  { groupId: "core_accounting", label: "Core Accounting", re: /(?:core\s+)?accounting|main\s+folder/, pages: ["Chart of Accounts", "Journal Entries", "General Ledger", "Trial Balance", "AR Collections", "AR Aging", "Customer Statement", "AP Payments", "AP Aging", "Vendor Statement"] },
+  { groupId: "income_expenses", label: "Income & Expenses", re: /income\s+(?:and|&)\s+expenses?/, pages: ["Income", "Expenses", "Income & Expenses"] },
+  { groupId: "financial_statements", label: "Financial Statements", re: /financial\s+statements?/, pages: ["Balance Sheet", "Profit & Loss", "Cash Flow"] },
+  { groupId: "taxations", label: "Taxations", re: /taxations?|tax\s+menu/, pages: ["GST F5", "GST F7", "Form C-S", "IRAS Audit File"] },
+  { groupId: "point_of_sale", label: "Point of Sale", re: /point\s+of\s+sales?|pos/, pages: ["Retail", "Supermarket", "Restaurants", "Pharmacy", "Electronics", "POS Reports", "Bill of Materials"] },
+  { groupId: "system", label: "System", re: /system(?:\s+settings)?/, pages: ["Admin", "Audit Log", "Settings", "Backups", "Year End", "Report Templates"] },
+];
+
+/** Menus added to the sidebar later get a folder too, matched by their own label. */
+for (const g of CATALOG_GROUPS) {
+  if (g.hidden || SIDEBAR_FOLDERS.some((f) => f.groupId === g.id && !f.subBranch)) continue;
+  const words = g.label.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).map((w) => (w === "and" ? "(?:and|&)" : `${w}s?`));
+  SIDEBAR_FOLDERS.push({ groupId: g.id, label: g.label, re: new RegExp(words.join("\\s+")), pages: [] });
+}
+
+/** The pages a menu shows right now (live sidebar, so new pages and RBAC are reflected). */
+function folderPages(f: SidebarFolder): string[] {
+  const branch = f.subBranch === "manpower" ? "Man power supply" : f.subBranch === "general" ? "General" : null;
+  const live = pagesInGroup(f.groupId, branch).map((p) => speakableLabel(p.label));
+  return live.length ? [...new Set(live)] : f.pages;
+}
+
+/**
+ * "open payroll" / "payroll menu" / "expand fixed assets" → open that dropdown (listOnly false).
+ * "what's in payroll" / "what pages are in fixed assets" / "list the payroll pages" → say the pages (listOnly true).
+ */
+function matchSidebarFolder(raw: string): (SidebarFolder & { listPages: boolean }) | null {
+  raw = canonicalAssistantText(raw); // company assistant name → built-in wake word
+  // "what are the pages it has", "what's in it", "list them", "what pages are there" → the menu just opened.
+  {
+    const q = String(raw || "").toLowerCase().replace(/[?.!,]+/g, " ").replace(/\s+/g, " ").trim()
+      .replace(/^(?:hey\s+)?(?:veda\s+)?(?:can\s+you\s+|could\s+you\s+|please\s+)*/, "");
+    const asksThis = /^(?:what|which)(?:\s+all)?(?:\s+are|'re|\s+is|'s)?\s+(?:the\s+)?(?:pages?|options?|items?|things?|sub\s*menus?)\s+(?:(?:does\s+)?it\s+(?:has|have)|(?:are\s+)?(?:there|in\s+(?:it|this|that|here|there))|(?:it|this|that)\s+(?:has|have|contains?)|(?:here|available))$/.test(q)
+      || /^(?:what(?:'s|\s+is)?|what\s+do\s+(?:we|you|i)\s+have)\s+in\s+(?:it|this|that|there|here)(?:\s+menu)?$/.test(q)
+      || /^(?:list|tell|read|show)\s+(?:me\s+)?(?:them|all|the\s+pages|those|the\s+options)(?:\s+(?:out|please))?$/.test(q)
+      || /^(?:what\s+are\s+(?:they|those|the\s+pages)|which\s+pages)$/.test(q)
+      || /^what\s+pages\s+(?:does\s+it|do\s+(?:they|you))\s+have$/.test(q);
+    if (asksThis && _lastOpenedFolder && Date.now() - _lastOpenedFolder.at < 5 * 60_000) {
+      return { ..._lastOpenedFolder.folder, listPages: true };
+    }
+  }
+  const t = String(raw || "").toLowerCase().replace(/[?.!,]+/g, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(?:hey\s+)?(?:veda\s+)?(?:can\s+you\s+|could\s+you\s+|please\s+)*/, "");
+  if (!t) return null;
+  for (const f of SIDEBAR_FOLDERS) {
+    if (CATALOG_GROUPS.some((g) => g.id === f.groupId && g.hidden)) continue; // menu hidden in the sidebar
+    const name = f.re.source;
+    const asks = new RegExp(
+      `^(?:what(?:'?s|\\s+is|\\s+are)?|which|list|tell\\s+me|show\\s+me)\\s+(?:all\\s+)?(?:the\\s+)?(?:pages?|options?|items?|things?|menus?|sub\\s*menus?)?\\s*(?:are\\s+)?(?:there\\s+)?(?:in|under|inside|of)\\s+(?:the\\s+)?(?:${name})(?:\\s+(?:menu|folder|section|group))?$`
+      + `|^(?:what(?:'?s|\\s+is)|what\\s+do\\s+we\\s+have)\\s+(?:in|under|inside)\\s+(?:the\\s+)?(?:${name})(?:\\s+(?:menu|folder|section|group))?$`
+      + `|^(?:list|tell\\s+me|show\\s+me)\\s+(?:the\\s+|all\\s+)?(?:${name})\\s+(?:pages|options|items|menu\\s+items)$`
+      + `|^(?:what\\s+are\\s+)?(?:the\\s+)?(?:${name})\\s+(?:pages|options|menu\\s+items)$`,
+    );
+    if (asks.test(t)) return { ...f, listPages: true };
+    const opens = new RegExp(
+      `^(?:(?:go\\s*to|goto|open|show|expand|navigate\\s*to|switch\\s*to|drop\\s*down|dropdown)\\s+)?(?:the\\s+)?(?:${name})(?:\\s+(?:menu|folder|section|group|drop\\s*down|dropdown|tab|menu\\s+bar))?$`,
+    );
+    if (opens.test(t)) return { ...f, listPages: false };
+  }
+  return null;
+}
+
+/** Open the dropdown in the sidebar and return what Veda says. */
+/** The menu Veda opened last, so "what pages does it have?" / "list them" refers to it. */
+let _lastOpenedFolder: { folder: SidebarFolder; at: number } | null = null;
+
+function openSidebarFolder(f: SidebarFolder & { listPages: boolean }): string {
+  _lastOpenedFolder = { folder: f, at: Date.now() };
+  try {
+    window.dispatchEvent(new CustomEvent("veda:expand-sidebar-group", { detail: { groupId: f.groupId, subBranch: f.subBranch } }));
+  } catch { /* ignore */ }
+  if (!f.listPages) return `Opened the ${f.label} menu. Which page would you like to open?`;
+  const list = folderPages(f);
+  if (!list.length) return `Opened the ${f.label} menu. Which page would you like to open?`;
+  const pages = list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0];
+  return `${f.label} has ${pages}. Which one would you like to open?`;
+}
+
+/**
+ * Timesheets live in the browser, so only data questions about them ("how many timesheets") are
+ * impossible. Opening, creating or filling the timesheet pages is normal UI work (same rule as the server).
+ */
+function isTimesheetDataQuestion(text: string): boolean {
+  const q = String(text || "");
+  return /\b(?:time\s*sheets?|timeshh?e?e?ts?)\b/i.test(q)
+    && /\b(?:how\s+many|count|number\s+of|total|sum|list|which|what|who|search|find|look\s*up)\b/i.test(q)
+    && !/\b(?:open|create|new|add|go\s+to|navigate|take\s+me|show\s+(?:the\s+)?(?:page|form|screen)|fill|enter|edit|update|change|set|save|submit|approve|reject|print|download|preview|management)\b/i.test(q);
+}
+
+/**
+ * "open employee id 164" / "go to payroll" said while Veda is filling a form: a new command, not the
+ * answer to her question. (A customer or item name never starts with "open … page/record".)
+ */
+function leavesGuidedForm(text: string): boolean {
+  text = canonicalAssistantText(text); // company assistant name → built-in wake word
+  const t = normalizeVoiceTranscript(String(text || "")).toLowerCase().replace(/^(?:hey\s+)?(?:veda\s+)?(?:can\s+you\s+|could\s+you\s+|please\s+)*/, "").trim();
+  if (!/^(?:open|go\s*to|goto|navigate\s+to|take\s+me\s+to|switch\s+to)\b/.test(t)) return false;
+  if (looksLikeOneRecordOpen(t) || matchSidebarFolder(t)) return true;
+  const r = resolveNav(t);
+  return r.type === "route" || r.type === "group";
+}
+
+/** A request with no reply text or event for this long is cancelled, so Veda never hangs. */
+const TURN_STALL_MS = 25_000;
+
+/** Voice conversation: silence this long → "What should I do?"; the same again → shut down. */
+const VEDA_IDLE_MS = 10_000;
+
+/**
+ * "Yeah, create this project" while New Project is already open means "save it", not "open a fresh
+ * New Project form". Returns null then, so the turn goes on to the form/LLM path (submitCurrentForm).
+ */
 function matchQuickNavigate(command: string): (QuickNavResult & { folderReply?: string }) | null {
+  const quick = matchQuickNavigateInner(command);
+  if (!quick || typeof window === "undefined") return quick;
+  const here = window.location.pathname.replace(/\/+$/, "");
+  const target = quick.path.split("?")[0].replace(/\/+$/, "");
+  const onCreateForm = /\/new$/.test(here) || /[?&]vedaNew=1/.test(window.location.search);
+  if (onCreateForm && target === here && /\b(?:create|add|save|submit|make)\b/i.test(command)) return null;
+  return quick;
+}
+
+function matchQuickNavigateInner(command: string): (QuickNavResult & { folderReply?: string }) | null {
+  command = canonicalAssistantText(command); // company assistant name → built-in wake word
   const t = normalizeVoiceTranscript(String(command || ""))
     .toLowerCase()
     .replace(/^(?:can\s+you\s+|could\s+you\s+|please\s+|veda\s+)+/i, "")
@@ -906,66 +1086,8 @@ function matchQuickNavigate(command: string): (QuickNavResult & { folderReply?: 
   if (!t) return null;
   if (isUiDesignRequest(t)) return null;
 
-  // Sidebar folder / group commands: expand folder & explain submenu items
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?fixed\s*(?:assets?|assests?)(?:\s+(?:folder|menu|section))?$/.test(t)) {
-    return {
-      path: "/assets",
-      folderReply:
-        "Opened Fixed Assets. Here are the available pages in Fixed Assets: " +
-        "1. Add Assets — register new fixed assets. " +
-        "2. Asset Register — view and manage all registered assets. " +
-        "3. Depreciation Schedule — track monthly and annual asset depreciation. " +
-        "4. Asset Disposal — record asset sales or write-offs. " +
-        "5. Disposal Report — view disposed asset summaries. " +
-        "6. Licenses — manage company licenses. " +
-        "Which page would you like to open?",
-    };
-  }
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?(?:directory|director)(?:\s+(?:folder|menu|section))?$/.test(t)) {
-    return {
-      path: "/customers",
-      folderReply:
-        "Opened Directory. Here are the available pages in Directory: " +
-        "Customers, Vendors, Employees, Sales Persons, Address Book, and Projects. " +
-        "Which page would you like to open?",
-    };
-  }
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?payroll(?:\s+(?:folder|menu|section))?$/.test(t)) {
-    return {
-      path: "/payroll",
-      folderReply:
-        "Opened Payroll. Here are the available pages in Payroll: " +
-        "Payroll Runs, Payroll Config, IR8A, and Employers (IR8A). " +
-        "Which page would you like to open?",
-    };
-  }
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?manpower(?:\s+supply)?(?:\s+(?:folder|menu|section))?$/.test(t)) {
-    return {
-      path: "/manpower/suppliers/timesheets",
-      folderReply:
-        "Opened Manpower Supply. Here are the available pages in Manpower Supply: " +
-        "Time Sheet Management, Manpower Quotations, Manpower Purchase Orders, and Manpower Vendor Invoices. " +
-        "Which page would you like to open?",
-    };
-  }
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?transactions?(?:\s+(?:folder|menu|section))?$/.test(t)) {
-    return {
-      path: "/quotations",
-      folderReply:
-        "Opened Transactions. Here are the available pages in Transactions: " +
-        "Quotations, Sales Orders, Delivery Orders, Tax Invoices, Proforma Invoices, Credit Notes, Debit Notes, Purchase Quotations, Purchase Orders, Goods Receipt Notes, Vendor Invoices, and Vendor Proforma Invoices. " +
-        "Which page would you like to open?",
-    };
-  }
-  if (/^(?:go\s*to|goto|open|show|expand|navigate\s*to|switch\s*to)?\s*(?:the\s+)?(?:accounting(?:\s+(?:folder|menu|section))?|main\s+folder)$/.test(t)) {
-    return {
-      path: "/accounting/chart-of-accounts",
-      folderReply:
-        "Opened Accounting. Here are the available pages in Accounting: " +
-        "Chart of Accounts, Journal Entries, General Ledger, Trial Balance, Balance Sheet, Profit & Loss, Cash Flow, Income, Expenses, GST F5, GST F7, Form C-S, IRAS Audit File, AR Collections, AR Aging, Customer Statement, AP Payments, AP Aging, and Vendor Statement. " +
-        "Which page would you like to open?",
-    };
-  }
+  // Sidebar menu names ("open payroll", "fixed assets menu") open the dropdown — handled before this.
+  if (matchSidebarFolder(t)) return null;
 
   // Search / analytics / specific-record phrases must reach the agent — never short-circuit.
   // Allow "trial balance" / "trail balance" / "balance sheet" page navigation through.
@@ -978,6 +1100,15 @@ function matchQuickNavigate(command: string): (QuickNavResult & { folderReply?: 
   // "open employee id 164" / "open employee Madhavi" is one record, not the Employees page.
   if (looksLikeOneRecordOpen(t)) return null;
 
+  // The exact name of a page ("income and expenses reports", "time sheet management") wins over the
+  // keyword rules below. Names come from the sidebar, so pages added later open with no new rule.
+  if (!/\b(create|new|add|make|record)\b/.test(t)) {
+    const exact = resolveNav(t);
+    if (exact.type === "route" && (exact.entry.label.toLowerCase() === exact.normalized || exact.entry.aliases.includes(exact.normalized))) {
+      return { path: exact.entry.path };
+    }
+  }
+
   const wantsCreate =
     /\b(create|new|add|make|record)\b/.test(t)
     || /\b(open|show|launch)\b.+\b(new\s+)?(form|page)\b/.test(t)
@@ -988,8 +1119,22 @@ function matchQuickNavigate(command: string): (QuickNavResult & { folderReply?: 
   if (wantsCreate) {
     const openNew = (path: string): QuickNavResult => ({
       path,
-      spokenParty: party || undefined,
+      // "create customer timesheet" names no customer: a document word is not a party name.
+      spokenParty: party && !/^(?:time\s*sheets?|timesheets?|sheets?|orders?|invoices?|notes?|forms?|entry|entries)$/i.test(party.trim()) ? party : undefined,
     });
+    // No leave module in BizOne: say so (the model otherwise claims it "opened the Leave form").
+    if (/\b(?:create|new|add|apply|make|record)\s+(?:for\s+)?(?:a\s+|an\s+)?(?:new\s+)?(?:leaves?|leave\s+requests?|vacations?|holidays?|time\s*off)\b/.test(t)
+      && typeof window !== "undefined") {
+      return {
+        path: window.location.pathname + window.location.search,
+        folderReply: "BizOne doesn't have a Leave page, so I can't create leave. You can use Employees or Payroll for staff records.",
+      };
+    }
+    // Timesheets live under Manpower: customer timesheets, else supplier timesheets (the default
+    // "timesheets" page). Checked first: "customer timesheet" is not a new customer.
+    if (/\b(?:time\s*sheets?|timeshh?e?e?ts?)\b/.test(t)) {
+      return openNew(/\bcustomers?\b|\bclients?\b/.test(t) ? "/manpower/customers/timesheets/new" : "/manpower/suppliers/timesheets/new");
+    }
     if (/\b(stock\s*items?|products?|inventory\s*items?|catalogue\s*items?)\b/.test(t)) return openNew("/stock/new");
     if (/\b(vendor\s*invoices?|supplier\s*invoices?)\b/.test(t)) return openNew("/vendor-invoices/new");
     if (/\bpurchase\s*quat(?:at)?ions?\b|\bpurchase\s*quotations?\b|\bpurchase\s*quotes?\b|\bpq\b/.test(t)) {
@@ -1015,10 +1160,7 @@ function matchQuickNavigate(command: string): (QuickNavResult & { folderReply?: 
     if (/\b(assets?|assests?|fixed\s*(?:assets?|assests?))\b/.test(t)) return openNew("/assets/new");
     if (/\bexpenses?\b/.test(t)) return openNew("/accounting/expenses/new");
     if (/\bincome\b/.test(t)) return openNew("/accounting/income/new");
-    // Timesheets are localStorage-only — never navigate/create via Veda
-    if (/\b(?:time\s*sheets?|timeshh?e?e?ts?)\b/.test(t)) {
-      return null;
-    }
+    if (/\b(?:ap\s+)?payments?\b|\bpay\s+(?:a\s+)?(?:vendor|supplier)\b/.test(t) && !/\bpayroll\b/.test(t)) return openNew("/accounting/ap");
     if (/\b(journal\s*entries|journals?)\b/.test(t)) return openNew("/accounting/journal-entries/new");
     if (/\bbackups?\b/.test(t)) return openNew("/settings/backups?vedaCreate=1");
     if (/\bwarehouses?\b/.test(t)) return openNew("/inventory/warehouses");
@@ -1279,6 +1421,21 @@ const PATH_LABELS: Record<string, string> = {
   "/report-templates": "Report Templates",
 };
 
+/** The sidebar's name for a page (also pages added later), else the path's last word. */
+function catalogLabelForPath(path: string): string {
+  const clean = String(path || "").split("?")[0].replace(/\/+$/, "") || "/";
+  // NAV_ROUTES labels are already qualified ("Income & Expenses Reports", not "Reports").
+  const nav = NAV_ROUTES.find((r) => r.path === clean);
+  if (nav) return nav.label;
+  const page = CATALOG_PAGES.find((p) => p.path === clean);
+  return page ? speakableLabel(page.label) : "";
+}
+
+function labelForPath(path: string): string {
+  const clean = String(path || "").split("?")[0];
+  return PATH_LABELS[path] || PATH_LABELS[clean] || catalogLabelForPath(clean) || labelFromPath(clean) || path;
+}
+
 const SUGGESTIONS = [
   { label: "Create new invoice", icon: "📄" },
   { label: "This quarter's revenue", icon: "📊" },
@@ -1450,7 +1607,7 @@ function stripTtsEcho(transcript: string, lastSpoken: string): string {
     return transcript.trim();
   }
 
-  if (currencyEcho(transcript,lastSpoken) || isEchoOfAssistant(transcript,lastSpoken, _ttsFinishedTimestamp)) return "";
+  if (currencyEcho(transcript,lastSpoken) || isEchoRun(transcript, lastSpoken)) return "";
   const cleanT = transcript.trim();
   const cleanSpoken = lastSpoken.trim().toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ");
   if (!cleanSpoken) return cleanT;
@@ -1463,9 +1620,11 @@ function stripTtsEcho(transcript: string, lastSpoken: string): string {
   // 1. Exact or near-exact match -> completely echo
   if (lowerT === cleanSpoken) return "";
 
-  // 2. All words in transcript are a subset of the spoken words -> completely echo
+  // 2. All words in transcript are a subset of the spoken words -> completely echo.
+  // Only for 3+ different words: short answers reuse the question's words ("…shall I save?" →
+  // "save save", "male or female?" → "female") and erasing them made Veda ignore the user.
   const tWords = lowerT.split(" ").filter(Boolean);
-  if (tWords.length > 0 && tWords.every(w => spokenWords.includes(w))) {
+  if (new Set(tWords).size >= 3 && tWords.every(w => spokenWords.includes(w))) {
     return "";
   }
 
@@ -1509,13 +1668,15 @@ function readSpeechOverride(): string | null {
   try { return localStorage.getItem("vedaSpeechLang"); } catch { return null; }
 }
 
-/** Fast wake acknowledgment — uses the same single Veda voice. */
-function wakeGreeting(fullName?: string | null): string {
-  const first = fullName?.trim().split(/\s+/)[0];
-  if (first && /^[\p{L}][\p{L}\p{M}'’-]{0,39}$/u.test(first)) {
-    return `Hi ${first}, I'm here.`;
-  }
-  return "Hi, I'm here.";
+/** "repeat that", "say it again", "what did you say", "read the last message / previous chat". */
+const REPEAT_LAST_RE = /^(?:(?:please|can you|could you)\s+)*(?:repeat(?:\s+(?:that|it|again|the\s+(?:last|previous)\s+(?:reply|answer|message)))?|say\s+(?:that|it)\s+again|what\s+did\s+you\s+(?:just\s+)?say|(?:read|tell\s+me)\s+(?:the\s+)?(?:last|previous)\s+(?:reply|answer|message|chat|response))(?:\s+please)?[.?!\s]*$/i;
+
+/**
+ * Fast wake acknowledgment. No login name (read oddly, and heard back as a command) and no
+ * assistant name: hearing "Maya" in her own voice could wake her again.
+ */
+function wakeGreeting(_fullName?: string | null): string {
+  return "Hi! How can I help you?";
 }
 
 async function speakWakeGreeting(
@@ -1529,7 +1690,10 @@ async function speakWakeGreeting(
   const phrase = text || getWakeGreetingPhrase();
   // Single speak() path; if audio locked, speak queues + shows "Tap to enable voice"
   try {
-    return await speakAndMaybeCapture(phrase, { signal, captureAnswer: true });
+    // The greeting is ~1 second: don't listen over it (that is where Veda heard herself).
+    // The mic opens the moment it ends.
+    // force: calling "Veda" again a few seconds later must still get an answer, not silence.
+    return await speakAndMaybeCapture(phrase, { signal, captureAnswer: false, force: true });
   } catch (err) {
     if (err instanceof Error && err.message === "VOICE_LOCKED") {
       return { interrupted: false };
@@ -1602,7 +1766,7 @@ function isKnownVedaEcho(text: string): boolean {
     greet.toLowerCase().replace(/[^a-z0-9\s]/g, "").slice(0, 12),
   )) return true;
   if (/(?:that\s+)?(?:e\s*mail|email)\s+isn\s*t\s+valid/i.test(t)) return true;
-  return isEchoOfAssistant(t, _lastTtsSpokenText);
+  return isEchoRun(t, _lastTtsSpokenText);
 }
 
 /**
@@ -1880,7 +2044,7 @@ const HARD_STOP_ONLY_RE =
   /^\s*(stop(\s+it)?|bye|goodbye|exit)\s*[.!]?\s*$/i;
 
 function isStopCommand(text: string) {
-  const t = String(text || "").trim();
+  const t = canonicalAssistantText(String(text || "")).trim();
   if (!t) return false;
   return HARD_STOP_ONLY_RE.test(t) || HARD_STOP_RE.test(t);
 }
@@ -1896,7 +2060,7 @@ function isLikelyNoise(text: string): boolean {
   if (/^(yes|yeah|yep|yup|ok|okay|sure|no|nope|nah|skip|later|none|sgd|usd|eur|inr|myr|gbp|active|singapore|foreigner|pr)$/i.test(t)) return false;
   const words = t.split(/\s+/).filter(Boolean);
   // Wake word alone (or repeated) is never a field answer
-  if (words.every(w => /^(veda|veeda|vida|vita|veta|veja|beda|vetta|weda|weeder|veeder|vader|feder|vedha|veyda|veida|beeda|bheda|hey)$/i.test(w))) {
+  if (isWakeOnlyUtterance(t) || words.every(w => /^(veda|veeda|vida|vita|veta|veja|beda|vetta|weda|weeder|veeder|vader|feder|vedha|veyda|veida|beeda|bheda|hey)$/i.test(w))) {
     return true;
   }
   // Pure filler tokens only
@@ -1925,6 +2089,42 @@ function looksLikeEchoOfQuestion(answer: string, question: string): boolean {
 
 const PAUSE_RE = /^(?:wait|hold\s+on|hang\s+on|one\s+(?:sec|second|moment)|excuse\s+me|sorry|hey\s+veda|veda)\b[.!?\s]*$/i;
 
+/**
+ * Is this transcript Veda hearing herself? Only right after (or while) she speaks, and only when it
+ * repeats a continuous piece of what she said. "how many employees are active" after
+ * "There are 3 employees (1 inactive, 2 active)" shares words but is the user — keep it.
+ */
+function isEchoRun(transcript: string, spoken: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/\bi['’]m\b/g, "i am").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const t = norm(transcript);
+  const r = norm(spoken);
+  if (!t || !r) return false;
+  const sinceTts = _ttsFinishedTimestamp > 0 ? Date.now() - _ttsFinishedTimestamp : 99_999;
+  if (!_isSpeakingTts && !isSpeakingNow() && sinceTts > 4000) return false;
+  // A single word the question also contains ("female", "save") is an answer, not an echo.
+  if (t === r || (t.length >= 6 && t.includes(" ") && r.includes(t))) return true;
+  const n = t.split(" ").length;
+  return longestSharedRun(t, r) >= Math.max(3, Math.ceil(n * 0.7));
+}
+
+/** Longest run of consecutive words that both texts share (already normalized, space-separated). */
+function longestSharedRun(a: string, b: string): number {
+  const x = a.split(" ").filter(Boolean);
+  const y = b.split(" ").filter(Boolean);
+  let best = 0;
+  const prev = new Array(y.length + 1).fill(0);
+  for (let i = 1; i <= x.length; i++) {
+    let diag = 0;
+    for (let j = 1; j <= y.length; j++) {
+      const tmp = prev[j];
+      prev[j] = x[i - 1] === y[j - 1] ? diag + 1 : 0;
+      if (prev[j] > best) best = prev[j];
+      diag = tmp;
+    }
+  }
+  return best;
+}
+
 /** The user's words in a transcript heard during playback, or "" when it is (mostly) Veda's own voice. */
 function bargeInWords(transcript: string, spoken: string): string {
   const norm = (s: string) =>
@@ -1941,17 +2141,31 @@ function bargeInWords(transcript: string, spoken: string): string {
   const t = norm(transcript);
   const r = norm(spoken);
   if (!t) return "";
-  const shortCommand = isStopCommand(t) || PAUSE_RE.test(t);
+  const shortCommand = isStopCommand(t) || PAUSE_RE.test(canonicalAssistantText(t));
   if (shortCommand) return (" " + r + " ").includes(" " + t + " ") ? "" : t;
-  if (isEchoOfAssistant(t, r, Date.now())) return "";
+  // Echo of her own voice comes back as a continuous piece of what she is saying.
+  // A question that merely reuses her words ("how many employees are active") is the user.
+  if (longestSharedRun(t, r) >= Math.max(2, Math.ceil(t.split(/\s+/).length * 0.6))) return "";
+  if (t === r || (t.length >= 6 && r.includes(t))) return "";
   const spokenWords = new Set(r.split(/\s+/).filter(Boolean));
   const words = t.split(/\s+/).filter(Boolean);
   while (words.length && spokenWords.has(words[0])) words.shift();
   const fresh = words.filter(w => !spokenWords.has(w) && ![...spokenWords].some(sw => sw.length >= 3 && sw.includes(w)));
   if (!fresh.length) return "";
-  // Require >= 3 chars (and not a pure 1-2 digit echo fragment) for a single-word barge-in.
-  if (fresh.length === 1 && fresh[0].length >= 3 && !/^\d{1,3}$/.test(fresh[0])) return fresh[0];
-  if (fresh.length / Math.max(words.length, 1) >= 0.4) return words.join(" ");
+  // One word only counts when it is a real short reply. A single odd word is usually Veda's own
+  // voice misheard ("Madhu" → "Matthew") and must never cut her off.
+  if (fresh.length === 1) {
+    if (/^(?:yes|yeah|yep|no|nope|ok|okay|stop|wait|cancel|next|skip|save|hello|veda|sorry|pause|quiet|enough|hold|thanks)$/.test(canonicalAssistantText(fresh[0]))
+      && words.length <= 2) return words.join(" ");
+    // A command that reuses her words: "add account" over "Opening Chart of Accounts". Echo of her own
+    // sentence does not start with a new action verb, so this cannot be her voice.
+    if (words[0] === fresh[0] && words.length >= 2 && words.length <= 5
+      && /^(?:add|create|open|pick|choose|select|click|press|tap|show|new|make|record|edit|change|update|rename|search|find|go|close|delete|remove|print|download|email|send|submit)$/.test(fresh[0])) {
+      return words.join(" ");
+    }
+    return "";
+  }
+  if (fresh.length >= 2 && fresh.length / Math.max(words.length, 1) >= 0.4) return words.join(" ");
   return "";
 }
 
@@ -2064,14 +2278,16 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
  */
 async function speakAndMaybeCapture(
   text: string,
-  opts?: { signal?: AbortSignal; captureAnswer?: boolean; fast?: boolean },
+  opts?: { signal?: AbortSignal; captureAnswer?: boolean; fast?: boolean; force?: boolean },
 ): Promise<{ interrupted: boolean; stop?: boolean; answer?: string }> {
   const bargeDisabled = typeof window !== "undefined" && window.localStorage?.getItem("vedaBargeIn") === "0";
+  // Company setting "Allow interruptions" off: she finishes every sentence.
   const canBarge = Boolean(opts?.captureAnswer) && !bargeDisabled && !opts?.signal?.aborted
+    && getAssistantIdentity().allowInterruptions
     && typeof window !== "undefined" && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
   if (!canBarge) {
-    await speak(text, opts?.signal);
+    await speak(text, opts?.signal, "other", { force: opts?.force });
     return { interrupted: false };
   }
 
@@ -2095,7 +2311,7 @@ async function speakAndMaybeCapture(
   }, 400);
 
   try {
-    await speak(text, ttsCtrl.signal);
+    await speak(text, ttsCtrl.signal, "other", { force: opts?.force });
   } finally {
     clearTimeout(graceTimer);
     opts?.signal?.removeEventListener("abort", onParentAbort);
@@ -2107,8 +2323,25 @@ async function speakAndMaybeCapture(
   }
 
   const heard = (await bargePromise).trim();
-  const isStop = /^(?:stop|cancel|quiet|shut up|never\s*mind|hold\s+on|wait|pause)[.!]?$/i.test(heard);
-  return { interrupted: true, stop: isStop, answer: isStop ? undefined : heard || undefined };
+  // Like Google: "stop / wait / no / quiet" while she talks = stop talking and keep listening.
+  // Only a clear goodbye ends the conversation.
+  // Leading assistant name (whatever the company calls her) is not part of the command.
+  const lead = matchAssistantWake(heard);
+  const bare = (lead.hit ? (lead.followOn || "") : heard).trim();
+  const isEnd = /^(?:stop\s+listening|go\s+to\s+sleep|good\s*bye|bye(?:\s+bye)?|that'?s\s+(?:all|it)|end\s+(?:the\s+)?(?:conversation|chat)|exit)[.!]?$/i.test(bare);
+  const isHush = /^(?:stop(?:\s+(?:it|talking|speaking|please|now))?|ok(?:ay)?\s+stop|wait|hold\s+on|hang\s+on|one\s+(?:sec|second|moment)|quiet|be\s+quiet|shut\s+up|enough|no(?:[,\s]+no)*|cancel|never\s*mind|pause|excuse\s+me|sorry)[.!]?$/i.test(bare);
+  if (isEnd) return { interrupted: true, stop: true };
+  if (isHush || !bare) {
+    voiceTimelineMark("user_interrupt", { via: "voice_hush", text: heard.slice(0, 40) });
+    return { interrupted: true };
+  }
+  // Personal / restricted voice access: a command said over her goes through the same speaker
+  // check as the wake listener; an unknown voice only gets her to stop talking.
+  if (getAssistantIdentity().voiceAccessMode !== "standard" && !(await assertSpeakerForVoice())) {
+    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
+    return { interrupted: true };
+  }
+  return { interrupted: true, answer: heard };
 }
 
 /**
@@ -2220,6 +2453,37 @@ function focusFollowUp(command: string, lastAssistant: string): VedaRecordMode |
   return null;
 }
 
+/**
+ * Record follow-ups the server answers from verified data ("show me the details",
+ * "show me that customer again", "what's the currency", "yes, open" after an offer).
+ * The panel no longer answers these itself: it could only navigate, never read the record.
+ * Edit requests, list picks ("the second one") and payroll stay on the panel.
+ */
+const RECORD_FOLLOW_UP_RES = [
+  /^(?:(?:yes|yeah|ok(?:ay)?)[,\s]+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:(?:show|give|tell|display|get|read|view|open)(?:\s+me)?\s+)?(?:all\s+)?(?:the\s+|its\s+|his\s+|her\s+|their\s+|this\s+|that\s+)?(?:full\s+|complete\s+|customer\s+|client\s+|vendor\s+|supplier\s+|employee\s+|record\s+)?(?:details|detail|info|information|record|profile)(?:\s+(?:of|for|about)\s+(?:it|that|this|him|her|them|(?:that|this|the\s+same)\s+\w+))?(?:\s+again)?(?:\s+please)?[?.!\s]*$/i,
+  /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:show|open|view|display|bring\s+up|pull\s+up|give)(?:\s+me)?\s+(?:that|this|the\s+same|same)\s+(?:customer|client|vendor|supplier|employee|record|one|company)(?:['’]s\s+(?:details|record|profile))?(?:\s+again)?(?:\s+please)?[?.!\s]*$/i,
+  /^(?:show|open)(?:\s+me)?\s+it\s+again[?.!\s]*$/i,
+  /^(?:the\s+)?same\s+(?:record|customer|vendor|employee|one)(?:\s+(?:again|please))?[?.!\s]*$/i,
+  /^(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:open|view)\s+(?:it|that|this|him|her|them|(?:that|this|the\s+same)\s+(?:customer|client|vendor|supplier|employee|record|one))(?:\s+again)?(?:\s+please)?[?.!\s]*$/i,
+];
+const RECORD_FIELD_QUESTION_RE = /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:(?:show|tell|give|read|get|say)(?:\s+me)?\s+|what(?:['’]s|\s+is|\s+are)\s+|which\s+)?(?:the\s+|its\s+|his\s+|her\s+|their\s+|that\s+)?(?:(?:customer|client|vendor|supplier|employee)(?:['’]s)?\s+)?(?:currency|e-?mail(?:\s+address)?|phone(?:\s+number)?|contact(?:\s+(?:number|person|email|name))?|mobile(?:\s+number)?|address|shipping\s+address|postal\s+code|post\s*code|zip(?:\s+code)?|country|gst(?:\s+(?:no|number))?|credit\s+limit|payment\s+terms|invoice\s+terms|department|designation|join(?:ing)?\s+date)(?:\s+(?:of|for)\s+(?:it|that|this|him|her|them|(?:that|this|the\s+same)\s+\w+))?(?:\s+(?:do\s+they|does\s+it)\s+(?:use|have))?(?:\s+again)?(?:\s+please)?[?.!\s]*$/i;
+const OPEN_OFFER_RE = /\b(?:would\s+you\s+like\s+me\s+to\s+open|shall\s+i\s+open|want\s+me\s+to\s+open|should\s+i\s+open)\b/i;
+
+function isServerRecordTurn(text: string, lastAssistant: string, focus: { entity: string } | null, path: string): boolean {
+  const c = String(text || "").trim();
+  if (!c || c.length > 140) return false;
+  if (/\b(?:edit|update|modify|change|payroll)\b/i.test(c)) return false;
+  if (/^(?:the\s+)?(?:first|1st|second|2nd|third|3rd)\b/i.test(c)) return false;
+  if (focus?.entity === "payroll" || path.startsWith("/payroll")) return false;
+  if (OPEN_OFFER_RE.test(lastAssistant)
+      && /^(?:(?:yes|yeah|yep|ya|yup|ok(?:ay)?|sure|please|go\s+a?head|do\s+it|alright)[,.!\s]*)+(?:(?:please\s+)?(?:open|view|show)(?:\s+(?:it|that|this|that\s+one|him|her|them|(?:the|that)\s+\w+))?)?(?:\s+please)?[.!\s]*$/i.test(c)) return true;
+  if (RECORD_FOLLOW_UP_RES.some((re) => re.test(c))) return true;
+  return Boolean(focus) && RECORD_FIELD_QUESTION_RE.test(c);
+}
+
+/** The record the panel has in focus, sent with each chat turn (the server re-verifies it). */
+let _focusRecordForServer: () => { entity: string; id: number; name: string } | null = () => null;
+
 /** Prefer the focused record; else the only search hit; else the person Veda just named. */
 function resolveFocusRecord(
   focused: { entity: string; id: number; name: string } | null,
@@ -2262,7 +2526,7 @@ function looksLikeHardFailure(text: string): boolean {
 function planSoftRecovery(userText: string): { message: string; path?: string; label?: string } {
   const quick = matchQuickNavigate(String(userText || "").trim());
   if (quick?.path) {
-    const label = PATH_LABELS[quick.path] || quick.path;
+    const label = labelForPath(quick.path);
     return {
       path: quick.path,
       label,
@@ -2364,6 +2628,10 @@ async function streamChat(
     body: JSON.stringify({
       messages, memory, currentPath, selectedCompanyId, formContext, formSnapshot, screenContext, dashboardRange,
       agentSessionId, requestId,
+      // Voice turns only: lets the server attach its own record of who is speaking.
+      speakerCheckId: takeSpeakerCheckId(),
+      pageCatalog: pageCatalogForServer(),
+      focusRecord: _focusRecordForServer(),
     }),
     signal,
   });
@@ -2487,7 +2755,7 @@ function useVoice() {
 
   const start = useCallback(async (): Promise<boolean> => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
       const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
         : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
       const mr = new MediaRecorder(stream, { mimeType: mime });
@@ -2519,60 +2787,9 @@ function useVoice() {
 // Keep as a plain variable (not const) so HMR always refreshes it in place.
 // The hook reads it via a ref so stale useCallback closures always see the latest value.
 // Phonetic / STT variants of "Veda" and wake commands (including soft, slow, and Indian English accents)
-let WAKE_WORDS = /\b(wake\s*up(?:\s*veda)?|wake\s*veda|wake\s*up\s*agent|wake\s*agent|wake\s*up|wake|veda|veeda|vida|vita|veta|veja|beda|vetta|weda|weeder|veeder|vader|feder|fader|vedaah|vedaa|vedas|vedha|veyda|veida|beeda|bheda|vada|vaada|vadaa|wada|waada|weather|whether|wait\s*a|waiter|way\s*that|way\s*the|way\s*da|wayda|where\s*the|wear\s*the|veena|veera|video|beta|vee\s*da|ve\s*da|v\s*da|veda\s*ji|hey\s*veda|hi\s*veda|hello\s*veda|ok\s*veda|okay\s*veda|yo\s*veda|oye\s*veda|agent|the\s*agent|hey\s*agent|hi\s*agent|hello\s*agent|call\s*agent|call\s*the\s*agent|bizone|biz\s*one|hey\s*bizone|assistant|hey\s*assistant)\b/i;
-const WAKE_WORDS_REF = { current: WAKE_WORDS };
-WAKE_WORDS_REF.current = WAKE_WORDS;
-
-/** Normalize STT text and detect wake + optional follow-on command. */
+/** Wake word follows the company assistant name, not a hardcoded label. */
 function matchWakeUtterance(raw: string): { hit: boolean; followOn?: string } {
-  const t = String(raw || "")
-    .toLowerCase()
-    .replace(/[^\w\s']/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!t) return { hit: false };
-
-  // Explicit exact matches for wake commands without follow-on (including soft voice STT results)
-  if (/^(wake\s*up(\s*veda)?|wake\s*veda|wake\s*up\s*agent|wake\s*agent|wake\s*up|wake|v+e+d+a+|hey\s*veda|hi\s*veda|hello\s*veda|ok\s*veda|agent|hey\s*agent|hi\s*agent|hello\s*agent|vada|wada|weather|whether|wait\s*a|veeda+|vedaa|vida|wayda|way\s*da|we\s*da|weeda|vey\s*da|vay\s*da|vayda|vee+\s*da+|ve+\s*da+|ved\s*a+|veena|veera|video|beta|feda|feeda)$/i.test(t)
-    || /^(?:[vwb]+e+[iy]*[dt]+a+)$/i.test(t)) {
-    return { hit: true, followOn: undefined };
-  }
-
-  // Drop leading filler so "say veda" / "hey veda" / "ok veda" / "wake up veda" still wake
-  const strippedLead = t.replace(/^(hey|hi|ok|okay|please|um|uh|so|say|call|wake|wake\s+up|yo|oye|hello)\s+(the\s+)?/i, "").trim();
-  const candidates = [t, strippedLead].filter(Boolean);
-
-  for (const c of candidates) {
-    if (!WAKE_WORDS_REF.current.test(c)) continue;
-    // reset lastIndex in case flag quirks
-    WAKE_WORDS_REF.current.lastIndex = 0;
-    let followOn = c
-      .replace(WAKE_WORDS_REF.current, " ")
-      .replace(/^(hey|hi|ok|okay|please|um|uh|so|say|call|wake|wake\s+up|yo|oye|hello)\s+(the\s+)?/i, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    followOn = followOn.replace(/^(veda|agent|assistant)\s+/i, "").trim();
-    return { hit: true, followOn: followOn.length > 1 ? followOn : undefined };
-  }
-
-  // Single-token fast fuzzy check without heavy matrix loops
-  const tokens = [strippedLead.replace(/\s+/g, ""), ...strippedLead.split(/\s+/).filter(Boolean)];
-  for (const one of tokens) {
-    if (one.length < 3 || one.length > 8) continue;
-    const targets = ["veda", "veeda", "vida", "vada", "weda", "wada", "beta", "agent", "weather", "veena", "veera", "video"];
-    if (targets.some(target => target === one || (Math.abs(target.length - one.length) <= 1 && (target.includes(one) || one.includes(target))))) {
-      let followOn = strippedLead
-        .split(/\s+/)
-        .filter(w => w !== one && w.replace(/\s+/g, "") !== one)
-        .join(" ")
-        .replace(/^(hey|hi|ok|okay|please|um|uh|so|say|call|wake|wake\s+up|yo|oye|hello)\s+(the\s+)?/i, "")
-        .trim();
-      followOn = followOn.replace(/^(veda|agent|assistant)\s+/i, "").trim();
-      return { hit: true, followOn: followOn.length > 1 ? followOn : undefined };
-    }
-  }
-
-  return { hit: false };
+  return matchAssistantWake(raw);
 }
 
 function useWakeWord(
@@ -2775,7 +2992,7 @@ async function listenWithWhisperFallback(
       stream = await acquireSharedMic();
       usedSharedMic = true;
     } catch {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     }
     if (signal?.aborted || micBlocked()) {
       if (usedSharedMic) releaseSharedMic();
@@ -3011,7 +3228,7 @@ function listenForCommand(
                 done(finalText);
                 return;
               }
-              const isWakeOnly = /^(veda|agent|hey\s*veda|hi\s*veda)$/i.test(finalText.trim());
+              const isWakeOnly = isWakeOnlyUtterance(finalText.trim());
               scheduleSilenceSubmit(latestText, isWakeOnly ? 150 : Math.min(350, silenceMs));
             } else {
               if (isKnownVedaEcho(t)) continue;
@@ -3022,7 +3239,7 @@ function listenForCommand(
                 done(normalizeVoiceTranscript(t));
                 return;
               }
-              const isWakeOnly = /^(veda|agent|hey\s*veda|hi\s*veda)$/i.test(latestText.trim());
+              const isWakeOnly = isWakeOnlyUtterance(latestText.trim());
               scheduleSilenceSubmit(latestText, isWakeOnly ? 200 : silenceMs);
             }
           }
@@ -3095,6 +3312,7 @@ function AudioWave({ active = true, color = "bg-primary" }: { active?: boolean; 
 }
 
 export function AgentPanel() {
+  const assistantName = useAssistantName();
   const [open, setOpen] = useState(false);
   const vedaPanelRootRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -3168,6 +3386,21 @@ export function AgentPanel() {
     };
   }, [open, isDocked]);
   const [messages, setMessages] = useState<Message[]>([]);
+  // Latest messages for voice callbacks ("repeat that" reads the last reply only when asked).
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
+  // When Veda asks about a field ("…and what's their bank account?"), scroll the open form to it.
+  const scrolledAskRef = useRef("");
+  useEffect(() => {
+    const last = [...messages].reverse().find((m) => m.role === "assistant");
+    const content = String(last?.content || "");
+    if (!content || !content.includes("?")) return;
+    const key = `${last?.id || ""}|${content}`;
+    if (scrolledAskRef.current === key) return;
+    scrolledAskRef.current = key;
+    // Not cleared on the next render: later message updates must not cancel this one scroll.
+    window.setTimeout(() => { try { scrollToAskedField(content); } catch { /* ignore */ } }, 400);
+  }, [messages]);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -3230,6 +3463,10 @@ export function AgentPanel() {
   const pendingOpenFormRef = useRef<string | null>(null);
   const focusRecordRef = useRef<{ entity: string; id: number; name: string } | null>(null);
   const lastCandidatesRef = useRef<{ entity: string; rows: any[] }>({ entity: "employees", rows: [] });
+  _focusRecordForServer = () => {
+    const f = focusRecordRef.current;
+    return f && Number.isInteger(Number(f.id)) ? { entity: f.entity, id: Number(f.id), name: f.name } : null;
+  };
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -3325,9 +3562,9 @@ export function AgentPanel() {
   const guidedDocRef = useRef<GuidedDocumentSession | null>(null);
   const pendingNavGroupRef = useRef<string | null>(null);
   const [memory] = useState(() => loadMemory());
-  const { selectedCompany, user, hasModuleAccess } = useAuth();
+  const { selectedCompany, user, hasModuleAccess, isAdmin } = useAuth();
   // Veda's long-term memory: every conversation is saved and restored on reload.
-  useVedaHistorySync({ messages, setMessages, companyId: selectedCompany?.id, busy: thinking });
+  const chatHistory = useVedaHistorySync({ messages, setMessages, companyId: selectedCompany?.id, busy: thinking });
   // The auth response includes fullName, but the generated User type omits it.
   const greeting = wakeGreeting(user && "fullName" in user && typeof user.fullName === "string" ? user.fullName : null);
   const queryClient = useQueryClient();
@@ -3374,7 +3611,21 @@ export function AgentPanel() {
       void speak(`Cannot save: ${msg}`);
     };
     window.addEventListener("veda:form-action-error", onFormError);
-    return () => window.removeEventListener("veda:form-action-error", onFormError);
+    // A value of the wrong kind was refused (a name for a date, words for an amount): say what is needed.
+    let lastRejected = { reason: "", at: 0 };
+    const onFillRejected = (e: Event) => {
+      const reason = String((e as CustomEvent<{ reason?: string }>).detail?.reason || "").trim();
+      if (!reason) return;
+      if (reason === lastRejected.reason && Date.now() - lastRejected.at < 3000) return;
+      lastRejected = { reason, at: Date.now() };
+      appendVoiceTurn(undefined, reason);
+      void speak(reason);
+    };
+    window.addEventListener("veda:fill-rejected", onFillRejected);
+    return () => {
+      window.removeEventListener("veda:form-action-error", onFormError);
+      window.removeEventListener("veda:fill-rejected", onFillRejected);
+    };
   }, [appendVoiceTurn]);
 
   useEffect(() => {
@@ -3509,6 +3760,43 @@ export function AgentPanel() {
     });
   }, []);
 
+  /**
+   * Wait for the next spoken command, or null after `idleMs` of real silence. The clock only runs
+   * while Veda is listening: it restarts whenever the user's voice is heard (even half a sentence),
+   * while Veda speaks or works on a request, and when the user types or clicks.
+   */
+  const waitForCommandOrIdle = useCallback(async (signal: AbortSignal, idleMs: number): Promise<string | null> => {
+    const idleCtrl = new AbortController();
+    const onAbort = () => idleCtrl.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    let activeAt = Date.now();
+    const onUserActivity = () => { activeAt = Date.now(); };
+    document.addEventListener("keydown", onUserActivity, true);
+    document.addEventListener("pointerdown", onUserActivity, true);
+    let timedOut = false;
+    const tick = window.setInterval(() => {
+      const phase = getMicPhase();
+      if (phase === "SPEAKING" || phase === "THINKING" || _isSpeakingTts || isSpeakingRef.current || inFlightRef.current) {
+        activeAt = Date.now();
+        return;
+      }
+      if (Date.now() - Math.max(activeAt, lastHeardSpeechAt()) >= idleMs) {
+        timedOut = true;
+        idleCtrl.abort();
+      }
+    }, 250);
+    try {
+      const text = await waitForRuntimeUtterance(idleCtrl.signal);
+      // Words that arrive just as the clock runs out are queued and read by the next wait.
+      return timedOut && !text ? null : text;
+    } finally {
+      window.clearInterval(tick);
+      document.removeEventListener("keydown", onUserActivity, true);
+      document.removeEventListener("pointerdown", onUserActivity, true);
+      signal.removeEventListener("abort", onAbort);
+    }
+  }, [waitForRuntimeUtterance]);
+
   // ── Ambient conversation loop (single mic owner via veda-voice-runtime) ──
   const runAmbientConversation = useCallback(async (greetingText: string, firstCommand?: string) => {
     if (convActiveRef.current) {
@@ -3567,7 +3855,24 @@ export function AgentPanel() {
         voiceTimelineMark("state", { convState: "listening", followOn: pendingFirst.slice(0, 60) });
       }
 
+      // Every reply in voice mode can be interrupted, like a person: what the user says over Veda
+      // becomes the next command; "stop / wait" just stops her talking; "goodbye" ends the conversation.
+      let endAfterSpeech = false;
+      const speakInterruptible = async (msg: string): Promise<void> => {
+        const r = await speakAndMaybeCapture(msg, { signal: ctrl.signal, captureAnswer: true });
+        if (r.stop) endAfterSpeech = true;
+        else if (r.answer) pendingFirst = r.answer;
+      };
+
+      // No command for 10 s → Veda asks once; 10 s more of silence → she says so and shuts down
+      // (back to waiting for "Veda"). Any command resets this.
+      let idlePrompted = false;
+
       while (convActiveRef.current) {
+        if (endAfterSpeech) {
+          await speak("Okay, stopped.");
+          break;
+        }
         let command = "";
         let fromBargeIn = false;
         const guidedNow = isGuidedCreatePath(resolveAgentPath());
@@ -3588,12 +3893,55 @@ export function AgentPanel() {
           setConvText("Listening…");
           enterListening(true);
           // Single mic owner — wait for runtime utterance (no second SpeechRecognition)
-          command = await waitForRuntimeUtterance(ctrl.signal);
+          const heard = await waitForCommandOrIdle(ctrl.signal, VEDA_IDLE_MS);
+          if (heard === null) {
+            if (ctrl.signal.aborted || !convActiveRef.current) break;
+            if (!idlePrompted) {
+              idlePrompted = true;
+              voiceTimelineMark("idle_prompt");
+              const ask = "I'm here. What should I do?";
+              setMessages(p => [...p, { id: `idle-${Date.now()}`, role: "assistant", content: ask, complete: true }]);
+              setConvState("speaking");
+              await speakInterruptible(ask);
+              continue;
+            }
+            voiceTimelineMark("idle_shutdown");
+            // No wake word in this line: her own voice must not wake her straight back up.
+            const bye = "No command received. Shutting down myself.";
+            setMessages(p => [...p, { id: `idle-off-${Date.now()}`, role: "assistant", content: bye, complete: true }]);
+            setConvState("speaking");
+            setConvText("");
+            // Talking over the goodbye ("Veda", "wait", a command) keeps her awake: the mic is
+            // closed while she speaks, so a plain speak() here swallowed the user's call.
+            // Only where talking over her is allowed and any voice may command her: the capture
+            // below does not run the speaker check (personal / restricted access modes).
+            const identityNow = getAssistantIdentity();
+            const mayCatchCall = identityNow.allowInterruptions && identityNow.voiceAccessMode === "standard";
+            const byeResult = await speakAndMaybeCapture(bye, { signal: ctrl.signal, captureAnswer: mayCatchCall });
+            if (!ctrl.signal.aborted && convActiveRef.current && !byeResult.stop && byeResult.interrupted) {
+              voiceTimelineMark("idle_shutdown_cancelled", { answer: (byeResult.answer || "").slice(0, 40) });
+              idlePrompted = false;
+              const said = String(byeResult.answer || "").trim();
+              const onlyHerName = !said || (matchWakeUtterance(said).hit && !matchWakeUtterance(said).followOn) || isWakeOnlyUtterance(said);
+              if (onlyHerName) {
+                // She was called by name: answer out loud so the user knows she heard.
+                const ack = "I'm listening.";
+                setMessages(p => [...p, { id: `idle-back-${Date.now()}`, role: "assistant", content: ack, complete: true }]);
+                await speakInterruptible(ack);
+              } else {
+                pendingFirst = said;
+              }
+              continue;
+            }
+            break;
+          }
+          command = heard;
         }
         if (ctrl.signal.aborted || !convActiveRef.current) break;
 
         command = normalizeVoiceTranscript(command);
-        command = stripTtsEcho(command, _lastTtsSpokenText);
+        // Said over Veda: the barge-in listener already removed her echo — keep every word.
+        if (!fromBargeIn) command = stripTtsEcho(command, _lastTtsSpokenText);
         const sttNameFix = correctSttNameTokens(command, inferEntityFromPath(resolveAgentPath()));
         if (sttNameFix.suggestion && sttNameFix.confidence >= 0.8) {
           command = sttNameFix.text;
@@ -3601,19 +3949,37 @@ export function AgentPanel() {
 
         // Never drop a barge-in follow-up — that is how ChatGPT/Google continue mid-speech.
         if (!fromBargeIn && (isSpeakingRef.current || _isSpeakingTts)) {
+          voiceTimelineMark("transcript_dropped", { reason: "while_speaking_flag", text: command.slice(0, 80) });
           continue;
         }
         if (!command.trim() || isLikelyNoise(command)) {
           // Keep listening — ignore empty / room noise / wake-only (do NOT auto-stop)
+          voiceTimelineMark("transcript_dropped", { reason: "noise", text: command.slice(0, 80) });
           continue;
         }
-        if (
-          isEchoOfAssistant(command, lastAssistantReplyRef.current)
-          || isEchoOfAssistant(command, _lastTtsSpokenText)
+        // Her own words heard back ("I'm here, what should I do?") — on every path, barge-in included.
+        if (isRepeatOfRecentSpeech(command)) {
+          voiceTimelineMark("transcript_dropped", { reason: "repeat_of_own_speech", text: command.slice(0, 80) });
+          continue;
+        }
+        if (!fromBargeIn && (
+          isEchoRun(command, lastAssistantReplyRef.current)
+          || isEchoRun(command, _lastTtsSpokenText)
           || isKnownVedaEcho(command)
-        ) {
+        )) {
           voiceTimelineMark("transcript_dropped", { reason: "echo_of_assistant", text: command.slice(0, 80) });
           console.info("[VEDA-DEBUG][STT] Discarded echo of assistant reply:", command);
+          continue;
+        }
+        // The previous reply is read aloud only when the user asks for it.
+        if (REPEAT_LAST_RE.test(command.trim())) {
+          const last = lastAssistantReplyRef.current
+            || [...messagesRef.current].reverse().find((m) => m.role === "assistant" && m.content)?.content
+            || "";
+          voiceTimelineMark("repeat_last_reply", { has: Boolean(last) });
+          setConvState("speaking");
+          setConvText("");
+          await speakInterruptible(last || "There is nothing to repeat yet.");
           continue;
         }
         // Extra guard: bare ok/yes in the post-TTS window is almost always self-hearing
@@ -3632,7 +3998,9 @@ export function AgentPanel() {
           continue;
         }
         lastTranscriptRef.current = { text: command.trim(), at: nowMs };
+        idlePrompted = false;
         if (inFlightRef.current) {
+          voiceTimelineMark("transcript_dropped", { reason: "in_flight", text: command.slice(0, 80) });
           console.info("[VEDA-DEBUG][LLM-REQ] Skipped concurrent request (inFlightRef active):", command);
           continue;
         }
@@ -3652,7 +4020,10 @@ export function AgentPanel() {
         // Strip wake/filler before any form fill ("veda EMP01" → "EMP01")
         const cleanedAnswer = sanitizeGuidedAnswer(command);
         if (guidedEmployeeRef.current || guidedSalesOrderRef.current || guidedDocRef.current || guidedNow) {
-          if (!cleanedAnswer) continue;
+          if (!cleanedAnswer) {
+            voiceTimelineMark("transcript_dropped", { reason: "guided_empty", text: command.slice(0, 80) });
+            continue;
+          }
           command = cleanedAnswer;
         }
 
@@ -3795,7 +4166,7 @@ export function AgentPanel() {
             pendingOpenFormRef.current = null;
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
-            await speak("Okay, staying on this form.");
+            await speakInterruptible("Okay, staying on this form.");
             continue;
           }
           pendingOpenFormRef.current = null;
@@ -3814,14 +4185,14 @@ export function AgentPanel() {
             logNavTrace({ transcript: command, intent: "navigate", tool: "goBack", args: { discard: true }, fromPath, toPath: window.location.pathname });
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
-            await speak("Went back.");
+            await speakInterruptible("Went back.");
             continue;
           }
           if (/^(?:no|nope|cancel|stay|keep)\b/i.test(command.trim())) {
             pendingDiscardBackRef.current = false;
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
-            await speak("Okay, staying on this form.");
+            await speakInterruptible("Okay, staying on this form.");
             continue;
           }
           pendingDiscardBackRef.current = false;
@@ -3835,7 +4206,7 @@ export function AgentPanel() {
             logNavTrace({ transcript: command, intent: "navigate", tool: "goBack", args: { askDiscard: true }, fromPath, toPath: fromPath });
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
-            await speak("Discard changes and go back?");
+            await speakInterruptible("Discard changes and go back?");
             continue;
           }
           guidedEmployeeRef.current = null;
@@ -3846,18 +4217,49 @@ export function AgentPanel() {
           logNavTrace({ transcript: command, intent: "navigate", tool: "goBack", args: {}, fromPath, toPath: window.location.pathname });
           setConvState("speaking");
           setConvText(""); // half-duplex: never put spoken text under the mic
-          await speak("Went back.");
+          await speakInterruptible("Went back.");
           continue;
         }
 
         // Timesheets are browser-local only — never look up / navigate
-        if (/\b(?:time\s*sheets?|timeshh?e?e?ts?)\b/i.test(command)) {
+        if (isTimesheetDataQuestion(command)) {
           const msg = "Timesheets aren't stored on the server yet, so I can't look them up";
           setConvState("speaking");
           setConvText(""); // half-duplex: never put spoken text under the mic
           appendVoiceTurn(command, msg, []);
-          await speak(msg);
+          await speakInterruptible(msg);
           continue;
+        }
+
+        // Record follow-ups ("show me the details", "that customer again", "the currency", "yes, open"):
+        // the server reads the verified record and answers with real data.
+        if (!guidedEmployeeRef.current && !guidedSalesOrderRef.current && !guidedDocRef.current
+            && !isGuidedCreatePath(resolveAgentPath())) {
+          const lastAmbientRec = [...ambientHistoryRef.current].reverse().find(m => m.role === "assistant")?.content || "";
+          if (isServerRecordTurn(command, lastAmbientRec, focusRecordRef.current, resolveAgentPath())) {
+            const aid = `a-${Date.now() + 1}`;
+            setMessages(p => [...p,
+              { id: `u-${Date.now()}`, role: "user", content: command, fromVoice: true, complete: true },
+              { id: aid, role: "assistant", content: "", toolCalls: [], fromVoice: true },
+            ]);
+            inFlightRef.current = true;
+            enterThinking();
+            const answer = await fetchServerRecordTurn(ambientHistoryRef.current, command, aid, true, ctrl.signal)
+              || SOFT_CLARIFY;
+            inFlightRef.current = false;
+            if (ctrl.signal.aborted || !convActiveRef.current) break;
+            setMessages(p => p.map(m => m.id === aid ? { ...m, content: answer, complete: true } : m));
+            ambientHistoryRef.current = [
+              ...ambientHistoryRef.current,
+              { role: "user", content: command },
+              { role: "assistant", content: answer },
+            ].slice(-16);
+            lastAssistantReplyRef.current = answer;
+            setConvState("speaking");
+            setConvText("");
+            await speakInterruptible(answer);
+            continue;
+          }
         }
 
         // Focus-record follow-ups BEFORE navigation / control matching ("her details", "open it", "the first one")
@@ -3877,7 +4279,7 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, openedMsg, ["openRecord"]);
-            await speak(openedMsg);
+            await speakInterruptible(openedMsg);
             continue;
           }
           if (selectedEarly && /^(?:the\s+)?(?:first|1st|second|2nd|third|3rd)(?:\s+one)?/i.test(command.trim())) {
@@ -3889,7 +4291,51 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, openedMsg, ["openRecord"]);
-            await speak(openedMsg);
+            await speakInterruptible(openedMsg);
+            continue;
+          }
+        }
+
+        // A tab inside a page ("open AI assistant", "open settings email").
+        {
+          const section = runSectionNav(command);
+          if (section.handled && section.message) {
+            appendVoiceTurn(command, section.message, ["navigateTo"]);
+            setConvState("speaking");
+            setConvText("");
+            const spokenSection = await speakAndMaybeCapture(section.message, { signal: ctrl.signal, captureAnswer: true });
+            if (spokenSection.stop) break;
+            if (spokenSection.answer) pendingFirst = spokenSection.answer;
+            continue;
+          }
+        }
+
+        // Buttons / pop-ups on this screen ("pick from vendors", "add account", "open the form") win over
+        // navigation and over guided answers, so they are clicked, never typed into a field.
+        {
+          const screen = await runScreenAction(command, ctrl.signal);
+          if (screen.handled && screen.message) {
+            appendVoiceTurn(command, screen.message, ["clickControl"]);
+            setConvState("speaking");
+            setConvText("");
+            const spokenScreen = await speakAndMaybeCapture(screen.message, { signal: ctrl.signal, captureAnswer: true });
+            if (spokenScreen.stop) break;
+            if (spokenScreen.answer) pendingFirst = spokenScreen.answer;
+            continue;
+          }
+        }
+
+        // Sidebar menu: "open payroll" opens the dropdown and asks which page (pages listed only on request).
+        {
+          const folder = matchSidebarFolder(command);
+          if (folder) {
+            const folderMsg = openSidebarFolder(folder);
+            appendVoiceTurn(command, folderMsg, []);
+            setConvState("speaking");
+            setConvText("");
+            const spokenFolder = await speakAndMaybeCapture(folderMsg, { signal: ctrl.signal, captureAnswer: true });
+            if (spokenFolder.stop) break;
+            if (spokenFolder.answer) pendingFirst = spokenFolder.answer;
             continue;
           }
         }
@@ -3899,14 +4345,14 @@ export function AgentPanel() {
         if (earlyQuick) {
           const fromPath = resolveAgentPath();
           const quickPath = earlyQuick.path;
-          const label = PATH_LABELS[quickPath] || quickPath;
+          const label = labelForPath(quickPath);
           const isCreateCmd = isGuidedCreatePath(quickPath);
           if (!confirmedSwitch && isCreateCmd && hasUnsavedFormChanges() && normalizeNavPath(fromPath) !== normalizeNavPath(quickPath)) {
             pendingOpenFormRef.current = command;
             const askMsg = `Discard changes and open a ${label.toLowerCase()} form?`;
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
-            await speak(askMsg);
+            await speakInterruptible(askMsg);
             continue;
           }
           // Let the navigation block below initialize the session and ask field one.
@@ -3917,11 +4363,11 @@ export function AgentPanel() {
 
         // Unknown create/open form entity (e.g. "create a spaceship form") -> clarify instead of FillCurrentForm
         if (!earlyQuick && !isUiDesignRequest(command) && /^(?:can\s+you\s+|please\s+)?(?:create|add|new|open)\s+(?:a\s+|an\s+|the\s+|new\s+)?[a-z0-9\s]+\bform\b/i.test(command.trim())) {
-          const clarify = "Which form should I open? Available forms: customer, vendor, invoice, quotation, purchase order, sales order, delivery order, employee, asset, license, project, stock item, expense, income, or journal.";
+          const clarify = "Which form should I open? For example an invoice, a customer or an employee.";
           setMessages(p => [...p, { id: `u-${Date.now()}`, role: "user", content: command, fromVoice: true }, { id: `a-${Date.now() + 1}`, role: "assistant", content: clarify, complete: true }]);
           setConvState("speaking");
           setConvText(""); // half-duplex: never put spoken text under the mic
-          await speak(clarify);
+          await speakInterruptible(clarify);
           continue;
         }
 
@@ -3931,6 +4377,7 @@ export function AgentPanel() {
         // Start guided employee mode on demand when already on /employees/new
         if (!guidedEmployeeRef.current && /\/employees\/new/.test(resolveAgentPath()) && /^(?:fill\s+(?:the\s+)?form|guide\s+me|start\s+guided)$/i.test(command.trim())) {
           const session = createGuidedEmployeeSession();
+          await prepareGuidedEmployeeSession(session);
           guidedEmployeeRef.current = session;
           const firstAsk = currentEmployeeQuestion(session);
           const firstQr = quickRepliesForCurrentAsk(session);
@@ -4051,6 +4498,7 @@ export function AgentPanel() {
         }
 
         // ── Local guided sales order: continuous fields + live fill ──
+        if (guidedSalesOrderRef.current && /\/sales-orders\/new/.test(resolveAgentPath()) && leavesGuidedForm(command)) guidedSalesOrderRef.current = null;
         if (guidedSalesOrderRef.current && /\/sales-orders\/new/.test(resolveAgentPath())) {
           const session = guidedSalesOrderRef.current;
           const result = await applyGuidedSalesOrderAnswer(session, command);
@@ -4084,6 +4532,7 @@ export function AgentPanel() {
         }
 
         // ── Local guided document (PQ / PO / invoice / quotation / …) ──
+        if (guidedDocRef.current && leavesGuidedForm(command)) guidedDocRef.current = null;
         if (guidedDocRef.current && isGuidedDocumentCreatePath(resolveAgentPath())) {
           const session = guidedDocRef.current;
           const result = await applyGuidedDocumentAnswer(session, command);
@@ -4119,7 +4568,7 @@ export function AgentPanel() {
         // Instant navigate for clear "go to / open / create …"
         const quick = earlyQuick;
         if (quick) {
-          const quickPath = quick.path;
+          const quickPath = resolveAccessiblePath(quick.path, hasModuleAccess);
           const access = checkPathAccess(quickPath, hasModuleAccess);
           if (!access.allowed) {
             const deniedMsg = `You don't have access to ${access.label || "that module"}.`;
@@ -4127,7 +4576,7 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, deniedMsg, []);
-            await speak(deniedMsg);
+            await speakInterruptible(deniedMsg);
             continue;
           }
           pendingNavGroupRef.current = null;
@@ -4146,7 +4595,7 @@ export function AgentPanel() {
             guidedFormPathRef.current = null;
           }
           setConvState("speaking");
-          const label = PATH_LABELS[quickPath] || quickPath;
+          const label = labelForPath(quickPath);
           const rawParty = quick.spokenParty || quick.prefill?.customerName || quick.prefill?.vendorName || quick.prefill?.name;
           const partyHint = rawParty && !looksLikeCreateOrNavPhrase(rawParty) ? rawParty : undefined;
           const isEmployeeCreate = /\/employees\/new/.test(quickPath);
@@ -4162,6 +4611,7 @@ export function AgentPanel() {
           // Employee create: local guided session — ask + fill instantly (no LLM)
           if (isEmployeeCreate) {
             const session = createGuidedEmployeeSession();
+            await prepareGuidedEmployeeSession(session);
             guidedEmployeeRef.current = session;
             const q = currentEmployeeQuestion(session);
             ambientHistoryRef.current = [
@@ -4267,12 +4717,19 @@ export function AgentPanel() {
           setConvText(navMsg);
           appendVoiceTurn(command, navMsg, ["navigateTo"]);
           setConvState("speaking");
-          if (!conversationalCreate) await speak(navMsg);
+          if (!conversationalCreate) await speakInterruptible(navMsg);
           else await new Promise(r => setTimeout(r, 80));
           await new Promise(r => setTimeout(r, isGuidedCreatePath(quickPath) ? 120 : 250));
 
           // Plain navigate (e.g. Open Employees) — leave Processing/THINKING immediately
           if (!(/vedaNew=1/.test(quickPath) || conversationalCreate)) {
+            // "open payroll processing history": also open the named tab on that page.
+            const tabName = await openTabAfterNav(command, quickPath, ctrl.signal);
+            if (tabName) {
+              const tabMsg = `Opened the ${tabName} tab.`;
+              appendVoiceTurn(undefined, tabMsg, ["clickControl"]);
+              await speakInterruptible(tabMsg);
+            }
             setWakeError(null);
             setVoiceNotice(null);
             setConvState("listening");
@@ -4363,43 +4820,44 @@ export function AgentPanel() {
             pendingNavGroupRef.current = navRes.group.key;
             const visible = navRes.children.filter(c => !c.module || hasModuleAccess(c.module as any));
             const replyText = visible.length > 0
-              ? `Opened ${navRes.group.label}. Available pages: ${visible.map(c => c.label).join(", ")}. Which page would you like to open?`
+              ? (/\b(?:pages|options|items|what|which|list)\b/i.test(command) ? `${navRes.group.label} has: ${visible.map(c => c.label).join(", ")}. Which page would you like to open?` : `Opened ${navRes.group.label}. Which page would you like to open?`)
               : `You don't have access to any pages in ${navRes.group.label}.`;
             logNavTrace({ transcript: command, normalized: navRes.normalized, resolver: "group", group: navRes.group.key, location: window.location.pathname });
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, replyText, []);
-            await speak(replyText);
+            await speakInterruptible(replyText);
             continue;
           }
           if (navRes.type === "route") {
+            const navEntry = accessibleNavEntry(navRes.entry, Boolean(navRes.isNew), hasModuleAccess);
             pendingNavGroupRef.current = null;
-            if (navRes.entry.module && !hasModuleAccess(navRes.entry.module as any)) {
-              const deniedMsg = `You don't have access to ${navRes.entry.label}.`;
-              logNavTrace({ transcript: command, normalized: navRes.normalized, resolver: "denied", key: navRes.entry.key });
+            if (navEntry.module && !hasModuleAccess(navEntry.module as any)) {
+              const deniedMsg = `You don't have access to ${navEntry.label}.`;
+              logNavTrace({ transcript: command, normalized: navRes.normalized, resolver: "denied", key: navEntry.key });
               setConvState("speaking");
               setConvText(""); // half-duplex: never put spoken text under the mic
               appendVoiceTurn(command, deniedMsg, []);
-              await speak(deniedMsg);
+              await speakInterruptible(deniedMsg);
               continue;
             }
             unlockVedaModules();
-            const targetPath = navRes.isNew && navRes.entry.newPath
-              ? navRes.entry.newPath
-              : navRes.isNew && navRes.entry.modalCreateType
-                ? `${navRes.entry.path}?vedaNew=1`
-                : navRes.entry.path;
+            const targetPath = navRes.isNew && navEntry.newPath
+              ? navEntry.newPath
+              : navRes.isNew && navEntry.modalCreateType
+                ? `${navEntry.path}?vedaNew=1`
+                : navEntry.path;
             navigate(targetPath);
-            if (navRes.isNew && (navRes.entry.modalCreateType === "customer" || navRes.entry.modalCreateType === "vendor")) {
-              const modalType = navRes.entry.modalCreateType;
+            if (navRes.isNew && (navEntry.modalCreateType === "customer" || navEntry.modalCreateType === "vendor")) {
+              const modalType = navEntry.modalCreateType;
               window.setTimeout(() => window.dispatchEvent(new CustomEvent("veda:open-directory-form", { detail: { type: modalType, mode: "create" } })), 120);
             }
-            const openMsg = `Opening ${navRes.entry.label}.`;
-            logNavTrace({ transcript: command, normalized: navRes.normalized, resolver: "route", key: navRes.entry.key, targetPath });
+            const openMsg = `Opening ${navEntry.label}.`;
+            logNavTrace({ transcript: command, normalized: navRes.normalized, resolver: "route", key: navEntry.key, targetPath });
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, openMsg, ["navigateTo"]);
-            await speak(openMsg);
+            await speakInterruptible(openMsg);
             continue;
           }
           if (navRes.type === "ambiguous") {
@@ -4408,10 +4866,10 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, ambMsg, []);
-            await speak(ambMsg);
+            await speakInterruptible(ambMsg);
             continue;
           }
-          if (navRes.type === "none" && looksLikePageNavOnly(command)) {
+          if (navRes.type === "none" && looksLikePageNavOnly(command) && (focusRecordRef.current || navRes.suggestions.length > 0)) {
             const notFoundMsg = focusRecordRef.current
               ? `Do you want the details of ${focusRecordRef.current.name}?`
               : navRes.suggestions.length > 0
@@ -4421,7 +4879,7 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, notFoundMsg, []);
-            await speak(notFoundMsg);
+            await speakInterruptible(notFoundMsg);
             continue;
           }
         }
@@ -4453,7 +4911,7 @@ export function AgentPanel() {
           setConvState("speaking");
           setConvText(""); // half-duplex: never put spoken text under the mic
           appendVoiceTurn(command, openedMsg, ["openRecord"]);
-          await speak(openedMsg);
+          await speakInterruptible(openedMsg);
           continue;
         }
         if (selectedCand) {
@@ -4468,7 +4926,7 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             appendVoiceTurn(command, openedMsg, ["openRecord"]);
-            await speak(openedMsg);
+            await speakInterruptible(openedMsg);
             continue;
           }
           llmCommand = `[Selected ${ent} record: id=${selectedCand.id}, name="${selectedCand.name}". Call openRecord(entity="${ent}", id=${selectedCand.id}, mode="view", name="${selectedCand.name}") now — do not ask to confirm.]`;
@@ -4477,7 +4935,7 @@ export function AgentPanel() {
           setConvState("speaking");
           setConvText(""); // half-duplex: never put spoken text under the mic
           appendVoiceTurn(command, askWho, []);
-          await speak(askWho);
+          await speakInterruptible(askWho);
           continue;
         } else if (focusRecordRef.current && /\b(?:her|him|that\s+one)\b/i.test(command)) {
           const rec = focusRecordRef.current;
@@ -4497,6 +4955,28 @@ export function AgentPanel() {
         inFlightRef.current = true;
         enterThinking();
         lastSpokenWordsRef.current = command.trim();
+        // This request only: cancelled by a timeout or by the user talking again — the
+        // conversation itself keeps going.
+        const turnCtrl = new AbortController();
+        const onConvAbort = () => turnCtrl.abort();
+        ctrl.signal.addEventListener("abort", onConvAbort, { once: true });
+        let stalled = false;
+        let stallTimer = window.setTimeout(() => { stalled = true; turnCtrl.abort(); }, TURN_STALL_MS);
+        const progress = () => {
+          window.clearTimeout(stallTimer);
+          stallTimer = window.setTimeout(() => { stalled = true; turnCtrl.abort(); }, TURN_STALL_MS);
+        };
+        // Keep listening while Veda thinks: a new request replaces the pending one.
+        let saidWhileThinking = "";
+        const thinkListenCtrl = new AbortController();
+        const thinkListen = listenForBargeIn("", thinkListenCtrl.signal, () => {}).then((heard) => {
+          const h = String(heard || "").trim();
+          if (h && !turnCtrl.signal.aborted && inFlightRef.current) {
+            saidWhileThinking = h;
+            voiceTimelineMark("user_interrupt", { via: "voice_while_thinking", text: h.slice(0, 40) });
+            turnCtrl.abort();
+          }
+        });
         try {
           const userContent = `${llmCommand}${guidedAnswerHint(agentPath)}`;
           console.info("[VEDA-DEBUG][LLM-REQ]", { path: "ambient_voice", agentPath, userContent, historyLen: ambientHistoryRef.current.length });
@@ -4504,16 +4984,18 @@ export function AgentPanel() {
             [...ambientHistoryRef.current, { role: "user", content: userContent }],
             memory,
             chunk => {
+              progress();
               response += chunk;
               setConvText(response.slice(-150));
               setMessages(p => p.map(m => m.id === aid ? { ...m, content: response } : m));
             },
             tool => {
+              progress();
               setMessages(p => p.map(m => m.id === aid ? { ...m, toolCalls: [...(m.toolCalls ?? []), tool] } : m));
             },
             (path, prefill, _reason, key) => {
               const entry = key ? findNavByKey(key) : undefined;
-              const target = entry ? entry.path : normalizeNavPath(path);
+              const target = resolveAccessiblePath(entry ? entry.path : normalizeNavPath(path), hasModuleAccess);
               const access = checkPathAccess(target, hasModuleAccess);
               if (!access.allowed) return;
               unlockVedaModules();
@@ -4523,7 +5005,7 @@ export function AgentPanel() {
               if (isGuidedCreatePath(target)) guidedFormPathRef.current = target;
               didNavigate = true;
             },
-            ctrl.signal,
+            turnCtrl.signal,
             dispatchFill,
             (action) => queueVedaFormAction(action),
             handleDocumentUpdated,
@@ -4536,6 +5018,10 @@ export function AgentPanel() {
             },
             (ev) => ev.type === "show" ? showOnScreen(ev, aid, true) : handleRecordEvent(ev, aid),
           );
+          window.clearTimeout(stallTimer);
+          thinkListenCtrl.abort();
+          await thinkListen;
+          if (saidWhileThinking) throw Object.assign(new Error("replaced"), { name: "AbortError" });
           if (ctrl.signal.aborted || !convActiveRef.current) break;
 
           // If the model only opened a create form, take over with local field-by-field fill
@@ -4623,7 +5109,7 @@ export function AgentPanel() {
             setConvState("speaking");
             setConvText(""); // half-duplex: never put spoken text under the mic
             try {
-              await speak(fallback);
+              await speakInterruptible(fallback);
             } catch {
               setConvState("error");
             }
@@ -4631,7 +5117,22 @@ export function AgentPanel() {
           lastSpokenWordsRef.current = "";
         } catch (e: any) {
           lastSpokenWordsRef.current = "";
-          if (e.name === "AbortError" || ctrl.signal.aborted) break;
+          window.clearTimeout(stallTimer);
+          thinkListenCtrl.abort();
+          if (ctrl.signal.aborted) break;
+          // The user said something new while Veda was thinking: handle that instead.
+          if (saidWhileThinking) {
+            pendingFirst = saidWhileThinking;
+            continue;
+          }
+          if (stalled) {
+            const slowMsg = "Sorry, that is taking too long. Please ask me again.";
+            setConvState("speaking");
+            setConvText("");
+            await speakInterruptible(slowMsg);
+            continue;
+          }
+          if (e.name === "AbortError") break;
           console.error("[VEDA-DEBUG][FALLBACK] ambient streamChat catch:", { command, err: e?.message || e });
           const recovery = planSoftRecovery(command);
           const msg = /company/i.test(String(e?.message || ""))
@@ -4645,10 +5146,13 @@ export function AgentPanel() {
           }
           setConvText(""); // half-duplex: no spoken text under mic
           isSpeakingRef.current = true;
-          try { await speak(msg); } finally { isSpeakingRef.current = false; }
+          try { await speakInterruptible(msg); } finally { isSpeakingRef.current = false; }
           if (ctrl.signal.aborted || !convActiveRef.current) break;
           continue;
         } finally {
+          window.clearTimeout(stallTimer);
+          thinkListenCtrl.abort();
+          ctrl.signal.removeEventListener("abort", onConvAbort);
           inFlightRef.current = false;
           isSpeakingRef.current = false;
           // Always leave THINKING/Processing after an LLM turn so the UI can't stick
@@ -4672,7 +5176,7 @@ export function AgentPanel() {
       setConvState("idle");
       setConvText("");
     }
-  }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance]);
+  }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance, waitForCommandOrIdle]);
 
   const activateVedaImmediately = useCallback((followOn?: string) => {
     voiceTimelineMark("activate_veda", {
@@ -4687,8 +5191,10 @@ export function AgentPanel() {
     playWakeChime();
     setOpen(true);
     _userHasInteracted = true;
+    // Wake = open at once, greet briefly, then listen. Nothing old is read aloud; the last reply
+    // is spoken only when the user asks ("repeat that"). With a command already said, no greeting.
+    clearPendingSpeech();
     setConvState(followOn ? "listening" : "speaking");
-    // Never put the spoken greeting under the mic as a transcript
     setConvText(followOn ? followOn : "");
     if (convActiveRef.current) {
       voiceTimelineMark("activate_restart_active_loop");
@@ -4775,6 +5281,24 @@ export function AgentPanel() {
 
   // Single mic owner — IDLE wake listening when hands-free and not in ambient session
   useEffect(() => {
+    // The runtime goes to THINKING as soon as it hands over an utterance, and THINKING blocks
+    // the mic from restarting. A voice that is not acted on must hand the mic back, or the
+    // assistant stops hearing anyone.
+    const resumeAfterRejectedVoice = () => {
+      if (convActiveRef.current) enterListening(true);
+      else endSessionToIdle();
+    };
+    // Another person, a TV, or her own voice from the speakers: ignore it silently.
+    const rejectVoice = () => {
+      const code = lastSpeakerRejectCode();
+      voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", code });
+      setVoiceNotice(code === "SPEAKER_SERVICE_UNAVAILABLE"
+        ? "Voice lock is on but voice recognition isn't running — voice commands are blocked. Turn it off in Settings → AI Assistant."
+        : code === "NO_CLIP"
+          ? "Didn't catch enough of your voice to check it — please say it again."
+          : "Voice not recognised — ignored");
+      resumeAfterRejectedVoice();
+    };
     configureVoiceRuntime({
       matchWake: matchWakeUtterance,
       onPhase: (phase) => {
@@ -4790,18 +5314,38 @@ export function AgentPanel() {
         if (phase === "THINKING") setConvState("processing");
       },
       onWake: (followOn) => {
-        if (!convActiveRef.current) {
-          activateVedaImmediately(followOn);
-        } else if (followOn) {
-          enqueueRuntimeUtterance(followOn);
-        } else {
-          // Bare "veda" / "hey veda" while already in a session — re-greet (not chime-only)
-          activateVedaImmediately(undefined);
+        const identity = getAssistantIdentity();
+        if (!identity.continuousListening && !convActiveRef.current) {
+          resumeAfterRejectedVoice();
+          return;
         }
+        if (!identity.allowInterruptions && isSpeakingNow()) return;
+        const run = () => {
+          if (!convActiveRef.current) activateVedaImmediately(followOn);
+          else if (followOn) enqueueRuntimeUtterance(followOn);
+          else activateVedaImmediately(undefined);
+        };
+        // Her name alone (well under a second of audio) is too short to tell voices apart
+        // reliably, so a bare wake only opens her and listens; everything that DOES something
+        // is checked against the recorded voice. In standard access the check never blocks:
+        // it only tells Veda who is speaking (and is skipped when no voice is learnt).
+        if (!followOn) run();
+        else void assertSpeakerForVoice().then((ok) => {
+          if (!ok) { rejectVoice(); return; }
+          setVoiceNotice(null);
+          run();
+        });
       },
       onUtterance: (text) => {
-        if (convActiveRef.current) enqueueRuntimeUtterance(text);
-        else activateVedaImmediately(text);
+        const run = () => {
+          if (convActiveRef.current) enqueueRuntimeUtterance(text);
+          else activateVedaImmediately(text);
+        };
+        void assertSpeakerForVoice().then((ok) => {
+          if (!ok) { rejectVoice(); return; }
+          setVoiceNotice(null);
+          run();
+        });
       },
       onError: (code, message) => {
         setWakeError(code);
@@ -4820,14 +5364,26 @@ export function AgentPanel() {
   }, [activateVedaImmediately, enqueueRuntimeUtterance]);
 
   useEffect(() => {
-    if (!handsFree || !wakeSupported) {
+    const listeningOn = handsFree && wakeSupported && getAssistantIdentity().continuousListening;
+    if (!listeningOn) {
       if (!convActiveRef.current) stopVoiceRuntime();
       return;
     }
     if (!convActiveRef.current && !panelListening) {
       startVoiceRuntime({ session: false });
     }
-  }, [handsFree, wakeSupported, panelListening, convState]);
+  }, [handsFree, wakeSupported, panelListening, convState, assistantName]);
+
+  // Settings is recording voice samples / testing the wake word: end any conversation so nothing
+  // said there becomes a command (the runtime itself stays quiet until the hold is released).
+  useEffect(() => {
+    const onHold = (e: Event) => {
+      if (!(e as CustomEvent).detail?.hold) return;
+      if (convActiveRef.current || panelListening) stopConversation();
+    };
+    window.addEventListener("veda-mic-hold", onHold);
+    return () => window.removeEventListener("veda-mic-hold", onHold);
+  }, [panelListening, stopConversation]);
 
   const toggleHandsFree = useCallback(() => {
     const next = !handsFree;
@@ -4841,6 +5397,12 @@ export function AgentPanel() {
       startVoiceRuntime({ session: false });
     }
   }, [handsFree, stopConversation]);
+
+  // The greeting follows the company's assistant name, which loads after sign-in: cache the
+  // voice for the current one (panel open or not) so waking answers at once.
+  useEffect(() => {
+    void prepareWakeGreeting(greeting);
+  }, [greeting]);
 
   // Focus + warm-up + unlock attempt when panel opened
   useEffect(() => {
@@ -4856,7 +5418,7 @@ export function AgentPanel() {
       if (!cancelled) {
         setVoiceGettingReady(false);
         if (!warm.agent && !warm.tts) {
-          setVoiceNotice("Veda services are slow to respond — answers may take a moment");
+          setVoiceNotice(`${getAssistantName()} services are slow to respond — answers may take a moment`);
         }
       }
     })();
@@ -4971,7 +5533,7 @@ export function AgentPanel() {
 
   const handleNavigate = useCallback((path: string, prefill: any, reason: string, key?: string) => {
     const entry = key ? findNavByKey(key) : undefined;
-    const normalized = entry ? entry.path : normalizeNavPath(path);
+    const normalized = resolveAccessiblePath(entry ? entry.path : normalizeNavPath(path), hasModuleAccess);
     const access = checkPathAccess(normalized, hasModuleAccess);
     if (!access.allowed) {
       const deniedMsg = `You don't have access to ${access.label || "that module"}.`;
@@ -4990,7 +5552,7 @@ export function AgentPanel() {
       guidedDocRef.current = null;
       guidedFormPathRef.current = null;
     }
-    const label = entry?.label || PATH_LABELS[normalized] || reason || normalized.split("/").filter(Boolean).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
+    const label = entry?.label || PATH_LABELS[normalized] || catalogLabelForPath(normalized) || reason || normalized.split("/").filter(Boolean).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
     setMessages(p => p.map(m =>
       m.role === "assistant" && !m.complete
         ? { ...m, navigated: { path: normalized, label } }
@@ -5068,7 +5630,8 @@ export function AgentPanel() {
       if (serverPath) {
         // Already on that page (e.g. the Employees list): navigating to the same URL doesn't
         // remount it, so a queued action would never run. Run it on the live page instead.
-        if (entity === "employees" && window.location.pathname === serverPath
+        if ((entity === "employees" || entity === "customers" || entity === "vendors")
+          && window.location.pathname === serverPath
           && executeVedaRecordAction({ entity, id: ev.id, mode, name: ev.name })) {
           return;
         }
@@ -5123,6 +5686,44 @@ export function AgentPanel() {
     }
     setMessages(p => p.map(m => m.id === msgId ? { ...m, navigated: { path: target.path, label: target.label } } : m));
   }, [handleRecordEvent, navigate]);
+
+  /**
+   * One record follow-up answered by the server from the verified record (see isServerRecordTurn).
+   * Streams into message `aid`; returns the reply text ("" on failure).
+   */
+  const fetchServerRecordTurn = useCallback(async (
+    history: { role: string; content: string }[],
+    text: string,
+    aid: string,
+    voice: boolean,
+    signal: AbortSignal,
+  ): Promise<string> => {
+    let full = "";
+    try {
+      await streamChat(
+        [...history, { role: "user", content: text }],
+        memory,
+        (chunk) => {
+          full += chunk;
+          setMessages(p => p.map(m => m.id === aid ? { ...m, content: full } : m));
+        },
+        (tool) => setMessages(p => p.map(m => m.id === aid ? { ...m, toolCalls: [...(m.toolCalls ?? []), tool] } : m)),
+        (path, prefill, reason) => handleNavigate(path, prefill, reason),
+        signal,
+        dispatchFill,
+        (action) => queueVedaFormAction(action),
+        handleDocumentUpdated,
+        undefined,
+        resolveAgentPath(),
+        selectedCompany?.id,
+        handleUiEvent,
+        (ev) => ev.type === "show" ? showOnScreen(ev, aid, voice) : handleRecordEvent(ev, aid),
+      );
+    } catch (err) {
+      if ((err as any)?.name !== "AbortError") console.warn("[veda] record follow-up failed", err);
+    }
+    return full.trim();
+  }, [memory, handleNavigate, dispatchFill, handleDocumentUpdated, resolveAgentPath, selectedCompany?.id, handleUiEvent, showOnScreen, handleRecordEvent]);
 
   const tryUiControlOrPicker = useCallback(async (transcript: string, fromVoice = false): Promise<boolean> => {
     const trimmed = transcript.trim();
@@ -5199,6 +5800,98 @@ export function AgentPanel() {
 
     return false;
   }, [dictationMode, handsFree, resolveAgentPath]);
+
+  /**
+   * A tab inside a page: "open AI assistant", "open settings email", "AI assistant settings".
+   * Opens the page on that tab (the tab is part of the address, so it also works when the page is
+   * already open).
+   */
+  const runSectionNav = useCallback((text: string): { handled: boolean; message?: string } => {
+    const identity = getAssistantIdentity();
+    const target = matchSectionCommand(text, {
+      isAdmin,
+      assistantNames: [identity.agentName, ...(identity.aliases || [])],
+    });
+    if (!target) return { handled: false };
+    const access = checkPathAccess(target.path, hasModuleAccess);
+    if (!access.allowed) return { handled: true, message: `You don't have access to ${access.label || target.pageLabel}.` };
+    unlockVedaModules();
+    clearVedaFormFillQueue();
+    guidedEmployeeRef.current = null;
+    guidedSalesOrderRef.current = null;
+    guidedDocRef.current = null;
+    guidedFormPathRef.current = null;
+    pendingNavGroupRef.current = null;
+    navigate(target.href);
+    logNavTrace({ transcript: text, resolver: "page_section", targetPath: target.href, label: target.label });
+    return { handled: true, message: `Opening ${target.label} in ${target.pageLabel}.` };
+  }, [hasModuleAccess, isAdmin, navigate]);
+
+  /**
+   * After opening a page, the rest of the request may name one of its tabs ("open payroll
+   * processing history"): click it once the page has rendered. Returns the tab's name or null.
+   */
+  const openTabAfterNav = useCallback(async (text: string, path: string, signal?: AbortSignal): Promise<string | null> => {
+    const clean = String(path || "").split("?")[0];
+    const entry = NAV_ROUTES.find((r) => r.path === clean);
+    const names = [labelForPath(clean), ...(entry ? [entry.label, ...entry.aliases] : [])];
+    const rest = leftoverAfterPage(text, names);
+    // One or two words only: anything longer is a task for the page, not a tab name.
+    if (!rest || rest.split(" ").length > 3 || /\b(?:create|add|new|make|record|for|with|from|by)\b/.test(rest)) return null;
+    const ok = await waitAndClickTab(rest, 3000, signal);
+    return ok ? rest.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
+  }, []);
+
+  /**
+   * Buttons and pop-ups on the current screen, by voice or text: "pick from vendors", "add account",
+   * "create a new account", "open the form", "click opening balances", and
+   * "open chart of accounts and create a new account" (open the page, then click its button).
+   * Runs before navigation and before a guided answer, so a button command is never typed into a field.
+   */
+  const runScreenAction = useCallback(async (text: string, signal?: AbortSignal): Promise<{ handled: boolean; message?: string }> => {
+    const afterClick = async (act: NonNullable<ReturnType<typeof findScreenAction>>, res: ReturnType<typeof clickControl>) => {
+      if (res.ok && (act.reason === "create" || act.reason === "open-form")) {
+        // A pop-up form opened: the page's own guided questions must not fill it.
+        await new Promise(r => setTimeout(r, 350));
+        if (document.querySelector('[role="dialog"]:not([data-state="closed"])')) {
+          guidedEmployeeRef.current = null;
+          guidedSalesOrderRef.current = null;
+          guidedDocRef.current = null;
+          guidedFormPathRef.current = null;
+        }
+      }
+    };
+    const split = splitOpenThenAct(text);
+    if (split) {
+      const quick = matchQuickNavigate(split.navText);
+      if (!quick || /\/new(?:$|\?)|[?&]vedaNew=1/.test(quick.path)) return { handled: false };
+      const path = resolveAccessiblePath(quick.path, hasModuleAccess);
+      const access = checkPathAccess(path, hasModuleAccess);
+      if (!access.allowed) return { handled: true, message: `You don't have access to ${access.label || "that page"}.` };
+      unlockVedaModules();
+      clearVedaFormFillQueue();
+      guidedEmployeeRef.current = null;
+      guidedSalesOrderRef.current = null;
+      guidedDocRef.current = null;
+      guidedFormPathRef.current = null;
+      pendingNavGroupRef.current = null;
+      const label = labelForPath(path);
+      navigate(normalizeNavPath(path));
+      const act = await waitForScreenAction(split.actText, 6000, signal);
+      if (!act) return { handled: true, message: `Opened ${label}, but I couldn't find a button for "${split.actText}" there.` };
+      const res = clickControl(act.control);
+      await afterClick(act, res);
+      return { handled: true, message: res.ok ? `Opened ${label}. ${screenActionReply(act, res.message)}` : res.message };
+    }
+    let act = findScreenAction(text);
+    // A row matched by name must not hijack a page/menu name ("open payroll" vs a "Payroll Expenses" row).
+    if (act?.reason === "row" && !/\d/.test(act.control.name) && (matchSidebarFolder(text) || matchQuickNavigate(text))) act = null;
+    if (!act) return { handled: false };
+    const res = clickControl(act.control);
+    await afterClick(act, res);
+    logNavTrace({ transcript: text, resolver: "screen_action", label: act.control.name, reason: act.reason, ok: res.ok });
+    return { handled: true, message: res.ok ? screenActionReply(act, res.message) : res.message };
+  }, [hasModuleAccess, navigate]);
 
   const tryStructuredFormFill = useCallback(async (transcript: string): Promise<boolean> => {
     const fields = scanVisibleFormFields();
@@ -5381,7 +6074,7 @@ export function AgentPanel() {
       return;
     }
 
-    if (/\b(?:time\s*sheets?|timeshh?e?e?ts?)\b/i.test(text)) {
+    if (isTimesheetDataQuestion(text)) {
       const msg = "Timesheets aren't stored on the server yet, so I can't look them up";
       setMessages(p => [...p,
         { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
@@ -5391,6 +6084,32 @@ export function AgentPanel() {
       if (fromVoice) await reply(msg);
       else if (handsFree) void speak(msg);
       return;
+    }
+
+    // Record follow-ups ("show me the details", "that customer again", "the currency", "yes, open"):
+    // the server reads the verified record and answers with real data.
+    if (!isGuidedKickoff && !guidedEmployeeRef.current && !guidedSalesOrderRef.current && !guidedDocRef.current
+        && !isGuidedCreatePath(resolveAgentPath())) {
+      const lastAsstRec = [...messages].reverse().find(m => m.role === "assistant" && m.content)?.content || "";
+      if (isServerRecordTurn(text, lastAsstRec, focusRecordRef.current, resolveAgentPath())) {
+        const uid = `u-${Date.now()}`;
+        const aid = `a-${Date.now() + 1}`;
+        setMessages(p => [...p,
+          { id: uid, role: "user", content: text.trim(), fromVoice },
+          { id: aid, role: "assistant", content: "", toolCalls: [] },
+        ]);
+        setInput("");
+        setThinking(true);
+        abortRef.current = new AbortController();
+        const hist = messages.filter(m => m.content).map(m => ({ role: m.role, content: m.content }));
+        const answer = await fetchServerRecordTurn(hist, text.trim(), aid, fromVoice, abortRef.current.signal)
+          || SOFT_CLARIFY;
+        setThinking(false);
+        setMessages(p => p.map(m => m.id === aid ? { ...m, content: answer, complete: true } : m));
+        if (fromVoice) await reply(answer);
+        else if (handsFree) void speak(answer);
+        return;
+      }
     }
 
     // Focus-record follow-ups BEFORE navigation / control matching
@@ -5418,8 +6137,53 @@ export function AgentPanel() {
       }
     }
 
+    // A tab inside a page ("open AI assistant", "open settings email").
+    if (!isGuidedKickoff) {
+      const section = runSectionNav(text.trim());
+      if (section.handled && section.message) {
+        setMessages(p => [...p,
+          { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
+          { id: `a-${Date.now() + 1}`, role: "assistant", content: section.message!, complete: true, toolCalls: ["navigateTo"] },
+        ]);
+        setInput("");
+        if (fromVoice) await reply(section.message);
+        else if (handsFree) void speak(section.message);
+        return;
+      }
+    }
+
+    // Buttons / pop-ups on this screen win over navigation and guided answers.
+    if (!isGuidedKickoff) {
+      const screen = await runScreenAction(text.trim());
+      if (screen.handled && screen.message) {
+        setMessages(p => [...p,
+          { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
+          { id: `a-${Date.now() + 1}`, role: "assistant", content: screen.message!, complete: true, toolCalls: ["clickControl"] },
+        ]);
+        setInput("");
+        if (fromVoice) await reply(screen.message);
+        else if (handsFree) void speak(screen.message);
+        return;
+      }
+    }
+
+    // Sidebar menu: open the dropdown and ask which page (list pages only when asked).
+    const folder = isGuidedKickoff ? null : matchSidebarFolder(text.trim());
+    if (folder) {
+      const folderMsg = openSidebarFolder(folder);
+      setMessages(p => [...p,
+        { id: `u-${Date.now()}`, role: "user", content: text.trim(), fromVoice },
+        { id: `a-${Date.now() + 1}`, role: "assistant", content: folderMsg, complete: true },
+      ]);
+      setInput("");
+      if (fromVoice) await reply(folderMsg);
+      else if (handsFree) void speak(folderMsg);
+      return;
+    }
+
     const quick = isGuidedKickoff ? null : matchQuickNavigate(text.trim());
     if (quick) {
+      quick.path = resolveAccessiblePath(quick.path, hasModuleAccess);
       const access = checkPathAccess(quick.path, hasModuleAccess);
       if (!access.allowed) {
         const deniedMsg = `You don't have access to ${access.label || "that module"}.`;
@@ -5432,7 +6196,7 @@ export function AgentPanel() {
       pendingNavGroupRef.current = null;
       unlockVedaModules();
       const quickPath = quick.path;
-      const label = PATH_LABELS[quickPath] || quickPath;
+      const label = labelForPath(quickPath);
       const rawParty = quick.spokenParty || quick.prefill?.customerName || quick.prefill?.vendorName || quick.prefill?.name;
       const partyHint = rawParty && !looksLikeCreateOrNavPhrase(rawParty) ? rawParty : undefined;
       const uid = Date.now().toString();
@@ -5445,7 +6209,10 @@ export function AgentPanel() {
       let firstAsk = "";
       let firstQuickReplies: GuidedQuickReply[] | undefined;
       if (isEmployee) {
+        // Open the form first: it fills its auto Employee ID (EMP1…) which Veda then reads out instead of asking.
+        navigate(normalizeNavPath(quickPath));
         const session = createGuidedEmployeeSession();
+        await prepareGuidedEmployeeSession(session);
         guidedEmployeeRef.current = session;
         guidedSalesOrderRef.current = null;
         guidedDocRef.current = null;
@@ -5496,7 +6263,7 @@ export function AgentPanel() {
         guidedFormPathRef.current = quickPath;
       }
       const targetQuickPath = normalizeNavPath(quickPath);
-      navigate(targetQuickPath);
+      if (!(isEmployee && window.location.pathname + window.location.search === targetQuickPath)) navigate(targetQuickPath);
       dispatchDirectoryCreateIfNeeded(targetQuickPath);
       const prefill = quick.prefill;
       if (prefill) {
@@ -5509,6 +6276,18 @@ export function AgentPanel() {
 
       // Local guided create already asked the first field above
       if (isEmployee || isSalesOrder || isDocumentCreate) {
+        return;
+      }
+
+      // "open payroll processing history": also open the named tab on that page.
+      if (!/vedaNew=1/.test(quickPath) && !isConversationalFormCreatePath(quickPath) && !isGuidedCreatePath(quickPath)) {
+        const tabName = await openTabAfterNav(text.trim(), quickPath);
+        if (tabName) {
+          const tabMsg = `Opened the ${tabName} tab.`;
+          setMessages(p => [...p, { id: `a-tab-${Date.now()}`, role: "assistant", content: tabMsg, complete: true, toolCalls: ["clickControl"] }]);
+          if (fromVoice) await reply(tabMsg);
+          else if (handsFree) void speak(tabMsg);
+        }
         return;
       }
 
@@ -5581,7 +6360,7 @@ export function AgentPanel() {
         pendingNavGroupRef.current = navRes.group.key;
         const visible = navRes.children.filter(c => !c.module || hasModuleAccess(c.module as any));
         const replyText = visible.length > 0
-          ? `Opened ${navRes.group.label}. Available pages: ${visible.map(c => c.label).join(", ")}. Which page would you like to open?`
+          ? (/\b(?:pages|options|items|what|which|list)\b/i.test(text) ? `${navRes.group.label} has: ${visible.map(c => c.label).join(", ")}. Which page would you like to open?` : `Opened ${navRes.group.label}. Which page would you like to open?`)
           : `You don't have access to any pages in ${navRes.group.label}.`;
         logNavTrace({ transcript: text.trim(), normalized: navRes.normalized, resolver: "group", group: navRes.group.key, location: window.location.pathname });
         setMessages(p => [...p, { id: navUid, role: "user", content: text.trim(), fromVoice }, { id: navAid, role: "assistant", content: replyText, complete: true }]);
@@ -5591,10 +6370,11 @@ export function AgentPanel() {
         return;
       }
       if (navRes.type === "route") {
+        const navEntry = accessibleNavEntry(navRes.entry, Boolean(navRes.isNew), hasModuleAccess);
         pendingNavGroupRef.current = null;
-        if (navRes.entry.module && !hasModuleAccess(navRes.entry.module as any)) {
-          const deniedMsg = `You don't have access to ${navRes.entry.label}.`;
-          logNavTrace({ transcript: text.trim(), normalized: navRes.normalized, resolver: "denied", key: navRes.entry.key });
+        if (navEntry.module && !hasModuleAccess(navEntry.module as any)) {
+          const deniedMsg = `You don't have access to ${navEntry.label}.`;
+          logNavTrace({ transcript: text.trim(), normalized: navRes.normalized, resolver: "denied", key: navEntry.key });
           setMessages(p => [...p, { id: navUid, role: "user", content: text.trim(), fromVoice }, { id: navAid, role: "assistant", content: deniedMsg, complete: true }]);
           setInput("");
           if (fromVoice) await reply(deniedMsg);
@@ -5602,19 +6382,19 @@ export function AgentPanel() {
           return;
         }
         unlockVedaModules();
-        const targetPath = navRes.isNew && navRes.entry.newPath
-          ? navRes.entry.newPath
-          : navRes.isNew && navRes.entry.modalCreateType
-            ? `${navRes.entry.path}?vedaNew=1`
-            : navRes.entry.path;
+        const targetPath = navRes.isNew && navEntry.newPath
+          ? navEntry.newPath
+          : navRes.isNew && navEntry.modalCreateType
+            ? `${navEntry.path}?vedaNew=1`
+            : navEntry.path;
         navigate(targetPath);
-        if (navRes.isNew && (navRes.entry.modalCreateType === "customer" || navRes.entry.modalCreateType === "vendor")) {
-          const modalType = navRes.entry.modalCreateType;
+        if (navRes.isNew && (navEntry.modalCreateType === "customer" || navEntry.modalCreateType === "vendor")) {
+          const modalType = navEntry.modalCreateType;
           window.setTimeout(() => window.dispatchEvent(new CustomEvent("veda:open-directory-form", { detail: { type: modalType, mode: "create" } })), 120);
         }
-        const openMsg = `Opening ${navRes.entry.label}.`;
-        logNavTrace({ transcript: text.trim(), normalized: navRes.normalized, resolver: "route", key: navRes.entry.key, targetPath });
-        setMessages(p => [...p, { id: navUid, role: "user", content: text.trim(), fromVoice }, { id: navAid, role: "assistant", content: openMsg, complete: true, navigated: { path: targetPath, label: navRes.entry.label }, toolCalls: ["navigateTo"] }]);
+        const openMsg = `Opening ${navEntry.label}.`;
+        logNavTrace({ transcript: text.trim(), normalized: navRes.normalized, resolver: "route", key: navEntry.key, targetPath });
+        setMessages(p => [...p, { id: navUid, role: "user", content: text.trim(), fromVoice }, { id: navAid, role: "assistant", content: openMsg, complete: true, navigated: { path: targetPath, label: navEntry.label }, toolCalls: ["navigateTo"] }]);
         setInput("");
         if (fromVoice) await reply(openMsg);
         else if (handsFree) void speak(openMsg);
@@ -5629,7 +6409,7 @@ export function AgentPanel() {
         else if (handsFree) void speak(ambMsg);
         return;
       }
-      if (navRes.type === "none" && looksLikePageNavOnly(text.trim())) {
+      if (navRes.type === "none" && looksLikePageNavOnly(text.trim()) && (focusRecordRef.current || navRes.suggestions.length > 0)) {
         const notFoundMsg = focusRecordRef.current
           ? `Do you want the details of ${focusRecordRef.current.name}?`
           : navRes.suggestions.length > 0
@@ -5706,6 +6486,7 @@ export function AgentPanel() {
     // Start guided employee mode on demand when already on /employees/new
     if (!guidedEmployeeRef.current && /\/employees\/new/.test(agentPath) && /^(?:fill\s+(?:the\s+)?form|guide\s+me|start\s+guided)$/i.test(answerText)) {
       const session = createGuidedEmployeeSession();
+      await prepareGuidedEmployeeSession(session);
       guidedEmployeeRef.current = session;
       const firstAsk = currentEmployeeQuestion(session);
       const firstQr = quickRepliesForCurrentAsk(session);
@@ -5774,6 +6555,7 @@ export function AgentPanel() {
     }
 
     // Local sales-order guided session — continuous ask + live fill, then preview
+    if (guidedSalesOrderRef.current && leavesGuidedForm(answerText)) guidedSalesOrderRef.current = null;
     if (guidedSalesOrderRef.current && /\/sales-orders/.test(agentPath)) {
       const session = guidedSalesOrderRef.current;
       setInput("");
@@ -5795,6 +6577,7 @@ export function AgentPanel() {
     }
 
     // Local document guided session (PQ / PO / invoice / quotation / …)
+    if (guidedDocRef.current && leavesGuidedForm(answerText)) guidedDocRef.current = null;
     if (guidedDocRef.current && isGuidedDocumentCreatePath(agentPath)) {
       const session = guidedDocRef.current;
       setInput("");
@@ -5855,7 +6638,7 @@ export function AgentPanel() {
         cancelSpeech({ bargeIn: true });
         _responseGen.invalidate();
         try { abortRef.current?.abort(); } catch { /* ignore */ }
-        if (command && command !== "stop" && !/^(?:hey\s+)?veda$/i.test(command.trim())) {
+        if (command && command !== "stop" && !isWakeOnlyUtterance(command.trim())) {
           window.setTimeout(() => activateVedaRef.current(command), 60);
         } else if (command !== "stop") {
           // "Veda" / "wait" — stop talking and listen.
@@ -6023,7 +6806,7 @@ export function AgentPanel() {
         else if (handsFree) void speak(firstAsk || msg);
       }
     } finally { isSpeakingRef.current = false; setThinking(false); abortRef.current = null; }
-  }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, tryUiControlOrPicker, handleRecordEvent, showOnScreen]);
+  }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, tryUiControlOrPicker, handleRecordEvent, showOnScreen, fetchServerRecordTurn]);
 
   const send = useCallback(async (text: string, fromVoice = false) => {
     // Sending while Veda is still talking: stop her and take the new message (don't silently ignore Enter).
@@ -6058,11 +6841,18 @@ export function AgentPanel() {
     if (panelListening || convState === "listening") {
       panelListenAbortRef.current?.abort();
       cancelSpeech();
+      // A "Veda" voice conversation shows the same Listening state: the tap ends it too.
+      if (convActiveRef.current) stopConversation();
       setPanelListening(false);
       setConvState("idle");
       setConvText("");
       return;
     }
+    // One microphone owner. The wake-word listener (and any "Veda" conversation) must let go,
+    // or the two recognizers abort each other and the mic sits on "Listening…" hearing nothing.
+    // Wake listening resumes when this mic loop ends (see the runtime effect on panelListening).
+    if (convActiveRef.current) stopConversation();
+    stopVoiceRuntime();
     setVoiceError(null);
     setMicError(false);
     setPanelListening(true);
@@ -6119,6 +6909,8 @@ export function AgentPanel() {
    * Returns false when Veda was not speaking.
    */
   const interruptSpeech = (then: "listen" | "keep"): boolean => {
+    const identity = getAssistantIdentity();
+    if (!identity.allowInterruptions) return false;
     // Only real audio counts; a leftover "speaking" label must not swallow Esc.
     const speakingNow = isSpeakingNow();
     if (!speakingNow) return false;
@@ -6149,7 +6941,19 @@ export function AgentPanel() {
     _browserTtsResolve?.();
   };
   // Clears the screen only; the conversation stays in Veda's memory on the server.
-  const clear = () => { stopAudio(); markHistoryCleared(); setMessages([]); };
+  // New chat: the old conversation moves under "Show earlier messages" — never lost.
+  const clear = () => { stopAudio(); chatHistory.startNewChat(); setMessages([]); };
+  const earlierButton = chatHistory.hasEarlier ? (
+    <div className="flex justify-center mb-3">
+      <button
+        type="button"
+        onClick={() => { void chatHistory.showEarlier(); }}
+        className="text-xs px-3 py-1.5 rounded-full border border-border/70 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+      >
+        Show earlier messages
+      </button>
+    </div>
+  ) : null;
   const close = () => { stopAudio(); setOpen(false); };
 
   const panelInner = (
@@ -6160,7 +6964,7 @@ export function AgentPanel() {
           <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-blue-600 via-indigo-500 to-sky-400 text-white flex items-center justify-center shadow-xs">
             <Sparkles className="h-3.5 w-3.5" />
           </div>
-          <span className="text-sm font-semibold tracking-tight text-foreground">Veda</span>
+          <span className="text-sm font-semibold tracking-tight text-foreground">{assistantName}</span>
         </div>
         <div className="flex items-center gap-1">
           {wakeSupported && (
@@ -6170,7 +6974,7 @@ export function AgentPanel() {
                 wakeError
                   ? "Mic blocked by browser"
                   : handsFree
-                  ? "Hands-free voice ON (say 'Veda')"
+                  ? `Hands-free voice ON (say '${assistantName}')`
                   : "Turn on hands-free voice"
               }
               className={cn(
@@ -6223,6 +7027,7 @@ export function AgentPanel() {
         {!hasMessages ? (
           /* ── Gemini Welcome ── */
           <div className="flex flex-col items-center justify-center min-h-[320px] py-4">
+            {earlierButton}
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-sky-400 text-white flex items-center justify-center shadow-lg shadow-primary/20 mb-3.5">
               <Sparkles className="h-6 w-6" />
             </div>
@@ -6257,6 +7062,7 @@ export function AgentPanel() {
         ) : (
           /* ── Chat thread ── */
           <div className="space-y-4">
+            {earlierButton}
             {messages.map(msg => (
               <div key={msg.id} className={cn(
                 "flex gap-2.5",
@@ -6629,7 +7435,7 @@ export function AgentPanel() {
                 ? "Speaking… type or talk to interrupt"
                 : (panelListening || convState === "listening")
                   ? "Listening… speak then pause"
-                  : "Ask Veda anything…"
+                  : `Ask ${assistantName} anything…`
             }
             rows={1}
             disabled={thinking || panelListening || transcribing}
@@ -6663,7 +7469,7 @@ export function AgentPanel() {
                 <span className="text-[11px] text-destructive">{voiceStateLabel("error")}</span>
               ) : (
                 <span className="text-[11px] text-muted-foreground/70">
-                  {handsFree ? 'Say "Veda" or type' : 'Press Enter to send'}
+                  {handsFree ? `Say "${assistantName}" or type` : "Press Enter to send"}
                 </span>
               )}
             </div>
@@ -6730,7 +7536,7 @@ export function AgentPanel() {
           </div>
         </div>
         <p className="text-[10px] text-muted-foreground/60 text-center mt-1.5">
-          Veda can make mistakes. Verify important financial info.
+          {assistantName} can make mistakes. Verify important financial info.
         </p>
       </div>
     </div>
@@ -6793,7 +7599,7 @@ export function AgentPanel() {
             <aside
               ref={vedaPanelRootRef as any}
               data-veda-panel="true"
-              aria-label="Veda AI Assistant Panel"
+              aria-label={`${assistantName} AI Assistant Panel`}
               style={{ pointerEvents: "auto" }}
               className="relative z-[60] pointer-events-auto flex flex-col w-[320px] sm:w-[350px] xl:w-[370px] h-full min-h-0 max-h-full overflow-hidden shrink-0 border-l border-border bg-card shadow-sm transition-all duration-300"
             >

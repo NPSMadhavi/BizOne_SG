@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { sanitizePageCatalog, extraPagePromptLines } from "../lib/veda-page-catalog.js";
 import express from "express";
 import {
   db, invoicesTable, quotationsTable, customersTable, stockItemsTable,
@@ -18,6 +19,7 @@ import {
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
 import { buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
+import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
 import {
@@ -43,7 +45,9 @@ import {
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
 import { tryDeterministicReadTurn, TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
+import { focusPromptLine, parseFocusHint, resolveFocus, tryRecordFocusTurn } from "../lib/veda-record-focus.js";
 import { isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
+import { speakerContextForTurn, speakerPromptBlock } from "../lib/veda-speaker-context.js";
 import {
   agentEngineSystemAddon,
   classifyIntent,
@@ -80,6 +84,7 @@ import {
   markFormPendingConfirmation,
   type ClientFormSnapshot,
 } from "../lib/veda-form-session.js";
+import { classifyFormUtterance } from "../lib/veda-form-intent.js";
 
 const router: IRouter = Router();
 router.use(express.json({ limit: "50mb" }));
@@ -721,7 +726,7 @@ const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "closeDialog",
-      description: "Close ONLY the top-most open dialog, popup, picker, or drawer (e.g. customer picker). Do NOT leave the form page and do NOT close the Veda panel.",
+      description: "Close ONLY the top-most open dialog, popup, picker, or drawer (e.g. customer picker). Do NOT leave the form page and do NOT close the assistant panel.",
       parameters: { type: "object", properties: {} },
     },
   },
@@ -729,7 +734,7 @@ const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "cancelForm",
-      description: "Leave/cancel the current form page and return to its parent list page (e.g. /invoices/new -> /invoices). Pass confirmedDiscard=true only after the user confirms discarding unsaved changes. NEVER use for 'go back' and NEVER close the Veda panel.",
+      description: "Leave/cancel the current form page and return to its parent list page (e.g. /invoices/new -> /invoices). Pass confirmedDiscard=true only after the user confirms discarding unsaved changes. NEVER use for 'go back' and NEVER close the assistant panel.",
       parameters: {
         type: "object",
         properties: {
@@ -742,7 +747,7 @@ const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "closePanel",
-      description: "Close ONLY the Veda assistant side panel. Use ONLY when the user explicitly names Veda, the panel, the chat, or the assistant (e.g. 'close Veda', 'close the panel', 'close chat', 'hide assistant'). NEVER use for 'close the form' or 'cancel'.",
+      description: "Close ONLY the assistant side panel. Use ONLY when the user explicitly names the assistant (by its configured name), the panel, or the chat (e.g. 'close <assistant name>', 'close the panel', 'close chat', 'hide assistant'). NEVER use for 'close the form' or 'cancel'.",
       parameters: { type: "object", properties: {} },
     },
   },
@@ -1341,6 +1346,11 @@ function looksLikeTimesheetsRequest(name: string, args: any, _currentPath?: stri
   return /\btimesheets?\b|\btimeshh/.test(blob);
 }
 
+/** The company's assistant name for audit notes written on its behalf (e.g. stock adjustments). */
+async function assistantNameFor(companyId: number): Promise<string> {
+  try { return (await getCompanyAssistant(companyId)).agentName || "Veda"; } catch { return "Veda"; }
+}
+
 async function executeTool(
   name: string,
   args: any,
@@ -1389,7 +1399,7 @@ async function executeTool(
           tokenOr(purchaseOrdersTable.vendorName, args.query),
         )).orderBy(desc(purchaseOrdersTable.createdAt)).limit(5);
         if (fromPos.length > 0) {
-          const names = [...new Set(fromPos.map(r => r.vendorName).filter(Boolean))];
+          const names = [...new Set(fromPos.map((r: { vendorName?: string | null }) => r.vendorName).filter(Boolean))];
           return {
             message: "No active vendor directory match, but this name appears on purchase orders.",
             knownNames: names,
@@ -1649,7 +1659,7 @@ async function executeTool(
               warehouseId: targetWarehouseId,
               newTotalQty: openingQty,
               userId,
-              reference: "Opening stock (created by Veda)",
+              reference: `Opening stock (created by ${await assistantNameFor(companyId)})`,
             });
           } catch {
             // non-fatal
@@ -1667,7 +1677,7 @@ async function executeTool(
             purchasePrice,
             effectiveDate: ymd,
             sourceType: "item_master",
-            notes: "Opening purchase cost (created by Veda)",
+            notes: `Opening purchase cost (created by ${await assistantNameFor(companyId)})`,
             userId,
             updateMasterPrice: false,
           });
@@ -1754,7 +1764,7 @@ async function executeTool(
               warehouseId: targetWarehouseId,
               newTotalQty: Number(fields.stockQty) || 0,
               userId,
-              reference: "Stock quantity updated by Veda",
+              reference: `Stock quantity updated by ${await assistantNameFor(companyId)}`,
             });
           } catch {
             await db.update(stockItemsTable)
@@ -1778,7 +1788,7 @@ async function executeTool(
             purchasePrice: Number(fields.purchasePrice),
             effectiveDate: ymd,
             sourceType: "item_master",
-            notes: "Cost update by Veda",
+            notes: `Cost update by ${await assistantNameFor(companyId)}`,
             userId,
             updateMasterPrice: false,
           });
@@ -3069,8 +3079,9 @@ Tools:
 ${toolCatalogForPrompt(tools)}`;
 }
 
-function gatewayQaSystemPrompt(): string {
-  return `You are Veda, the BizOne ERP voice & chat assistant. Speak like a helpful human teammate: reply in 1-3 natural, concise plain-text sentences (no markdown, no bullet lists, no JSON, no robotic filler).`;
+function gatewayQaSystemPrompt(assistantName = "Veda"): string {
+  const name = String(assistantName || "Veda").slice(0, 40);
+  return `You are ${name}, the BizOne ERP voice and chat assistant. Speak like a helpful human teammate: reply in 1-3 natural, concise plain-text sentences (no markdown, no bullet lists, no JSON, no robotic filler). If you refer to yourself, use the name ${name}.`;
 }
 
 type GatewayToolCall = {
@@ -3406,10 +3417,38 @@ async function emitExecutedTool(
 
 const _recentChatUtterances = new Map<string, number>();
 
+/**
+ * Only what the user said. The app appends model instructions after a blank line
+ * ("\n\n[CONVERSATIONAL CREATE] …") or wraps the turn ("[The New Asset form is now open … User said: "…"]").
+ * Form-field logic must never read those instructions as the user's words.
+ */
+export function spokenUtterance(text: string): string {
+  const raw = String(text || "");
+  const quoted = raw.match(/User said: "([^"]{1,400})"/);
+  if (/^\s*\[/.test(raw) && quoted) return quoted[1].trim();
+  return raw.split(/\n\s*\n\s*\[/)[0].trim();
+}
+
+/**
+ * One utterance, several requests: return the last one when it is a data question
+ * ("how many / show me / list / what…"). Otherwise the whole utterance.
+ */
+export function lastQuestionClause(text: string): string {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  const parts = t
+    .split(/(?:[?.!]\s+|\s+)(?=(?:(?:and\s+)?(?:can|could|would|will)\s+you\b|(?:and\s+)?(?:please\s+)?(?:show\s+me|tell\s+me|how\s+many|list)\b))/i)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return t;
+  const last = parts[parts.length - 1].replace(/^and\s+/i, "");
+  return /\b(?:how\s+many|number\s+of|count|list|show\s+me|what|which|who)\b/i.test(last) ? last : t;
+}
+
 router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
 
   const { messages, memory, currentPath, selectedCompanyId, formContext, screenContext, formSnapshot, agentSessionId, requestId: bodyRequestId } = req.body;
+  const pageCatalog = sanitizePageCatalog(req.body?.pageCatalog);
   const companyId = req.session.companyId;
   if (selectedCompanyId != null && Number(selectedCompanyId) !== companyId) {
     res.status(403).json({ error: "Company selection changed. Refresh the page." });
@@ -3438,7 +3477,17 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const writeShow = () => {
     if (show && !screenMoved) res.write(`data: ${JSON.stringify({type:"show", ...show})}\n\n`);
   };
-  const question = String([...messages].reverse().find(m=>m?.role==="user")?.content || "");
+  // The company's own assistant name (Settings → AI Assistant). Loaded once, before any fast path.
+  let assistantConfig: Pick<AssistantConfig, "agentName" | "aliases"> = { agentName: "Veda", aliases: [] };
+  try {
+    const cfg = await getCompanyAssistant(companyId);
+    assistantConfig = { agentName: cfg.agentName || "Veda", aliases: cfg.aliases || [] };
+  } catch { /* keep the default name */ }
+  const assistantName = assistantConfig.agentName;
+  // What the user typed/said, kept as-is for memory and the model.
+  const rawQuestion = String([...messages].reverse().find(m=>m?.role==="user")?.content || "");
+  // For the built-in command matchers: "Nova, show customers" / "close Nova" read like the built-in wake word.
+  const question = canonicalAssistantText(rawQuestion, assistantConfig);
   const turnId = String(bodyRequestId || req.headers["x-request-id"] || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   let _doneSent = false;
   const emitDoneOnce = () => {
@@ -3464,7 +3513,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       userId,
       sessionId: String(agentSessionId || ""),
       kind: "turn",
-      user: question.slice(0, 4000),
+      user: rawQuestion.slice(0, 4000),
       assistant: String(assistantText || "").slice(0, 8000),
       tools,
       path: String(currentPath || ""),
@@ -3505,12 +3554,33 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       return;
     }
   }
+  // The record the conversation is about: the panel's hint, re-read with company + access checks.
+  const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
+  const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw) ? verifiedFocusRaw : null;
+  const focusTurn = await tryRecordFocusTurn(
+    lastQuestionClause(spokenUtterance(question)), viewer, messages, verifiedFocusRaw,
+  ).catch((err) => {
+    req.log?.warn?.({ err: err?.message }, "[veda-record-focus] failed");
+    return null;
+  });
+  if (focusTurn) {
+    if (focusTurn.recordResults) {
+      res.write(`data: ${JSON.stringify({ type: "record_results", ...focusTurn.recordResults })}\n\n`);
+    }
+    if (focusTurn.openRecord) {
+      res.write(`data: ${JSON.stringify({ type: "open_record", ...focusTurn.openRecord, txnMode: null })}\n\n`);
+      screenMoved = true;
+    }
+    return sendAnswer(focusTurn.text, focusTurn.tools);
+  }
   const cardAnswer = await answerCardQuestion(question,viewer,metricRange);
   if (cardAnswer) {
     show = metricPage(cardMetricKey(question) || "total_income");
     return sendAnswer(cardAnswer, ["queryMetric"]);
   }
-  const deterministic = await tryDeterministicReadTurn(question, viewer, messages);
+  // "Can you create an asset… can you show me how many assets we have": answer the newest request.
+  const readQuestion = lastQuestionClause(spokenUtterance(question));
+  const deterministic = await tryDeterministicReadTurn(readQuestion, viewer, messages);
   if (deterministic) {
     if (deterministic.openRecord) {
       // The panel opens the record's dialog (navigating to its page first if needed).
@@ -3529,7 +3599,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     }
     return sendAnswer(deterministic.text, deterministic.tools);
   }
-  const recordAnswer = await answerRecordQuestion(question,viewer);
+  const recordAnswer = await answerRecordQuestion(readQuestion,viewer);
   if (recordAnswer) {
     show = recordAnswer.show;
     return sendAnswer(recordAnswer.text, ["countRecords", "listRecords"]);
@@ -3591,7 +3661,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     snapshot: clientSnap,
     currentPath: String(currentPath || ""),
   });
-  const formUtterance = applyUtteranceToFormSession(activeFormSession, question);
+  const formUtterance = applyUtteranceToFormSession(activeFormSession, spokenUtterance(question));
   if (formUtterance.handled && formUtterance.updatedField && formUtterance.value != null) {
     activeFormSession = formUtterance.session;
     // Emit fill directive so the open BizOne form stays in sync with conversation state
@@ -3624,12 +3694,41 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   }
   const formSessionBlock = formatFormSessionForPrompt(activeFormSession);
 
+  // "Yeah, create this project" / "save it" on an open create form: save now when every required field
+  // is filled (the model tends to ask for optional fields instead); otherwise name what is missing.
+  if (
+    activeFormSession
+    && activeFormSession.fields.length
+    && activeFormSession.mode !== "view"
+    && (() => {
+      const said = classifyFormUtterance(spokenUtterance(question), { fields: [] }).intent;
+      // "yes" right after "shall I save?" is a save too.
+      return said === "SAVE_FORM" || (said === "CONFIRM_ACTION" && activeFormSession!.pendingConfirmation);
+    })()
+  ) {
+    const missing = activeFormSession.missingRequired
+      .map((nm) => activeFormSession!.fields.find((f) => f.name === nm)?.label || nm);
+    let spoken: string;
+    if (!missing.length) {
+      res.write(`data: ${JSON.stringify({ type: "form_action", action: "save", summary: "Save the open form" })}\n\n`);
+      spoken = "Saving it now.";
+    } else {
+      spoken = `Before I save, I still need the ${missing.slice(0, 3).join(", ").toLowerCase()}. What's the ${String(missing[0]).toLowerCase()}?`;
+    }
+    rememberFast(spoken, missing.length ? [] : ["submitCurrentForm"]);
+    await orch.finish(spoken, missing.length ? [] : ["submitCurrentForm"]);
+    res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
+    res.write('data: {"type":"done"}\n\n');
+    res.end();
+    return;
+  }
+
   // Fast conversational correction / field answer while a form is open
   if (
     formUtterance.handled
     && formUtterance.updatedField
     && activeFormSession
-    && !/\b(create|open|show|list|how many|navigate|go to)\b/i.test(question)
+    && !/\b(create|open|show|list|how many|navigate|go to)\b/i.test(spokenUtterance(question))
   ) {
     const fieldMeta = activeFormSession.fields.find((f) => f.name === formUtterance.updatedField);
     const label = fieldMeta?.label || formUtterance.updatedField;
@@ -3668,7 +3767,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       userId,
       sessionId: String(agentSessionId || ""),
       kind: "turn",
-      user: question.slice(0, 4000),
+      user: rawQuestion.slice(0, 4000),
       assistant: String(assistantText || "").slice(0, 8000),
       tools,
       path: String(currentPath || ""),
@@ -3677,7 +3776,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath));
 
-  const systemPrompt = `${vedaOperatingContractBlock()}
+  const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
+  const systemPrompt = `${vedaOperatingContractBlock(assistantName)}
 
 Work within this company's available tools and permissions. Never delete records. Use the previous turn and current form to interpret short answers and corrections. Keep details already supplied. Ask one specific question for missing information or an ambiguous match. Never guess a record or amount. Confirm before saving or sending unless the user explicitly requested that action on the identified record. Report only verified results and explain any blocked step plainly.
 
@@ -3742,8 +3842,16 @@ Current page: ${currentPath || "unknown"}.
   - Customers: /customers
   - Vendors: /vendors
   - Settings: /settings
-  - Dashboard: /dashboard
+  - Dashboard: /dashboard${extraPages ? `
+  Other pages in this app (read from its sidebar, so newly added pages are included; pass these as navigateTo path):
+${extraPages}` : ""}
   Do this in the first tool call — do not only talk about navigating. Do NOT call fillCurrentForm when navigating to a new module.
+  Opening a whole menu (Payroll, Fixed Assets, Taxations, …): say only "Opened <menu>. Which page would you like to open?" — do NOT list its pages unless the user asks what is in it.
+- On an open create form (path ends in /new), "create it", "create this project", "yes create", "add it", "save it" mean SAVE THIS FORM → call submitCurrentForm. Never navigateTo the same /new page again.
+- When a form answer stops mid-sentence ("code is", "name is", "and"), do not fill it: ask the user to finish that answer.
+- "Open/show <name or ID>" that is not a page name means a RECORD on the page the user is on (currentPath): search that page's module for it (e.g. on /quotations search quotations, on /customers search customers) and navigateTo its details page. Never answer "which page do you mean?" for a record name or number.
+- "Create/add/new <thing>" when BizOne has no page or form for that thing (for example leave requests): say plainly "BizOne doesn't have a <thing> page." and name the closest page if there is one. Never say you created, applied or recorded something unless a tool call actually did it.
+- Only fields marked required (*) must be filled before saving. Never block a save on optional fields and never list every empty optional field; at most offer "anything else to add?".
 
 ### Listing / filtering by status (critical)
 - When the user asks to "show", "list", or "filter" by status (confirmed/draft/sent/paid/etc.), ALWAYS: (1) call the matching search* tool with status=... and empty query, then (2) navigateTo the listPath with ?status=... so the table itself filters. Do NOT add status filter chips in the UI — filtering is Veda-driven via the URL only.
@@ -3765,7 +3873,7 @@ Current page: ${currentPath || "unknown"}.
 
 ### Opening profiles / records (no confirmation loop)
 - "open/view/show/display the profile/details/payroll" for a person/record already found, or "yes" after you offered to open → call openRecord(entity, id, mode="view") immediately. For payroll records/details, use entity="payroll". Do NOT ask again, and do NOT list department mates instead.
-- Never claim "I cannot open a payroll record directly" or that a module lacks an open form — Veda has full access to open payroll, employee, customer, vendor, and document records/dialogs via openRecord and openForm.
+- Never claim "I cannot open a payroll record directly" or that a module lacks an open form — ${assistantName} has full access to open payroll, employee, customer, vendor, and document records/dialogs via openRecord and openForm.
 - First request like "view Madhavi's profile": searchEmployees → if 1 clear match, openRecord right away; if 2+, list them once and wait for which one — then open on the next turn.
 - Never answer a profile-open request by asking another clarifying question when you already named one person.
 
@@ -3896,7 +4004,8 @@ Today: ${today}.${memoryBlock}`;
     allowedTools: any[],
     memoryBlock: string,
   ): string {
-    return `You are Veda, the BizOne ERP assistant for company ID ${companyId}. Today: ${today}. Current page: ${currentPath || "unknown"}.
+    return `You are ${assistantName}, the BizOne ERP assistant for company ID ${companyId}. Today: ${today}. Current page: ${currentPath || "unknown"}.
+The user addresses you as ${assistantName}.
 Work within this company's available tools and permissions. Never delete records. Use the previous turn and current form to interpret short answers and corrections. Keep details already supplied. Ask one specific question for missing information or an ambiguous match. Never guess a record or amount. Confirm before saving or sending unless the user explicitly requested that action on the identified record. Report only verified results and explain any blocked step plainly.
 Speak like a natural human teammate: reply in 1-3 concise plain-text sentences (no markdown, no bullet lists, no robotic filler).
 
@@ -3940,21 +4049,26 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
     : "";
   const liveCtxPrompt = `${buildVedaSystemPrompt({
     companyId,
+    assistantName,
     userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
     currentPath: String(currentPath || ""),
     openForm: formContext || null,
     screenContext: screenContext || null,
     today,
     timezone: "Asia/Singapore",
-  })}${formSessionBlock}`;
-  const gatewaySystem = assistant.gateway
+  })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`;
+  // Who is speaking (voice turns only): from the server-side voice check, never from the browser.
+  const speakerContext = speakerContextForTurn(req.session?.vedaSpeakerCheck, req.body?.speakerCheckId, Number(userId));
+  const speakerLine = speakerPromptBlock(speakerContext);
+  const gatewaySystemBase = assistant.gateway
     ? clipSystemPrompt(
       gatewayNeedsTools
-        ? `${liveCtxPrompt}\n\n${gatewayCompactSystemPrompt(companyId, String(currentPath || ""), today, toolsForTurn, memoryBlock)}${formCtxLine}\n- For "go back" / "back", ALWAYS call goBack() — NEVER closeDialog, cancelForm, or closePanel.\n- Use closeDialog for popups/pickers, cancelForm for leaving a form page, and closePanel ONLY when the user names Veda/panel/chat.\n- NEVER mention tool names, JSON, or arguments in your reply to the user.`
-        : gatewayQaSystemPrompt(),
+        ? `${liveCtxPrompt}\n\n${gatewayCompactSystemPrompt(companyId, String(currentPath || ""), today, toolsForTurn, memoryBlock)}${formCtxLine}\n- For "go back" / "back", ALWAYS call goBack() — NEVER closeDialog, cancelForm, or closePanel.\n- Use closeDialog for popups/pickers, cancelForm for leaving a form page, and closePanel ONLY when the user names ${assistantName}, the panel, or chat.\n- NEVER mention tool names, JSON, or arguments in your reply to the user.`
+        : gatewayQaSystemPrompt(assistantName),
       12_000,
     )
     : `${liveCtxPrompt}\n\n${systemPrompt}`;
+  const gatewaySystem = speakerLine ? `${gatewaySystemBase}\n\n${speakerLine}` : gatewaySystemBase;
   const chatMessages: any[] = [
     {
       role: "system",
@@ -3991,7 +4105,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
           const parts = splitGatewayPrompt(chatMessages);
           const agentRes = await runAgentEngine({
             message: parts.message || String(latestUserText),
-            systemPrompt: clipSystemPrompt(`${agentEngineSystemAddon()}\n\n${parts.systemPrompt}`, 16_000),
+            systemPrompt: clipSystemPrompt(`${agentEngineSystemAddon(assistantName)}\n\n${parts.systemPrompt}`, 16_000),
             history,
             sessionId,
             requestId,
@@ -4006,6 +4120,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
               openDialog: req.body?.openDialog || screenContext?.openDialog || null,
               visibleRows: Array.isArray(screenContext?.visibleRows) ? screenContext.visibleRows.slice(0, 50) : [],
               today,
+              ...(speakerContext ? { speaker: speakerContext } : {}),
             },
             tools: toolsForTurn,
           });
@@ -4052,7 +4167,7 @@ You operate EXISTING BizOne pages and forms only. Never generate new React pages
             return;
           }
         } catch (agentErr: any) {
-          req.log?.warn?.({ err: agentErr?.message, code: agentErr?.code, requestId }, "[ai-agent-engine] failed");
+          req.log?.warn?.({ err: agentErr?.message, code: agentErr?.code, requestId }, "[veda-engine] failed");
           if (infra) {
             emittedText = true;
             res.write(`data: ${JSON.stringify({ type: "text", content: publicAgentEngineFailure(agentErr, true), requestId, turnId })}\n\n`);

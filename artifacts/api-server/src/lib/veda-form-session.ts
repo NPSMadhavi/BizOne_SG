@@ -284,7 +284,20 @@ export function applyUtteranceToFormSession(
   if (intent.intent === "CONFIRM_ACTION" || intent.intent === "REJECT_ACTION" || intent.intent === "SAVE_FORM") {
     return { session, handled: false };
   }
-  if (intent.intent === "UNKNOWN_OR_AMBIGUOUS" && intent.clarifyAsk) {
+  // "keep it as it is" / "skip" — leave this field, ask the next missing one.
+  if (intent.intent === "NAVIGATE_FORWARD") {
+    const order = session.fields.map((f) => f.name);
+    const at = Math.max(0, order.indexOf(session.currentField || ""));
+    const nextName = [...order.slice(at + 1), ...order.slice(0, at)]
+      .find((nm) => session.missingRequired.includes(nm) && nm !== session.currentField) || null;
+    const next = { ...session, currentField: nextName, updatedAt: Date.now() };
+    store.set(keyOf(session.companyId, session.userId, session.sessionId), next);
+    const ask = nextName ? nextFormQuestion(next) : "That's everything required. Shall I save?";
+    return { session: next, handled: true, message: `Okay, leaving it as it is. ${ask || ""}`.trim() };
+  }
+  // The low-confidence fallback ("What would you like to change?") is only a guess: let the model answer
+  // instead (e.g. "Create project" right after the New Project form opened).
+  if (intent.intent === "UNKNOWN_OR_AMBIGUOUS" && intent.clarifyAsk && intent.confidence >= 0.65) {
     return { session, handled: true, message: intent.clarifyAsk };
   }
   if (

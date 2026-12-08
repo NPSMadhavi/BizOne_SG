@@ -501,6 +501,7 @@ export type TtsVoiceInfo = {
   voiceId: string;
   languageCode: string;
   engine: string;
+  gender: string;
   available: boolean;
 };
 
@@ -533,6 +534,7 @@ export async function refreshTtsVoicesCache(): Promise<TtsVoiceInfo[]> {
         voiceId: String(row.voice_id || row.id || ""),
         languageCode: mapLanguageCode(String(row.language_code || row.language || "en")),
         engine: String(row.engine || "unknown"),
+        gender: String(row.gender || "").toLowerCase(),
         // Gateway only_available=true still returns available:false rows — require true
         available: row.available === true,
       }))
@@ -567,6 +569,11 @@ export function selectAvailableVoice(language: string, requested?: string): stri
   if (requested) {
     const hit = avail.find((v) => v.voiceId === requested);
     if (hit) return hit.voiceId;
+    // Requested voice is down: another available voice of the same language AND gender
+    // ("en-US-male" → a working male English voice), before any voice of the language.
+    const gender = /-female$/i.test(requested) ? "female" : /-male$/i.test(requested) ? "male" : "";
+    const sameGender = gender && avail.find((v) => v.languageCode === lang && v.gender === gender);
+    if (sameGender) return sameGender.voiceId;
   }
   const byLang = avail.find((v) => v.languageCode === lang);
   return byLang?.voiceId;
