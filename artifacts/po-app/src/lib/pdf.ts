@@ -1651,14 +1651,13 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   const qtBillingOtRate = Number(String(qtBillingRates[1]?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
 
   const qtIsManpower = !!(
-    (qtMd && typeof qtMd === "object" && (
-      qtMd.source || qtMd.otSupplierRate || qtMd.customerRate || qtMd.supplierRate || qtMd.weekdayOtRate
+    qtMd && typeof qtMd === "object" && (
+      qtMd.otSupplierRate || qtMd.customerRate || qtMd.supplierRate || qtMd.weekdayOtRate
+      || qtMd.designation || qtMd.workerNames || qtMd.employeeNames
       || qtBillingNormalRate > 0 || qtBillingOtRate > 0 || qtBillingRates.length > 0
-    )) ||
-    String((qt as any).qtNumber || "").startsWith("PQ") ||
-    String((qt as any).poNumber || "").startsWith("PO") ||
-    String((qt as any).soNumber || "").startsWith("SO") ||
-    (Array.isArray(qt.items) && qt.items.some((it: any) => it.uom?.toLowerCase?.() === "hourly" || /hour/i.test(it.uom || "")))
+      || (qtMd.source === "supplier" && (qtMd.workers || qtMd.hours || qtMd.billingType))
+      || qtMd.source === "customer"
+    )
   );
 
   const qtGstFallback =
@@ -4164,6 +4163,15 @@ export async function generateDebitNote_PDF(
     return row;
   });
 
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const docDiscount = Number(dn.discountAmount) || 0;
+  const dnTotalsRows = 3 + (docDiscount > 0 ? 1 : 0);
+  const dnBoxH = dnTotalsRows * 7 + 10;
+  const dnNotesH = dn.notes
+    ? 10 + doc.splitTextToSize(String(dn.notes), marginRight - marginLeft - 20).length * 4.5
+    : 0;
+  const dnCombinedH = Math.max(dnBoxH, dnNotesH);
+
   (doc as any).autoTable({
     startY: tableStartY,
     head: [headers],
@@ -4172,42 +4180,52 @@ export async function generateDebitNote_PDF(
     headStyles: { fillColor: [234, 88, 12], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5 },
     bodyStyles: { fontSize: 9 },
     alternateRowStyles: { fillColor: [255, 247, 237] },
-    margin: { left: marginLeft, right: 14, bottom: 40 },
+    margin: { left: marginLeft, right: 14, bottom: FOOTER_RESERVE + dnCombinedH + 8 },
     didDrawPage: () => {},
   });
 
-  const afterTable = (doc as any).lastAutoTable.finalY + 8;
-  const docDiscount = Number(dn.discountAmount) || 0;
-  const valueX = marginRight;
-  const labelX = marginRight - 35;
-  let ty = afterTable;
+  const dnFinalY = (doc as any).lastAutoTable.finalY;
+  let dnTotalsOnNewPage = false;
+  if (dnFinalY + 12 + dnCombinedH + FOOTER_RESERVE > pageHeight) {
+    doc.addPage();
+    dnTotalsOnNewPage = true;
+  }
+  const labelX = 146;
+  const valueX = marginRight - 4;
+  const dnPinnedY = pageHeight - FOOTER_RESERVE - dnCombinedH - 4;
+  const totalsY = dnTotalsOnNewPage ? 20 : Math.max(dnFinalY + 12, dnPinnedY);
 
+  doc.setFillColor(255, 247, 237);
+  doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, dnBoxH, 2, 2, "F");
+
+  let ty = totalsY;
   doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
-  doc.text("Subtotal:", labelX, ty, { align: "right" });
+  doc.text("Subtotal:", labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.subtotal), valueX, ty, { align: "right" });
   ty += 7;
   if (docDiscount > 0) {
-    doc.text("Discount:", labelX, ty, { align: "right" });
-    doc.text(`- ${fmtMoney(dnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(180, 0, 0);
+    doc.text("Discount:", labelX, ty);
+    doc.text(`-${fmtMoney(dnCurrency, docDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(80, 80, 80);
     ty += 7;
   }
-  doc.text(`GST (${Number(dn.taxRate).toFixed(1)}%):`, labelX, ty, { align: "right" });
+  doc.text(`GST (${Number(dn.taxRate).toFixed(1)}%):`, labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.tax), valueX, ty, { align: "right" });
-  ty += 2;
-  doc.setDrawColor(234, 88, 12); doc.setLineWidth(0.4);
-  doc.line(labelX - 10, ty, marginRight, ty);
-  ty += 5;
-  doc.setFontSize(11); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(234, 88, 12);
-  doc.text("Debit Total:", labelX, ty, { align: "right" });
+  ty += 3;
+  doc.setDrawColor(234, 88, 12); doc.setLineWidth(0.3);
+  doc.line(labelX, ty, marginRight, ty);
+  ty += 7;
+  doc.setFontSize(9.5); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(234, 88, 12);
+  doc.text("Debit Total:", labelX, ty);
   doc.text(fmtMoney(dnCurrency, dn.totalAmount), valueX, ty, { align: "right" });
 
   if (dn.notes) {
-    ty += 14;
     doc.setFontSize(9); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(80, 80, 80);
-    doc.text("Notes:", marginLeft, ty);
+    doc.text("Notes:", marginLeft, totalsY);
     doc.setFont(PDF_FONT, "normal"); doc.setTextColor(60, 60, 60);
-    const noteLines = doc.splitTextToSize(dn.notes, marginRight - marginLeft - 20);
-    doc.text(noteLines, marginLeft + 18, ty);
+    const noteLines = doc.splitTextToSize(String(dn.notes), 120);
+    doc.text(noteLines, marginLeft, totalsY + 5);
   }
 
   buildDocFooter(doc, "Debit Note");

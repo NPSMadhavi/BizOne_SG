@@ -315,6 +315,7 @@ router.put("/", async (req, res) => {
     pqPrefix, pqCounter, pqSuffix,
     invPrefix, invCounter, invSuffix,
     qtPrefix, qtCounter, qtSuffix,
+    soPrefix, soCounter, soSuffix,
     doPrefix, doCounter, doSuffix,
     grnPrefix, grnCounter, grnSuffix,
     cnPrefix, cnCounter, cnSuffix,
@@ -366,6 +367,9 @@ router.put("/", async (req, res) => {
   if (qtPrefix !== undefined) updateData.qtPrefix = qtPrefix;
   if (qtCounter !== undefined) updateData.qtCounter = Number(qtCounter);
   if (qtSuffix !== undefined) updateData.qtSuffix = qtSuffix;
+  if (soPrefix !== undefined) updateData.soPrefix = soPrefix;
+  if (soCounter !== undefined) updateData.soCounter = Number(soCounter);
+  if (soSuffix !== undefined) updateData.soSuffix = soSuffix;
   if (doPrefix !== undefined) updateData.doPrefix = doPrefix;
   if (doCounter !== undefined) updateData.doCounter = Number(doCounter);
   if (doSuffix !== undefined) updateData.doSuffix = doSuffix;

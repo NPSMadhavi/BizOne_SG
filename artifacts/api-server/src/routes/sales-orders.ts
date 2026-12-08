@@ -361,16 +361,6 @@ router.post("/sales-orders/:id/convert", async (req, res): Promise<void> => {
         createdBy: userId,
       }).returning();
 
-      try {
-        await db.update(salesOrdersTable).set({
-          invId: doc.id,
-          invNumber: doc.invNumber,
-          status: (so as any).doId ? "converted" : "converted_to_invoice",
-        } as any).where(eq(salesOrdersTable.id, id));
-      } catch (linkErr: any) {
-        req.log?.warn?.({ err: linkErr }, "SO convert: failed to store inv link (columns may be missing)");
-      }
-
       // Ensure SO fields landed (handles older DBs / partial column issues)
       if (doc && (!(doc as any).soId || !(doc as any).soNumber)) {
         try {
@@ -385,8 +375,78 @@ router.post("/sales-orders/:id/convert", async (req, res): Promise<void> => {
         }
       }
 
+      // Auto-create a draft Delivery Order alongside the Tax Invoice (same as Convert to DO)
+      let doId: number | null = (so as any).doId ?? null;
+      let doNumber: string | null = (so as any).doNumber ?? null;
+      try {
+        if (doId) {
+          const [existingDo] = await db.select({ id: deliveryOrdersTable.id })
+            .from(deliveryOrdersTable)
+            .where(eq(deliveryOrdersTable.id, doId))
+            .limit(1);
+          if (!existingDo) {
+            doId = null;
+            doNumber = null;
+          }
+        }
+        if (!doId) {
+          doNumber = await nextDocNumber("do", companyId);
+          const doItems = ((so.items as any[]) || [])
+            .filter((item: any) => item.type !== "section")
+            .map((item: any) => ({
+              partNumber: item.partNumber || "",
+              description: item.description || "",
+              qty: item.qty,
+              serialNumbers: item.selectedSerials ? item.selectedSerials.join("\n") : (item.serialNumbers || ""),
+            }));
+          const [doDoc] = await db.insert(deliveryOrdersTable).values({
+            doNumber,
+            companyId,
+            customerName: so.customerName,
+            customerAddress: so.customerAddress ?? null,
+            customerContact: so.customerContact ?? null,
+            issueDate: today,
+            deliveryDate: so.deliveryDate ?? null,
+            paymentTerms: so.paymentTerms ?? null,
+            notes: so.notes ? so.notes : `Created from Sales Order ${so.soNumber}`,
+            items: doItems,
+            isPrivate: so.isPrivate ?? false,
+            status: "draft",
+            soId: so.id,
+            soNumber: so.soNumber,
+            invId: doc.id,
+            invNumber: doc.invNumber,
+            createdBy: userId,
+          }).returning();
+          doId = doDoc.id;
+          doNumber = doDoc.doNumber;
+          logAudit({ req, action: "convert-to-do", entityType: "sales_order", entityId: id, entityLabel: so.soNumber });
+        }
+      } catch (doErr: any) {
+        doId = (so as any).doId ?? null;
+        doNumber = (so as any).doNumber ?? null;
+        req.log?.error?.({ err: doErr }, "SO convert: invoice created but draft DO failed");
+      }
+
+      try {
+        await db.update(salesOrdersTable).set({
+          invId: doc.id,
+          invNumber: doc.invNumber,
+          ...(doId ? { doId, doNumber } : {}),
+          status: doId ? "converted" : "converted_to_invoice",
+        } as any).where(eq(salesOrdersTable.id, id));
+      } catch (linkErr: any) {
+        req.log?.warn?.({ err: linkErr }, "SO convert: failed to store inv/do link (columns may be missing)");
+      }
+
       logAudit({ req, action: "convert-to-invoice", entityType: "sales_order", entityId: id, entityLabel: so.soNumber });
-      res.status(201).json({ type: "tax", id: doc.id, number: doc.invNumber });
+      res.status(201).json({
+        type: "tax",
+        id: doc.id,
+        number: doc.invNumber,
+        doId,
+        doNumber,
+      });
       return;
     }
 

@@ -195,14 +195,32 @@ export async function postPayrollCreatedJE(
       totalCredits += totalCpf;
     }
 
-    // CR 2: Net Pay to Staff Salaries Payable (and absorb any small rounding difference to ensure exact balance)
-    const payableCredit = Math.round((totalDebits - totalCredits) * 100) / 100;
+    // CR 2: only the net pay owed to the employee. Other deductions (advance,
+    // medical, others) are withheld from net pay, so they must not stay on
+    // Staff Salaries Payable or the account shows a balance after salary is paid.
+    const balancedPayable = Math.round((totalDebits - totalCredits) * 100) / 100;
+    const netPayable = Math.round((Number.isFinite(net) && net > 0 ? net : Math.max(0, gross - cpfEmp)) * 100) / 100;
+    const withheld = Math.round((balancedPayable - netPayable) * 100) / 100;
+    let salaryCredit = balancedPayable;
+    if (withheld > 0.005) {
+      const otherAcct = await getAccountByCode(payroll.companyId, "2060");
+      if (otherAcct) {
+        salaryCredit = netPayable;
+        lines.push({
+          journalEntryId: entry.id,
+          accountId: otherAcct.id,
+          description: `${desc} (Other deductions withheld)`,
+          debit: "0.00",
+          credit: withheld.toFixed(2),
+        });
+      }
+    }
     lines.push({
       journalEntryId: entry.id,
       accountId: salariesPayableAcct.id,
       description: `${desc} (Net Salaries Payable)`,
       debit: "0.00",
-      credit: payableCredit.toFixed(2),
+      credit: salaryCredit.toFixed(2),
     });
 
     await db.insert(journalLinesTable).values(lines);
@@ -274,7 +292,73 @@ export async function backfillPayrollJEs(
   if (posted > 0 && log) {
     log.info({ companyId, posted }, "payroll-auto-post: backfilled JEs for payroll records");
   }
+  await reconcilePayrollSalaryPayable(companyId, log);
   return posted;
+}
+
+/**
+ * Move amounts that were credited to Staff Salaries Payable above net pay
+ * onto Other Current Liabilities. Salary payment clears net pay only, so the
+ * extra credit otherwise remains as a false payable balance.
+ */
+export async function reconcilePayrollSalaryPayable(
+  companyId: number,
+  log?: any,
+): Promise<number> {
+  await ensureAccountsSeeded(companyId);
+  const other = await getAccountByCode(companyId, "2060");
+  if (!other) return 0;
+
+  const result = await pool.query(
+    `SELECT je.id AS entry_id, jl.id AS line_id,
+            jl.credit::float8 AS credit, pr.net_pay::float8 AS net_pay
+     FROM journal_entries je
+     JOIN payroll_records pr ON pr.id = je.ref_id AND pr.company_id = je.company_id
+     JOIN journal_lines jl ON jl.journal_entry_id = je.id
+     JOIN accounts a ON a.id = jl.account_id AND a.code = '2040' AND a.company_id = je.company_id
+     WHERE je.company_id = $1
+       AND je.ref_type = 'payroll'
+       AND je.status = 'posted'
+       AND je.reversal_of_id IS NULL
+       AND COALESCE(je.is_deleted, 0) = 0
+       AND COALESCE(jl.debit, 0) = 0
+       AND jl.credit > 0`,
+    [companyId],
+  );
+
+  let fixed = 0;
+  for (const row of result.rows) {
+    const credit = Math.round(Number(row.credit) * 100) / 100;
+    const net = Math.round(Number(row.net_pay) * 100) / 100;
+    const diff = Math.round((credit - net) * 100) / 100;
+    if (!(net > 0) || diff < 0.01) continue;
+
+    await pool.query(`UPDATE journal_lines SET credit = $1 WHERE id = $2`, [net.toFixed(2), row.line_id]);
+    const existing = await pool.query(
+      `SELECT id FROM journal_lines
+       WHERE journal_entry_id = $1 AND account_id = $2 AND COALESCE(debit, 0) = 0 AND credit > 0
+       LIMIT 1`,
+      [row.entry_id, other.id],
+    );
+    if (existing.rows[0]) {
+      await pool.query(
+        `UPDATE journal_lines SET credit = ROUND(credit + $1::numeric, 2) WHERE id = $2`,
+        [diff.toFixed(2), existing.rows[0].id],
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO journal_lines (journal_entry_id, account_id, description, debit, credit)
+         VALUES ($1, $2, $3, 0, $4)`,
+        [row.entry_id, other.id, "Payroll other deductions withheld", diff.toFixed(2)],
+      );
+    }
+    fixed++;
+  }
+
+  if (fixed > 0 && log) {
+    log.info({ companyId, fixed }, "payroll-auto-post: moved salary-payable excess to other liabilities");
+  }
+  return fixed;
 }
 
 

@@ -638,7 +638,7 @@ export default function IncomeExpensesPage() {
           </div>
 
           <p className="text-xs text-gray-400">
-            {dash.transactionCount} ledger line{dash.transactionCount === 1 ? "" : "s"} · GST excluded · Cash↔Bank transfers excluded · CPF employer only as expense
+            {dash.transactionCount} cash & bank ledger line{dash.transactionCount === 1 ? "" : "s"} · Accrual / receivables / payables excluded · GST excluded · Cash↔Bank transfers excluded
           </p>
         </div>
       )}
@@ -675,10 +675,9 @@ export default function IncomeExpensesPage() {
                 <Select value={methodFilter} onValueChange={setMethodFilter}>
                   <SelectTrigger className="h-8 w-36 text-sm"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="all">All Cash & Bank</SelectItem>
                     <SelectItem value="cash">Cash</SelectItem>
                     <SelectItem value="bank">Bank</SelectItem>
-                    <SelectItem value="accrual">Accrual</SelectItem>
                     <SelectItem value="mixed">Mixed</SelectItem>
                   </SelectContent>
                 </Select>
@@ -846,13 +845,13 @@ export default function IncomeExpensesPage() {
                 <p className="text-xs text-gray-500 mb-1">Income</p>
                 <p className="text-xs text-gray-600">Cash <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.cashIncome || 0)}</span></p>
                 <p className="text-xs text-gray-600">Bank <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.bankIncome || 0)}</span></p>
-                <p className="text-xs text-gray-600">Accrual/Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualIncome || 0)}</span></p>
+                <p className="text-xs text-gray-600">Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualIncome || 0)}</span></p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 mb-1">Expenses</p>
                 <p className="text-xs text-gray-600">Cash <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.cashExpense || 0)}</span></p>
                 <p className="text-xs text-gray-600">Bank <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.bankExpense || 0)}</span></p>
-                <p className="text-xs text-gray-600">Accrual/Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualExpense || 0)}</span></p>
+                <p className="text-xs text-gray-600">Mixed <span className="font-mono font-semibold text-gray-900">{fmt(dash.paymentBreakdown?.accrualExpense || 0)}</span></p>
               </div>
               <div>
                 <p className="text-xs text-gray-500 mb-1">Cash & Bank movements</p>

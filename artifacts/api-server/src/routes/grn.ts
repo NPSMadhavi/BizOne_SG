@@ -12,6 +12,7 @@ import {
 import { eq, desc, and, ilike, or, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { adjustWarehouseQuantity, applyMovement, getWarehouseBalance, getDefaultWarehouseId, ensureDefaultWarehouse } from "../lib/inventory-service.js";
+import { qtyPostedByOtherPurchaseDocs } from "../lib/purchase-stock-once.js";
 import { requireWarehouseId } from "../lib/document-stock-sync.js";
 import { softDeleteById } from "../lib/soft-delete.js";
 
@@ -301,8 +302,8 @@ export async function postPurchaseOrderWarehouseStock(params: {
         const partNumber = String(item.partNumber || "").trim();
         if (!partNumber && !stockItemIdHint) continue;
 
-        const desiredQty = toStockQty(item.qty);
-        if (desiredQty <= 0) continue;
+        const lineQty = toStockQty(item.qty);
+        if (lineQty <= 0) continue;
 
         let stockItemId = stockItemIdHint;
         let [stockItem] = stockItemId
@@ -338,6 +339,16 @@ export async function postPurchaseOrderWarehouseStock(params: {
         }
 
         stockItemId = stockItem.id;
+
+        const coveredByGrnOrInvoice = await qtyPostedByOtherPurchaseDocs(
+          tx,
+          companyId,
+          [po.id],
+          stockItemId,
+          ["grn", "vendor_invoice"],
+        );
+        const desiredQty = Math.max(0, lineQty - coveredByGrnOrInvoice);
+        if (desiredQty <= 0.0005) continue;
 
         let warehouseId = Number(item.warehouseId) > 0 ? Number(item.warehouseId) : undefined;
         if (!warehouseId && item.warehouseName) {
@@ -736,6 +747,10 @@ router.post("/grn/:id/receive", async (req, res): Promise<void> => {
 
   try {
     const updated = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${companyId}, ${id + 710000})`);
+      const [freshGrn] = await tx.select({ items: grnTable.items }).from(grnTable).where(eq(grnTable.id, id));
+      const lockedPrev = ((freshGrn?.items as any[]) || prevItems);
+
       let poItems: any[] = [];
       if (existing.poId) {
         const [poRow] = await tx
@@ -750,9 +765,9 @@ router.post("/grn/:id/receive", async (req, res): Promise<void> => {
       for (let idx = 0; idx < items.length; idx++) {
         const item = items[idx];
         if (!item?.received) continue;
-        if (prevItems[idx]?.received) continue;
+        if (lockedPrev[idx]?.received) continue;
         // Already posted into warehouse when PO was confirmed
-        if (item.warehouseStockPosted === true || prevItems[idx]?.warehouseStockPosted === true) continue;
+        if (item.warehouseStockPosted === true || lockedPrev[idx]?.warehouseStockPosted === true) continue;
 
         const partNumber = (item.partNumber || "").trim();
         const isStockItem = item.isStockItem === true || Number(item.stockItemId) > 0;
@@ -963,8 +978,23 @@ router.post("/grn/:id/receive", async (req, res): Promise<void> => {
             .where(eq(stockItemsTable.id, stockItemId));
         }
 
+        // PO confirm and a linked vendor invoice already count as Purchase Qty.
+        // Post only the quantity that is not already in stock.
+        let postQty = addQty;
+        if (existing.poId) {
+          const covered = await qtyPostedByOtherPurchaseDocs(
+            tx,
+            companyId,
+            [Number(existing.poId)],
+            stockItemId,
+            ["purchase_order", "vendor_invoice"],
+          );
+          postQty = Math.max(0, addQty - covered);
+        }
+        if (skipWarehouseIn) postQty = 0;
+
         // STOCK IN to selected warehouse only — never touches another warehouse.
-        if (!skipWarehouseIn) {
+        if (postQty > 0.0005) {
           await applyMovement(tx, {
             companyId,
             warehouseId,
@@ -973,7 +1003,7 @@ router.post("/grn/:id/receive", async (req, res): Promise<void> => {
             documentNumber: existing.grnNumber,
             referenceType: "grn",
             referenceId: id,
-            quantityIn: addQty,
+            quantityIn: postQty,
             reference: existing.vendorName || existing.poNumber,
             userId: req.session.userId,
             username: req.session.username,

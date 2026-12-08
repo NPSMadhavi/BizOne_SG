@@ -21,6 +21,7 @@ import {
   type DocumentStockLine,
 } from "./document-stock-sync.js";
 import { resolveWarehouseId } from "./inventory-service.js";
+import { normalizePoIds, subtractCoveredPurchaseQty } from "./purchase-stock-once.js";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -153,16 +154,23 @@ export async function syncVendorInvoiceStock(params: {
   vendorInvoiceId: number;
   piNumber: string;
   items: ViLine[];
-  /** Deprecated — stock is always posted from Vendor Invoice into Item Master. */
+  /** Deprecated — linked PO / GRN qty is subtracted so the same receipt is not posted twice. */
   skipBecauseOfPo?: boolean;
+  poIds?: unknown;
   userId?: number;
   username?: string;
 }): Promise<void> {
-  // Intentionally ignore skipBecauseOfPo: VI qty must always update warehouse / Item Master.
+  // Linked PO / GRN receipts are removed from the vendor-invoice qty above.
   void params.skipBecauseOfPo;
 
   await db.transaction(async (tx) => {
-    const desiredLines = await collectDesiredLines(tx, params.companyId, params.items);
+    const collected = await collectDesiredLines(tx, params.companyId, params.items);
+    const desiredLines = await subtractCoveredPurchaseQty(
+      tx,
+      params.companyId,
+      normalizePoIds(params.poIds),
+      collected,
+    );
     const previouslyApplied = await loadVendorInvoiceNetReceived(
       tx,
       params.companyId,

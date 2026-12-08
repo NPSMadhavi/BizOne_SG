@@ -248,7 +248,7 @@ export default function AssetDisposalPage() {
             setLocation(`/assets/disposal?assetId=${v}`);
           }}
         >
-          <SelectTrigger className="w-[260px] h-10 rounded-[12px] bg-white border-[#E2E8F0] shadow-sm text-sm text-[#0F172A] font-medium">
+          <SelectTrigger className="w-[260px] h-10 rounded-[12px] border-2 border-[#2563EB] bg-[#EEF4FE] text-sm font-semibold text-[#1E3A8A] shadow-[0_0_0_3px_rgba(37,99,235,0.18)] hover:bg-[#E4EDFD] focus:ring-2 focus:ring-[#2563EB]">
             <SelectValue placeholder="Select asset to dispose" />
           </SelectTrigger>
           <SelectContent>

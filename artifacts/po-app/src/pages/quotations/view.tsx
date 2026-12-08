@@ -122,9 +122,15 @@ export default function QuotationView() {
         qc.invalidateQueries({ queryKey: getGetQuotationQueryKey(id) }),
         qc.invalidateQueries({ queryKey: getListQuotationsQueryKey() }),
         invalidateDocumentList(qc, "invoices"),
+        invalidateDocumentList(qc, "delivery-orders"),
       ]);
 
-      toast({ title: "Tax Invoice Created", description: `${result.number} created successfully` });
+      toast({
+        title: "Tax Invoice Created",
+        description: result.doNumber
+          ? `${result.number} created. Draft Delivery Order ${result.doNumber} also created.`
+          : `${result.number} created successfully`,
+      });
       setLocation(`/invoices/${result.id}/edit`);
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -261,8 +267,6 @@ export default function QuotationView() {
             variant="outline"
             className="gap-2"
             onClick={() => setLocation(`/quotations/${id}/edit`)}
-            disabled={(doc as any).status === "sent"}
-            title={(doc as any).status === "sent" ? "Quotation has been sent — editing is disabled" : undefined}
           >
             <Pencil className="h-4 w-4" />Edit
           </Button>
@@ -458,7 +462,7 @@ export default function QuotationView() {
           currency: (doc as any).currency || "SGD",
           totalAmount: Number(doc.totalAmount) || 0,
         }}
-        onEdit={(doc as any).status === "sent" ? undefined : () => { setPreviewOpen(false); setLocation(`/quotations/${id}/edit`); }}
+        onEdit={() => { setPreviewOpen(false); setLocation(`/quotations/${id}/edit`); }}
         askMarkSentOnClose
         markSentUrl={`/api/quotations/${id}/mark-sent`}
         onMarkAsSentExternal={async () => {

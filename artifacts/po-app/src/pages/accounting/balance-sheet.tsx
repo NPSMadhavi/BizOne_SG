@@ -138,7 +138,7 @@ function Section({
                   />
                 )}
               </span>
-              <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", r.amount < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(r.amount)}</span>
+              <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(r.amount)}</span>
             </div>
             {isExpanded && renderExpandedRow && (
               <div className="bg-slate-50/80 p-3 border-t border-gray-200 animate-in fade-in duration-200">
@@ -151,7 +151,7 @@ function Section({
       {active.length === 0 && <div className="px-5 py-3 text-xs text-gray-300 italic pl-[4.5rem]">No entries</div>}
       <div className={cn("flex items-baseline justify-between px-5 py-3", isGrandTotal ? "bg-gray-900 text-white" : "bg-gray-50 border-t border-gray-200")}>
         <span className={cn("text-xs font-bold uppercase tracking-wider", isGrandTotal ? "text-gray-300" : "text-gray-500")}>{subtotalLabel}</span>
-        <span className={cn("font-mono tabular-nums shrink-0 ml-6", isGrandTotal ? "text-white text-base font-bold" : subtotal < 0 ? "text-red-600 text-sm font-semibold" : "text-gray-900 text-sm font-semibold")}>
+        <span className={cn("font-mono tabular-nums shrink-0 ml-6", isGrandTotal ? "text-white text-base font-bold" : "text-gray-900 text-sm font-semibold")}>
           {fmtAmt(subtotal)}
         </span>
       </div>
@@ -163,7 +163,7 @@ function SubtotalBar({ label, amount }: { label: string; amount: number }) {
   return (
     <div className="flex items-baseline justify-between px-5 py-2.5 bg-gray-100 border-t-2 border-gray-200">
       <span className="text-xs font-bold uppercase tracking-wider text-gray-500">{label}</span>
-      <span className={cn("font-mono text-sm font-semibold tabular-nums ml-6", amount < 0 ? "text-red-600" : "text-gray-900")}>{fmtAmt(amount)}</span>
+      <span className="font-mono text-sm font-semibold tabular-nums ml-6 text-gray-900">{fmtAmt(amount)}</span>
     </div>
   );
 }
@@ -454,8 +454,8 @@ export default function BalanceSheetPage() {
         <>
           <p className="text-xs text-gray-400">As at {fmtDate(data.asOf)} · All amounts in SGD · Accounts with zero balance are hidden.</p>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
               <div className="px-5 py-3 border-b border-gray-200 bg-white">
                 <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Assets</h2>
               </div>
@@ -564,10 +564,12 @@ export default function BalanceSheetPage() {
                 isRowClickable={() => true}
                 renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />}
               />
-              <Section rows={[]} subtotalLabel="Total Assets" subtotal={data.totalAssets} isGrandTotal />
+              <div className="mt-auto">
+                <Section rows={[]} subtotalLabel="Total Assets" subtotal={data.totalAssets} isGrandTotal />
+              </div>
             </div>
 
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
               <div className="px-5 py-3 border-b border-gray-200 bg-white">
                 <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Liabilities &amp; Equity</h2>
               </div>
@@ -892,7 +894,7 @@ export default function BalanceSheetPage() {
                         <span className={cn(open && "text-blue-700 font-medium")}>{e.name}</span>
                         <ChevronDown className={cn("h-3.5 w-3.5 text-gray-400 transition-transform", open && "rotate-180 text-blue-600")} />
                       </span>
-                      <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", e.amount < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(e.amount)}</span>
+                      <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(e.amount)}</span>
                     </div>
                     {open && (
                       <div className="bg-slate-50/80 border-t border-gray-200">
@@ -906,11 +908,11 @@ export default function BalanceSheetPage() {
                 <span className="flex items-baseline gap-3 text-sm text-gray-500 italic">
                   <span className="w-10 shrink-0" />Retained Earnings
                 </span>
-                <span className={cn("font-mono text-sm tabular-nums ml-6 shrink-0", data.retainedEarnings < 0 ? "text-red-600" : "text-gray-800")}>{fmtAmt(data.retainedEarnings)}</span>
+                <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(data.retainedEarnings)}</span>
               </div>
               <SubtotalBar label="Total Equity" amount={data.totalEquity} />
 
-              <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900">
+              <div className="mt-auto flex items-baseline justify-between px-5 py-3 bg-gray-900">
                 <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Liabilities &amp; Equity</span>
                 <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity)}</span>
               </div>

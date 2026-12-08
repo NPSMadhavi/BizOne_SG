@@ -611,7 +611,28 @@ export default function DebitNoteEdit() {
                   </tbody>
                 </table>
               </div>
-              <div className="flex justify-end p-4 border-t border-gray-200">
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <FormField control={form.control} name="notes" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Internal Notes</FormLabel>
+                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+            </CardContent>
+          </Card>
+
+          {attachment.node}
+
+          {/* Totals — bottom, same placement as Tax Invoice / Debit Note preview */}
+          <Card>
+            <CardContent className="p-4">
+              <div className="flex justify-end">
                 <div className="w-72 space-y-2 text-sm">
                   <div className="flex justify-between text-gray-600">
                     <span>Subtotal</span><span className="font-mono">{currency} {fmt(subtotal)}</span>
@@ -631,21 +652,6 @@ export default function DebitNoteEdit() {
               </div>
             </CardContent>
           </Card>
-
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
-            </CardContent>
-          </Card>
-
-          {attachment.node}
 
           <FormStickyActions className="justify-between">
             <div>

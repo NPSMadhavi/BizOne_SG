@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, pool, quotationsTable, invoicesTable, proformaInvoicesTable, vendorInvoicesTable, usersTable, customersTable } from "@workspace/db";
+import { db, pool, quotationsTable, invoicesTable, proformaInvoicesTable, vendorInvoicesTable, usersTable, customersTable, deliveryOrdersTable } from "@workspace/db";
 import { eq, desc, inArray, ilike, and, lt, isNotNull, notInArray, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
@@ -519,8 +519,46 @@ router.post("/quotations/:id/convert", async (req, res): Promise<void> => {
       manpowerDetails: (qt as any).manpowerDetails && typeof (qt as any).manpowerDetails === "object" ? (qt as any).manpowerDetails : null,
       createdBy: userId,
     }).returning();
+
+    // Auto-create a draft Delivery Order linked to the new Tax Invoice
+    let doId: number | null = null;
+    let doNumber: string | null = null;
+    try {
+      doNumber = await nextDocNumber("do", companyId);
+      const doItems = ((qt.items as any[]) || [])
+        .filter((item: any) => item.type !== "section")
+        .map((item: any) => ({
+          partNumber: item.partNumber || "",
+          description: item.description || "",
+          qty: item.qty,
+          serialNumbers: item.selectedSerials ? item.selectedSerials.join("\n") : (item.serialNumbers || ""),
+        }));
+      const [doDoc] = await db.insert(deliveryOrdersTable).values({
+        doNumber,
+        companyId,
+        customerName: qt.customerName,
+        customerAddress: qt.customerAddress ?? null,
+        customerContact: qt.customerContact ?? null,
+        issueDate: today,
+        deliveryDate: qt.deliveryDate ?? null,
+        paymentTerms: qt.paymentTerms ?? null,
+        notes: `Created from Invoice ${doc.invNumber}`,
+        items: doItems,
+        isPrivate: qt.isPrivate ?? false,
+        status: "draft",
+        invId: doc.id,
+        invNumber: doc.invNumber,
+        createdBy: userId,
+      }).returning();
+      doId = doDoc.id;
+      doNumber = doDoc.doNumber;
+      logAudit({ req, action: "convert-to-do", entityType: "quotation", entityId: id, entityLabel: qt.qtNumber });
+    } catch (doErr: any) {
+      req.log?.error?.({ err: doErr }, "Quotation convert: invoice created but draft DO failed");
+    }
+
     logAudit({ req, action: "convert-to-invoice", entityType: "quotation", entityId: id, entityLabel: qt.qtNumber });
-    res.status(201).json({ type: "tax", id: doc.id, number: doc.invNumber });
+    res.status(201).json({ type: "tax", id: doc.id, number: doc.invNumber, doId, doNumber });
   }
 });
 

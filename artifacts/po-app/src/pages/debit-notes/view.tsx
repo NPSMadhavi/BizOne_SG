@@ -222,7 +222,7 @@ export default function DebitNoteView() {
                 <span>GST ({Number(doc.taxRate).toFixed(1)}%)</span><span className="font-mono">{fmt(doc.currency, doc.tax)}</span>
               </div>
               <div className="flex justify-between font-bold text-base border-t pt-2 text-gray-900">
-                <span>Credit Total</span><span className="font-mono">{fmt(doc.currency, doc.totalAmount)}</span>
+                <span>Debit Total</span><span className="font-mono">{fmt(doc.currency, doc.totalAmount)}</span>
               </div>
             </div>
           </div>

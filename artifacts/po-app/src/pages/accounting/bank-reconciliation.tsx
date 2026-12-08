@@ -54,6 +54,7 @@ import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { GST_TREATMENTS, type GstTreatment } from "@/lib/gst-classification";
 
 const VOUCHER_GST_LABELS: Record<string, string> = {
+  select: "SELECT",
   standard_rated: "Standard-Rated (9%)",
   zero_rated: "Zero-Rated (0%)",
   exempt: "Exempt",
@@ -442,7 +443,7 @@ export default function BankReconciliation() {
   const [selectedTxForVoucher, setSelectedTxForVoucher] = useState<BankTransaction | null>(null);
   const [voucherType, setVoucherType] = useState("payment");
   const [ledgerAccount, setLedgerAccount] = useState<string>("");
-  const [voucherGstTreatment, setVoucherGstTreatment] = useState<GstTreatment | string>("out_of_scope");
+  const [voucherGstTreatment, setVoucherGstTreatment] = useState<GstTreatment | string>("select");
   const [voucherDesc, setVoucherDescription] = useState("");
   const [quickMatchDialog, setQuickMatchDialog] = useState<QuickMatchDialogState>({
     open: false,
@@ -2350,8 +2351,8 @@ export default function BankReconciliation() {
     setSelectedTxForVoucher(tx);
     setVoucherType(tx.type === "debit" ? "payment" : "receipt");
     setVoucherDescription(tx.description);
-    // Same GST Treatment options as Expenses — default Out of Scope for bank lines
-    setVoucherGstTreatment("out_of_scope");
+    // Same GST Treatment options as Expenses — start on SELECT so user picks one
+    setVoucherGstTreatment("select");
 
     // Auto select ledger account if possible
     if (tx.description.toLowerCase().includes("charge")) {
@@ -2369,6 +2370,14 @@ export default function BankReconciliation() {
         title: "Missing Information",
         description: "Please select a ledger account and ensure a bank account is selected.",
         variant: "destructive"
+      });
+      return;
+    }
+    if (!voucherGstTreatment || voucherGstTreatment === "select") {
+      toast({
+        title: "GST Treatment required",
+        description: "Please select a GST Treatment before saving.",
+        variant: "destructive",
       });
       return;
     }
@@ -3177,13 +3186,14 @@ export default function BankReconciliation() {
                   <div className="space-y-1.5 min-w-0">
                     <label className="text-xs font-semibold text-slate-700">GST Treatment</label>
                     <Select
-                      value={voucherGstTreatment || "out_of_scope"}
+                      value={voucherGstTreatment || "select"}
                       onValueChange={setVoucherGstTreatment}
                     >
                       <SelectTrigger className="h-9 bg-background">
-                        <SelectValue />
+                        <SelectValue placeholder="SELECT" />
                       </SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="select">SELECT</SelectItem>
                         {GST_TREATMENTS.map((t) => (
                           <SelectItem key={t} value={t}>
                             {VOUCHER_GST_LABELS[t] ?? t}

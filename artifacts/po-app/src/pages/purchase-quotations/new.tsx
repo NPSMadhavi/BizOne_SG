@@ -72,6 +72,32 @@ const schema = z.object({
   items: z.array(itemSchema).default([]),
 });
 
+function blankPurchaseQuotation(isManpower: boolean): z.infer<typeof schema> {
+  return {
+    vendorName: "",
+    vendorAddress: "",
+    vendorContact: "",
+    vendorContactEmail: "",
+    deliveryAddress: "",
+    issueDate: getToday(),
+    deliveryDate: "",
+    paymentTerms: "30 Days Net",
+    notes: "",
+    currency: "SGD",
+    tax: 0,
+    discountAmount: 0,
+    isPrivate: false,
+    manpowerDetails: { ...emptyManpowerDetails, source: "supplier" },
+    items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
+  };
+}
+
+function clearPurchaseQuotationDraft() {
+  sessionStorage.removeItem("bizone_pq_form_draft");
+  sessionStorage.removeItem("bizone_stock_picker_index");
+  sessionStorage.removeItem("bizone_stock_picker_reopen");
+}
+
 export default function PurchaseQuotationNew() {
   const { location, setLocation } = useDocNav();
   const isManpower = location.split("?")[0].startsWith("/manpower/");
@@ -94,37 +120,28 @@ export default function PurchaseQuotationNew() {
 
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: {
-      vendorName: "", vendorAddress: "", vendorContact: "", vendorContactEmail: "",
-      issueDate: getToday(), deliveryDate: "", paymentTerms: "30 Days Net", notes: "",
-      currency: "SGD",
-      tax: 0,
-      discountAmount: 0,
-      isPrivate: false,
-      manpowerDetails: { ...emptyManpowerDetails, source: "supplier" },
-      items: [{ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, itemImage: "" }],
-    },
+    defaultValues: blankPurchaseQuotation(isManpower),
   });
   useVedaFormFill(form);
 
-  // Restore draft when returning from Item Master
+  // A new purchase quotation starts blank. Restore the draft only when coming back from Item Master.
   useEffect(() => {
-    const draft = sessionStorage.getItem("bizone_pq_form_draft");
-    if (draft) {
-      try {
-        form.reset(JSON.parse(draft));
-      } catch {}
-      sessionStorage.removeItem("bizone_pq_form_draft");
-    }
-
-    const reopen = sessionStorage.getItem("bizone_stock_picker_reopen");
     const params = new URLSearchParams(window.location.search);
     const createdCode = params.get("createdStockCode");
-    if (reopen === "true" || createdCode) {
-      sessionStorage.removeItem("bizone_stock_picker_reopen");
+    const reopen = sessionStorage.getItem("bizone_stock_picker_reopen") === "true" || Boolean(createdCode);
+    const draft = sessionStorage.getItem("bizone_pq_form_draft");
+    if (reopen && draft) {
+      try {
+        form.reset(JSON.parse(draft));
+      } catch {
+        form.reset(blankPurchaseQuotation(isManpower));
+      }
       const savedIndex = sessionStorage.getItem("bizone_stock_picker_index");
       setStockPickerIndex(savedIndex != null ? Number(savedIndex) : 0);
+    } else {
+      form.reset(blankPurchaseQuotation(isManpower));
     }
+    clearPurchaseQuotationDraft();
   }, []);
 
   // Save draft whenever stockPickerIndex is selected
@@ -275,6 +292,7 @@ export default function PurchaseQuotationNew() {
           Array.isArray(old) ? [data, ...old.filter((d: any) => d.id !== (data as any)?.id)] : [data],
         );
         await invalidateDocumentList(queryClient, "purchase-quotations");
+        clearPurchaseQuotationDraft();
         setIsSubmitting(false);
         if (openPreview) {
           setSavedDoc(data);
@@ -346,7 +364,7 @@ export default function PurchaseQuotationNew() {
       </div>
 
       <Form {...form}>
-        <form onSubmit={form.handleSubmit((v) => onSubmit(v))} className="space-y-8">
+        <form onSubmit={form.handleSubmit((v) => onSubmit(v))} className="space-y-8" autoComplete="off">
           <Card>
             <CardHeader className="pb-3 flex flex-row items-center justify-between">
               <CardTitle className="text-lg">Currency</CardTitle>

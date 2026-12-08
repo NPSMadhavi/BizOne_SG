@@ -1,7 +1,8 @@
 /**
- * Income & Expenses — derived only from posted journal entries.
- * Does not invent new postings; GST / BS / transfer / capital / loan principal
- * are excluded from income/expense totals per Singapore bookkeeping rules.
+ * Income & Expenses — cash & bank view from posted journal entries.
+ * Only journals that touch Cash or Bank are included (receivables / payables /
+ * depreciation accruals without cash movement are excluded). GST / BS /
+ * transfer / capital / loan principal stay out of income/expense totals.
  */
 import { db, accountsTable, journalEntriesTable, journalLinesTable } from "@workspace/db";
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -208,6 +209,9 @@ export async function buildIncomeExpenseTransactions(
     }
     const paymentMethod: IePaymentMethod =
       hasCash && hasBank ? "mixed" : hasCash ? "cash" : hasBank ? "bank" : "accrual";
+
+    // Cash & Bank report only — skip accrual / AR / AP journals with no cash movement.
+    if (paymentMethod === "accrual") continue;
 
     for (const l of lines) {
       const acct = byId.get(l.accountId);
@@ -451,10 +455,10 @@ export function summarizeTransactions(txns: IeTransaction[]) {
   const paymentBreakdown = {
     cashIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "cash").reduce((s, t) => s + t.incomeAmount, 0)),
     bankIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "bank").reduce((s, t) => s + t.incomeAmount, 0)),
-    accrualIncome: round2(txns.filter((t) => t.transactionType === "income" && (t.paymentMethod === "accrual" || t.paymentMethod === "mixed")).reduce((s, t) => s + t.incomeAmount, 0)),
+    accrualIncome: round2(txns.filter((t) => t.transactionType === "income" && t.paymentMethod === "mixed").reduce((s, t) => s + t.incomeAmount, 0)),
     cashExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "cash").reduce((s, t) => s + t.expenseAmount, 0)),
     bankExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "bank").reduce((s, t) => s + t.expenseAmount, 0)),
-    accrualExpense: round2(txns.filter((t) => t.transactionType === "expense" && (t.paymentMethod === "accrual" || t.paymentMethod === "mixed")).reduce((s, t) => s + t.expenseAmount, 0)),
+    accrualExpense: round2(txns.filter((t) => t.transactionType === "expense" && t.paymentMethod === "mixed").reduce((s, t) => s + t.expenseAmount, 0)),
   };
 
   return {

@@ -163,7 +163,7 @@ function clipGatewayMessage(text: string): string {
 /** Simple chat completion against the Veda gateway. Returns plain text. */
 export async function vedaChat(
   message: string,
-  opts?: { timeoutMs?: number; systemPrompt?: string; think?: boolean },
+  opts?: { timeoutMs?: number; systemPrompt?: string; think?: boolean; retries?: number },
 ): Promise<string> {
   const base = gatewayBase();
   if (!base) {
@@ -244,7 +244,8 @@ export async function vedaChat(
     if (controller.signal.aborted) throw firstErr;
     const status = Number(firstErr?.status || 0);
     const isTransient = !status || status >= 500 || /empty response/i.test(String(firstErr?.message || ""));
-    if (!isTransient) throw firstErr;
+    const retries = opts?.retries ?? 1;
+    if (!isTransient || retries < 1) throw firstErr;
     await new Promise((r) => setTimeout(r, 300));
     return await doRequest();
   }
