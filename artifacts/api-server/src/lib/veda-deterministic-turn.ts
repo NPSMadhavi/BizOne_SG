@@ -2,7 +2,7 @@
  * Deterministic B1/B3 read turns that must not depend on the LLM.
  * Returns a spoken answer + tools + optional navigate/show path.
  */
-import type { AgentAuthContext } from "./agent-rbac.js";
+import { accessDenied, hasModuleAccess, type AgentAuthContext } from "./agent-rbac.js";
 import { canAccessEntity, loadCompanyTxnMode } from "./veda-access.js";
 import {
   getEntity,
@@ -261,6 +261,19 @@ export async function tryDeterministicReadTurn(
 ): Promise<DeterministicTurn | null> {
   const q = cleanUtterance(text);
   if (!q) return null;
+
+  const statement = q.match(/^(?:(?:please|can you|could you)\s+)*(?:open|show|view|go to|navigate to|take me to)(?:\s+me)?\s+(?:the\s+)?(customer|vendor)\s+statements?(?:\s+(?:page|report))?(?:\s+(?:please|now))?[.!?]*$/i);
+  if (statement) {
+    const customer = statement[1].toLowerCase() === "customer";
+    const module = customer ? "accounting_cust_stmt" : "accounting_vendor_stmt";
+    if (!hasModuleAccess(auth, module)) return { text: accessDenied(module).error, tools: [] };
+    return {
+      text: `Opening ${customer ? "Customer" : "Vendor"} Statement.`,
+      tools: ["navigateTo"],
+      path: customer ? "/accounting/customer-statement" : "/accounting/vendor-statement",
+      navigate: true,
+    };
+  }
 
   // Timesheets live in the browser, so only server-side data questions are impossible.
   // UI work ("open/create/fill/save a timesheet") must reach the normal tool loop.

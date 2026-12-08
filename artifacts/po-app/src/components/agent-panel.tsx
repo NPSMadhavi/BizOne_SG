@@ -1097,17 +1097,16 @@ function matchQuickNavigateInner(command: string): (QuickNavResult & { folderRep
     return null;
   }
   if (/\b(inv-|qt-|po-|do-|pi-)\w*\d+/i.test(t)) return null;
-  // "open employee id 164" / "open employee Madhavi" is one record, not the Employees page.
-  if (looksLikeOneRecordOpen(t)) return null;
 
-  // The exact name of a page ("income and expenses reports", "time sheet management") wins over the
-  // keyword rules below. Names come from the sidebar, so pages added later open with no new rule.
+  // Exact page names take precedence over entity-prefixed record names.
   if (!/\b(create|new|add|make|record)\b/.test(t)) {
     const exact = resolveNav(t);
     if (exact.type === "route" && (exact.entry.label.toLowerCase() === exact.normalized || exact.entry.aliases.includes(exact.normalized))) {
       return { path: exact.entry.path };
     }
   }
+  // "open employee id 164" / "open employee Madhavi" is one record, not the Employees page.
+  if (looksLikeOneRecordOpen(t)) return null;
 
   const wantsCreate =
     /\b(create|new|add|make|record)\b/.test(t)

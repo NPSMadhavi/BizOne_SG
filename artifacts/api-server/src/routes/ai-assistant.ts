@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { logAudit } from "../lib/audit.js";
 import {
   deleteSpeaker,
   deleteVoice,
@@ -62,8 +63,6 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
   try {
     config = await getCompanyAssistant(ids.companyId);
   } catch (err: any) {
-    // No assistant database on this server (AI_ASSISTANT_DATABASE_URL unset or unreachable):
-    // the assistant still works with its default name, it just cannot save settings.
     console.error("[ai-assistant] settings unavailable:", err?.message || err);
     res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true });
     return;
@@ -86,7 +85,7 @@ router.put("/ai-assistant", async (req, res): Promise<void> => {
     return;
   }
   const body = req.body || {};
-  const config = await saveCompanyAssistant(ids.companyId, ids.userId, {
+  const config = await saveCompanyAssistant(ids.companyId, {
     agentName: body.agentName,
     wakeWord: typeof body.wakeWord === "string" ? body.wakeWord : undefined,
     aliases: Array.isArray(body.aliases) ? body.aliases : String(body.aliases || "").split(",").map((item: string) => item.trim()).filter(Boolean),
@@ -95,6 +94,7 @@ router.put("/ai-assistant", async (req, res): Promise<void> => {
     continuousListening: body.continuousListening !== false,
     allowInterruptions: body.allowInterruptions !== false,
   });
+  logAudit({ req, action: "update", entityType: "ai_assistant", entityId: ids.companyId, entityLabel: config.agentName });
   res.json(config);
 });
 

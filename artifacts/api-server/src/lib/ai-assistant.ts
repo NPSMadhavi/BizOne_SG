@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import pg from "pg";
+import { companyDbContext, masterPool } from "@workspace/db";
 import { decideVoiceAccess, type VoiceAccessMode } from "./ai-assistant-policy.js";
 import {
   SPEAKER_UNAVAILABLE,
@@ -16,13 +17,12 @@ import {
 import { newSpeakerCheckId, outcomeFromEngine, type SpeakerCheck } from "./veda-speaker-context.js";
 
 /**
- * Assistant settings, voice samples, and speaker profiles live in their own database.
- * Set AI_ASSISTANT_DATABASE_URL. This never writes to DATABASE_URL or a company database.
+ * Voice samples and speaker profiles use the dedicated voice database.
  */
 function assistantDatabaseUrl(): string {
   const explicit = String(process.env.AI_ASSISTANT_DATABASE_URL || "").trim();
   if (!explicit) {
-    throw new Error("AI_ASSISTANT_DATABASE_URL is required. Assistant tables are not stored in the application database.");
+    throw new Error("AI_ASSISTANT_DATABASE_URL is required for voice storage.");
   }
   return explicit;
 }
@@ -30,7 +30,7 @@ function assistantDatabaseUrl(): string {
 let assistantPool: pg.Pool | null = null;
 
 function getAssistantPool(): pg.Pool {
-  if (!assistantPool) assistantPool = new pg.Pool({ connectionString: assistantDatabaseUrl() });
+  if (!assistantPool) assistantPool = new pg.Pool({ connectionString: assistantDatabaseUrl(), connectionTimeoutMillis: 1500 });
   return assistantPool;
 }
 
@@ -78,11 +78,12 @@ export function decryptJson<T>(payload: string): T {
   return JSON.parse(text) as T;
 }
 
-let ready: Promise<void> | null = null;
+const settingsReady = new WeakMap<pg.Pool, Promise<void>>();
 
-export function ensureAiAssistantTables(): Promise<void> {
-  if (!ready) {
-    const pending = getAssistantPool().query(`
+function ensureAssistantSettingsTable(pool: pg.Pool): Promise<void> {
+  const existing = settingsReady.get(pool);
+  if (existing) return existing;
+  const pending = pool.query(`
       CREATE TABLE IF NOT EXISTS company_ai_assistants (
         company_id INTEGER PRIMARY KEY,
         agent_name TEXT NOT NULL DEFAULT 'Veda',
@@ -94,6 +95,19 @@ export function ensureAiAssistantTables(): Promise<void> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE company_ai_assistants ADD COLUMN IF NOT EXISTS wake_word TEXT NOT NULL DEFAULT '';
+  `).then(() => undefined).catch((error: unknown) => {
+    settingsReady.delete(pool);
+    throw error;
+  });
+  settingsReady.set(pool, pending);
+  return pending;
+}
+
+let ready: Promise<void> | null = null;
+
+export function ensureAiAssistantTables(): Promise<void> {
+  if (!ready) {
+    const pending = getAssistantPool().query(`
       CREATE TABLE IF NOT EXISTS ai_speaker_profiles (
         id SERIAL PRIMARY KEY,
         company_id INTEGER NOT NULL,
@@ -188,13 +202,34 @@ export function canonicalAssistantText(raw: string, config: Pick<AssistantConfig
 }
 
 export async function getCompanyAssistant(companyId: number): Promise<AssistantConfig> {
-  await ensureAiAssistantTables();
-  const result = await getAssistantPool().query(`SELECT * FROM company_ai_assistants WHERE company_id = $1`, [companyId]);
-  return result.rows[0] ? asConfig(result.rows[0]) : { ...ASSISTANT_DEFAULTS };
+  const pool = companyDbContext.getStore() ?? masterPool;
+  await ensureAssistantSettingsTable(pool);
+  const select = "SELECT * FROM company_ai_assistants WHERE company_id = $1";
+  const result = await pool.query(select, [companyId]);
+  if (result.rows[0]) return asConfig(result.rows[0]);
+
+  // Copy an existing configuration once when upgrading from dedicated storage.
+  if (process.env.AI_ASSISTANT_DATABASE_URL?.trim()) {
+    const lookup = { text: select, values: [companyId], query_timeout: 1000 };
+    const legacy = await getAssistantPool().query(lookup).catch(() => null);
+    if (legacy?.rows[0]) {
+      const config = asConfig(legacy.rows[0]);
+      const inserted = await pool.query(
+        `INSERT INTO company_ai_assistants
+          (company_id, agent_name, wake_word, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions)
+         VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8)
+         ON CONFLICT (company_id) DO NOTHING RETURNING *`,
+        [companyId, config.agentName, config.wakeWord, JSON.stringify(config.aliases), config.speakingVoice,
+          config.voiceAccessMode, config.continuousListening, config.allowInterruptions],
+      );
+      return asConfig(inserted.rows[0] ?? (await pool.query(select, [companyId])).rows[0]);
+    }
+  }
+  return { ...ASSISTANT_DEFAULTS };
 }
 
-export async function saveCompanyAssistant(companyId: number, userId: number, patch: Partial<AssistantConfig>): Promise<AssistantConfig> {
-  await ensureAiAssistantTables();
+export async function saveCompanyAssistant(companyId: number, patch: Partial<AssistantConfig>): Promise<AssistantConfig> {
+  const pool = companyDbContext.getStore() ?? masterPool;
   const current = await getCompanyAssistant(companyId);
   const next = {
     ...current,
@@ -202,7 +237,7 @@ export async function saveCompanyAssistant(companyId: number, userId: number, pa
     agentName: String(patch.agentName || current.agentName || "Veda").slice(0, 40),
     wakeWord: String(patch.wakeWord ?? current.wakeWord ?? "").replace(/[^\p{L}\p{N} '\-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 60),
   };
-  await getAssistantPool().query(
+  await pool.query(
     `INSERT INTO company_ai_assistants
       (company_id, agent_name, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions, wake_word, updated_at)
      VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,NOW())
@@ -217,7 +252,6 @@ export async function saveCompanyAssistant(companyId: number, userId: number, pa
       updated_at = NOW()`,
     [companyId, next.agentName, JSON.stringify(next.aliases || []), next.speakingVoice || "", next.voiceAccessMode, next.continuousListening, next.allowInterruptions, next.wakeWord],
   );
-  await audit(companyId, userId, "save_config", next.agentName);
   return next;
 }
 
