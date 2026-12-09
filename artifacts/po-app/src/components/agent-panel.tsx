@@ -1703,6 +1703,21 @@ async function waitForClientPath(expected: string, timeoutMs = 2200): Promise<bo
   return false;
 }
 
+/**
+ * A step she has finished while she is still writing her reply ("Opened Organizations & Sites"):
+ * shown in place of "Thinking…" so the page and the chat agree. For a page, its heading once it
+ * has rendered.
+ */
+function announceStepDone(text: string | null, path?: string): void {
+  const send = (t: string) => window.dispatchEvent(new CustomEvent("veda:step-done", { detail: { text: t } }));
+  if (text) { send(text); return; }
+  void (async () => {
+    if (path) await waitForClientPath(path);
+    const screen = await settledScreen(1200, 200);
+    send(screen.title ? `Opened ${screen.title}` : "Opened the page");
+  })();
+}
+
 const _processedSseTurnIds = new Set<string>();
 
 async function streamChat(
@@ -1801,7 +1816,11 @@ async function streamChat(
         if (ev.type === "navigate") {
           onNav(ev.path, ev.prefill, ev.reason || "", ev.key || undefined);
           postVedaUiAck({ action: "navigate", path: ev.path, ok: true, at: Date.now() });
+          announceStepDone(null, String(ev.path || ""));
         }
+        if (ev.type === "open_form") announceStepDone(ev.label ? `Opened ${ev.label}` : null, ev.path ? String(ev.path) : undefined);
+        if (ev.type === "open_record") announceStepDone(ev.name ? `Opened ${ev.name}` : null, ev.path ? String(ev.path) : undefined);
+        if (ev.type === "go_back") announceStepDone(null);
         if (ev.type === "fill_form" && ev.fields) {
           onFill?.(ev.fields);
           postVedaUiAck({ action: "fill_form", fields: Object.keys(ev.fields || {}), ok: true, at: Date.now() });
@@ -2549,6 +2568,8 @@ export function AgentPanel() {
   }, [messages]);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
+  // What she has already done in this turn ("Opened Payroll"), shown instead of "Thinking…".
+  const [stepDone, setStepDone] = useState<string | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const [micError, setMicError] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -2558,6 +2579,14 @@ export function AgentPanel() {
   const shutdownRef = useRef(false);
   // Ambient conversation state machine
   const [convState, setConvState] = useState<ConvState>("idle");
+  const replyPending = thinking || convState === "processing";
+  useEffect(() => {
+    const onStep = (e: Event) => setStepDone(String((e as CustomEvent).detail?.text || "") || null);
+    window.addEventListener("veda:step-done", onStep);
+    return () => window.removeEventListener("veda:step-done", onStep);
+  }, []);
+  // A new turn starts clean; a finished one leaves nothing behind.
+  useEffect(() => { if (!replyPending) setStepDone(null); }, [replyPending]);
   const [convText, setConvTextRaw] = useState("");
   /** Hard block: never put STT / assistant text under the mic while Veda is speaking. */
   const setConvText = useCallback((next: string | ((prev: string) => string)) => {
@@ -4297,8 +4326,18 @@ export function AgentPanel() {
                   <Sparkles className="h-3.5 w-3.5 animate-spin text-white" />
                 </div>
                 <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl rounded-tl-sm bg-muted/40 border border-border/50 text-foreground text-sm">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
-                  <span className="text-xs text-muted-foreground font-medium">Thinking…</span>
+                  {stepDone ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      <span className="text-xs text-foreground font-medium">{stepDone}</span>
+                      <Loader2 className="h-3 w-3 animate-spin text-muted-foreground shrink-0" aria-label="Replying" />
+                    </>
+                  ) : (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+                      <span className="text-xs text-muted-foreground font-medium">Thinking…</span>
+                    </>
+                  )}
                 </div>
               </div>
             )}

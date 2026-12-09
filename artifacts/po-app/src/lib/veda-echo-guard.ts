@@ -79,8 +79,31 @@ export function isRepeatOfRecentSpeech(transcript: string, now = Date.now()): bo
     // Part of her offer said back ("create a new invoice for Acme" after "Shall I create a new
     // invoice for Acme?") is the user answering, and is kept.
     if (run >= Math.max(3, Math.ceil(t.length * 0.8)) && run >= Math.ceil(line.words.length * 0.85)) return true;
+    // The opening of her line, cut off and misheard ("Opened Projects — you're on the
+    // Organizations…" → "open projects you re on the ork"): the mic caught her as she began.
+    if (soundsLikeStartOf(t, line.words)) return true;
   }
   return false;
+}
+
+/**
+ * True when what was heard starts where her line starts and at least 4 words and 75% of it sound
+ * like her opening words in order. Someone answering her does not repeat her first words.
+ */
+function soundsLikeStartOf(heard: string[], line: string[]): boolean {
+  const t = joinContractions(heard);
+  const r = joinContractions(line).slice(0, t.length + 3);
+  if (t.length < 4 || !r.length || !wordsSound(t[0], r[0])) return false;
+  const prev = new Array(r.length + 1).fill(0);
+  for (let i = 1; i <= t.length; i++) {
+    let diag = 0;
+    for (let j = 1; j <= r.length; j++) {
+      const tmp = prev[j];
+      prev[j] = wordsSound(t[i - 1], r[j - 1]) ? diag + 1 : Math.max(prev[j], prev[j - 1]);
+      diag = tmp;
+    }
+  }
+  return prev[r.length] >= 4 && prev[r.length] / t.length >= 0.75;
 }
 
 export function wordOverlapRatio(transcript: string, spoken: string): number {

@@ -42,12 +42,15 @@ function contextFor(c) {
 async function runCase(c) {
   // The engine treats a repeated request_id as a retry and returns the earlier run: keep them unique.
   const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  const trace = { calls: [], text: "", status: "" };
+  // ms: engine time per round, the first call then each tool-result resume (shown with EVAL_TIMING=1).
+  const trace = { calls: [], text: "", status: "", ms: [] };
+  let t0 = Date.now();
   let view = await createAgentRun({
     owner: "eval", message: c.utterance, systemPrompt, context: contextFor(c),
     history: c.history || [], sessionId: `eval-${c.id}-${stamp}`, requestId: `eval-${c.id}-${stamp}`,
     tools, timeoutMs: 120_000,
   });
+  trace.ms.push(Date.now() - t0);
   for (let round = 0; round < 6 && view.status === "awaiting_tool_execution"; round++) {
     const results = [];
     for (const call of view.tool_calls || []) {
@@ -56,11 +59,14 @@ async function runCase(c) {
       const mock = c.mock?.[call.name] ?? (/^(search|find|list|get)/.test(call.name) ? { ok: true, results: [] } : { ok: true });
       results.push({ id: call.id, ok: mock.ok !== false, content: mock });
     }
+    t0 = Date.now();
     view = await continueAgentRun(view.run_id, {
       owner: "eval", pendingId: String(view.pending_id), toolResults: results, requestId: `eval-${c.id}-${stamp}-${round}`,
       timeoutMs: 120_000,
     });
+    trace.ms.push(Date.now() - t0);
   }
+  trace.usage = view.usage;
   for (const a of view.approval_for || []) trace.calls.push({ name: a.name, args: a.arguments || {}, approval: true });
   trace.status = view.status;
   trace.text = String(view.response || view.question || "").trim();
@@ -87,6 +93,7 @@ for (const c of CASES) {
   if (ok) passed += 1;
   const calls = trace ? trace.calls.map((k) => `${k.name}${k.approval ? "(approval)" : ""} ${JSON.stringify(k.args)}`).join(" → ") : "";
   rows.push({ id: c.id, ok, why, calls, text: trace?.text || "" });
+  if (process.env.EVAL_TIMING && trace) console.log(`TIME ${c.id} ms: ${trace.ms.join(" -> ")}${trace.usage ? `  usage: ${JSON.stringify(trace.usage)}` : ""}`);
   console.log(`${ok ? "PASS" : "FAIL"} ${c.id}`);
   console.log(`     said: ${JSON.stringify(c.utterance)} on ${c.path}`);
   console.log(`     tools: ${calls || "(none)"}`);

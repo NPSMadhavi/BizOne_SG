@@ -7,8 +7,11 @@ import {
   classifyEchoDrop,
   ECHO_OVERLAP_WINDOW_MS,
   ECHO_TAIL_MS,
+  clearSpokenLines,
+  isRepeatOfRecentSpeech,
   isWakeOnlyUtterance,
   overlapsSpokenText,
+  rememberSpokenLine,
 } from "../veda-echo-guard.ts";
 import {
   configureAssistantEmit,
@@ -79,7 +82,7 @@ assert.equal(overlapsSpokenText(GENDER_ASK, GENDER_ASK), true);
   );
 }
 
-assert.equal(ECHO_TAIL_MS, 600);
+assert.equal(ECHO_TAIL_MS, 250);
 assert.equal(ECHO_OVERLAP_WINDOW_MS, 15_000);
 
 // Bare wake must never be dropped as echo (even in tail / vs greeting overlap)
@@ -222,6 +225,22 @@ function speakPhase(
   });
   assert.equal(r.spoken, false);
   assert.equal(spoken[0], "Retry hint for gender");
+}
+
+// Tester log: her opening words caught by the mic as she began, cut off and misheard, then sent as
+// a command ("open projects you re on the ork"). Answers that only reuse her words are kept.
+{
+  clearSpokenLines();
+  rememberSpokenLine("Opened Projects — you're on the Organizations & Sites page. What would you like to do?");
+  assert.equal(isRepeatOfRecentSpeech("open projects you re on the ork"), true);
+  assert.equal(isRepeatOfRecentSpeech("opened projects you're on the"), true);
+  assert.equal(isRepeatOfRecentSpeech("open projects please"), false);
+  assert.equal(isRepeatOfRecentSpeech("open projects and show the sites list"), false);
+  assert.equal(isRepeatOfRecentSpeech("can you open the payroll"), false);
+  clearSpokenLines();
+  rememberSpokenLine("Shall I create a new invoice for Acme?");
+  assert.equal(isRepeatOfRecentSpeech("yes create a new invoice for acme"), false);
+  clearSpokenLines();
 }
 
 console.log("veda-echo-guard.test.ts: ALL PASS");
