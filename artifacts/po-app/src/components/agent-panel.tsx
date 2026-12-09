@@ -1827,6 +1827,8 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
   let spokenSoFar = "";
   let bargeCtrl: AbortController | null = null;
   let interruptHandled = false;
+  // Set once the user starts talking over her: resolves after what they said has been handed on.
+  let capture: Promise<void> | null = null;
 
   const startBargeListener = () => {
     if (bargeCtrl || !onInterrupt || !bargeInAllowed(signal)) return;
@@ -1836,12 +1838,15 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     setBargeListenerActive(true);
     ctrl.signal.addEventListener("abort", () => setBargeListenerActive(false), { once: true });
     let cut = false;
+    // Assigned right below, before any speech event can call the cut handler.
+    let handled: Promise<void> | null = null;
     const heardPromise = listenForBargeIn(() => spokenSoFar, ctrl.signal, () => {
       cut = true;
       stopped = true;
+      capture = handled;
       cancelSpeech({ bargeIn: true });
     });
-    void heardPromise.then(async (heard) => {
+    handled = heardPromise.then(async (heard) => {
       // Listener done (interrupt captured or reply over): let the normal listener have the mic.
       setBargeListenerActive(false);
       if (!cut || interruptHandled || signal?.aborted) return;
@@ -1894,6 +1899,12 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     }
     try {
       await queue;
+      // They talked over her: the reply is over only once their words are handed on. The listener
+      // waits for them to finish their sentence, so without this the caller read the interrupt
+      // before it existed and their words were lost (voice conversation went deaf after replies).
+      if (capture) {
+        await Promise.race([capture, new Promise<void>((r) => setTimeout(r, endOfSpeechMs() + 8000))]);
+      }
     } finally {
       _activeSentenceSpeakers.delete(handle);
       // Reply finished: hand the mic back to the normal listener (unless an interrupt is being captured).
