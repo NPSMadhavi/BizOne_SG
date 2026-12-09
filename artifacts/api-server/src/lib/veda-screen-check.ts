@@ -86,7 +86,7 @@ export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): 
     const what = intent.editsForm === "save" ? "Not saved: the form shows errors" : "The form shows errors after filling";
     return {
       confirmed: false,
-      note: `${what}: ${screen.fieldErrors.join("; ")}. Fix these fields with fillCurrentForm using a value the form accepts (for a list, one of the listed options exactly), then save again. Do not ask the user to confirm the save again.`,
+      note: `${what}: ${screen.fieldErrors.join("; ")}. Tell the user plainly what is wrong. Where the right value is clear from what they said, fix it with fillCurrentForm (for a list, one of the listed options exactly); where it is not (a number with too few digits, a missing detail), read back what you heard and ask for that one field. Never invent digits or values. Do not ask the user to confirm the save again.`,
     };
   }
   const wanted = intent.path ? pagePath(intent.path) : "";

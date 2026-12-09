@@ -75,6 +75,14 @@ function visibleFieldErrors(root: ParentNode): string[] {
     if (!out.includes(line)) out.push(line);
     if (out.length >= 8) break;
   }
+  // Error lines under fields whose control does not carry aria-invalid (custom inputs).
+  for (const msg of Array.from(root.querySelectorAll<HTMLElement>("[id$='-form-item-message']"))) {
+    if (out.length >= 8) break;
+    const t = text(msg);
+    if (!t || !visible(msg) || out.some((o) => o.endsWith(t))) continue;
+    const label = text(msg.parentElement?.querySelector("label") || null);
+    out.push(`${label.replace(/\s*\*\s*$/, "") || "field"}: ${t}`.slice(0, 160));
+  }
   for (const alert of Array.from(root.querySelectorAll<HTMLElement>("[role='alert']"))) {
     if (out.length >= 8) break;
     const t = text(alert);
