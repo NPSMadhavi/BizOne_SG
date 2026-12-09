@@ -44,6 +44,28 @@ export function claimsChange(text: string): boolean {
   }
 }
 
+/**
+ * True when the reply announces an action instead of doing it ("I will navigate to Projects",
+ * "Let me open that"). Used only when no tool ran this turn: the model is sent back once to act.
+ * The pattern is config "brain.actionPromisePattern"; without it this check is off.
+ */
+export function promisesAction(text: string): boolean {
+  const pattern = String(getVedaRuntimeConfig().brain?.actionPromisePattern || "").trim();
+  if (!pattern) return false;
+  try {
+    return new RegExp(pattern, "i").test(String(text || ""));
+  } catch {
+    return false;
+  }
+}
+
+/** What the model is told when it announced an action but called no tool. */
+export function actNowMessage(userText: string, reply: string): string {
+  const nudge = String(getVedaRuntimeConfig().brain?.messages?.actNow || "").trim()
+    || "You replied \"{reply}\" but called no tool, so nothing happened. Do it now by calling the right tool, or say plainly that you can't.";
+  return `${userText}\n\n(${nudge.replace("{reply}", reply.slice(0, 200))})`;
+}
+
 function brainMaxRounds(): number {
   const n = Number(getVedaRuntimeConfig().brain?.maxToolRounds);
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : 12;

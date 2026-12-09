@@ -7,6 +7,8 @@ import {
   savePendingBrainRun,
   takePendingBrainRun,
   toolSucceeded,
+  promisesAction,
+  actNowMessage,
   vedaBrainEnabled,
 } from "../veda-brain.ts";
 
@@ -133,6 +135,19 @@ async function main() {
     });
     assert.equal(rounds, 3);
     assert.equal(out.status, "partial");
+  }
+  {
+    // A reply that announces an action is not the action (the tester's "I will navigate to Projects").
+    for (const t of ["I will navigate to the Projects section for you.", "I'll open payroll now.", "Let me take you to invoices."]) {
+      assert.equal(promisesAction(t), true, t);
+    }
+    for (const t of ["I've opened the payroll module for you.", "You're on the Invoices page.",
+      "Could you tell me the project code?", "I will need the employee name first.", "Shall I save it?"]) {
+      assert.equal(promisesAction(t), false, t);
+    }
+    const nudge = actNowMessage("open project", "I will navigate to the Projects section for you.");
+    assert.ok(nudge.startsWith("open project"));
+    assert.ok(nudge.includes("called no tool"));
   }
   console.log("veda-brain tests passed");
 }

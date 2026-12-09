@@ -53,6 +53,8 @@ import {
   brainOwner,
   brainTools,
   claimsChange,
+  promisesAction,
+  actNowMessage,
   driveBrainTurn,
   savePendingBrainRun,
   takePendingBrainRun,
@@ -2531,14 +2533,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // Set when a tool that changes data (not a read or a screen action) succeeded this turn.
         let changedData = false;
         try {
-          const outcome = await driveBrainTurn({
+          const drive = (turnMessage: string, turnRequestId: string, turnPending: typeof pending) => driveBrainTurn({
             owner,
-            message: String(latestUserText),
-            pending,
-            requestId,
+            message: turnMessage,
+            pending: turnPending,
+            requestId: turnRequestId,
             start: () => createAgentRun({
               owner,
-              message: String(latestUserText),
+              message: turnMessage,
               // BizOne knowledge, without the old ask-first contract: the engine asks the user for
               // approval itself when the model calls a tool. Only what is the same on every request goes
               // here, so the engine's model server can cache it with the tools (much faster turns).
@@ -2569,7 +2571,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               ),
               history: engineHistoryFromMessages(messages, 12),
               sessionId,
-              requestId,
+              requestId: turnRequestId,
               liveContext: {
                 companyName: String(req.body?.companyName || screenContext?.companyName || ""),
                 userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
@@ -2615,13 +2617,24 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               return { ok, content };
             },
           });
+          let outcome = await drive(String(latestUserText), requestId, pending);
+          // "I will navigate to Projects" with no tool behind it: nothing happened on screen.
+          // Send the model back once to act (a fresh request id; the engine dedupes by it).
+          if (outcome.kind === "answer" && !executedAnyTool && promisesAction(outcome.text)) {
+            req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
+            outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
+          }
           const asking = outcome.kind === "ask";
-          if (asking) savePendingBrainRun(req.session, outcome.pending);
+          if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking
             ? sanitizeSpokenReply(outcome.text)
             : guardModelText(sanitizeSpokenReply(outcome.text), grounding()) || (executedAnyTool ? brainMessage("doneFallback") : "");
           // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
           const notChanged = brainMessage("notChanged");
+          if (text && notChanged && !executedAnyTool && promisesAction(text)) {
+            req.log?.warn?.({ requestId, text: text.slice(0, 160) }, "[veda-brain] action still only promised");
+            text = notChanged;
+          }
           if (text && notChanged && !changedData && claimsChange(text)) {
             req.log?.warn?.({ requestId, tools: toolsForMemory, text: text.slice(0, 160) }, "[veda-brain] change claimed without a change tool");
             text = notChanged;
