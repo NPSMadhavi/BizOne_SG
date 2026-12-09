@@ -2530,7 +2530,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const sessionId = engineSessionId(companyId, userId, agentSessionId);
         const owner = brainOwner(companyId, userId);
         const pending = takePendingBrainRun(req.session, owner);
-        // Set when a tool that changes data (not a read or a screen action) succeeded this turn.
+        // Set when a tool that acts (changes data or the screen, not a read or memory) succeeded this turn.
         let changedData = false;
         try {
           const drive = (turnMessage: string, turnRequestId: string, turnPending: typeof pending) => driveBrainTurn({
@@ -2620,7 +2620,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           let outcome = await drive(String(latestUserText), requestId, pending);
           // "I will navigate to Projects" with no tool behind it: nothing happened on screen.
           // Send the model back once to act (a fresh request id; the engine dedupes by it).
-          if (outcome.kind === "answer" && !executedAnyTool && promisesAction(outcome.text)) {
+          if (outcome.kind === "answer" && !changedData && promisesAction(outcome.text)) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
           }
@@ -2631,7 +2631,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             : guardModelText(sanitizeSpokenReply(outcome.text), grounding()) || (executedAnyTool ? brainMessage("doneFallback") : "");
           // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
           const notChanged = brainMessage("notChanged");
-          if (text && notChanged && !executedAnyTool && promisesAction(text)) {
+          if (text && notChanged && !changedData && promisesAction(text)) {
             req.log?.warn?.({ requestId, text: text.slice(0, 160) }, "[veda-brain] action still only promised");
             text = notChanged;
           }

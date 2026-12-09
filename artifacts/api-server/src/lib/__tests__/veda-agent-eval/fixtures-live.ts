@@ -40,6 +40,12 @@ const PAYROLL_FORM = [
 
 export const LIVE_DECISION_CASES: LiveCase[] = [
   {
+    id: "open-stock-report-acts",
+    utterance: "open stock report",
+    path: "/dashboard",
+    expect: (t) => t.calls.some((c) => c.name === "navigateTo" || c.name === "openRecord") || asksQuestion(t) || "expected it to open a stock page (or ask which one), not just promise",
+  },
+  {
     id: "open-project-acts",
     utterance: "open project",
     path: "/dashboard",
