@@ -7,6 +7,7 @@ import {
   type VoiceConvState,
 } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
+import { isDanglingFragment, writeSpokenEmails } from "@/lib/veda-voice-text";
 import { matchVoiceControl, logVoiceControl } from "@/lib/voice-controls";
 import {
   installVoiceTimelineGlobals,
@@ -1310,7 +1311,8 @@ function collapseRepeatedWords(text: string): string {
 /** Tidy the transcript (spacing, words heard twice). The words are left as heard: the model
  *  works out mishearings ("cotations", "pairol") from the screen and the conversation. */
 function normalizeVoiceTranscript(raw: string): string {
-  return collapseRepeatedWords(String(raw || "").replace(/\s+/g, " ").trim());
+  // Addresses first: spelled letters ("p r e e m") must not be collapsed as repeated words.
+  return collapseRepeatedWords(writeSpokenEmails(String(raw || "").replace(/\s+/g, " ").trim()));
 }
 
 const ERP_SCORE_WORDS = [
@@ -2977,6 +2979,8 @@ export function AgentPanel() {
       // No command for 10 s → Veda asks once; 10 s more of silence → she says so and shuts down
       // (back to waiting for "Veda"). Any command resets this.
       let idlePrompted = false;
+      // "Open the." cut off before its object: held and joined with what the user says next.
+      let heldFragment = "";
 
       while (convActiveRef.current) {
         if (endAfterSpeech) {
@@ -3006,43 +3010,32 @@ export function AgentPanel() {
           const heard = await waitForCommandOrIdle(ctrl.signal, VEDA_IDLE_MS);
           if (heard === null) {
             if (ctrl.signal.aborted || !convActiveRef.current) break;
+            if (heldFragment) {
+              // Only part of a request came through: ask for the rest once, calmly.
+              const ask = `I only caught "${heldFragment.replace(/[.,!?]+$/, "")}". What did you want?`;
+              heldFragment = "";
+              setMessages(p => [...p, { id: `fragment-${Date.now()}`, role: "assistant", content: ask, complete: true }]);
+              setConvState("speaking");
+              await speakInterruptible(ask);
+              continue;
+            }
             if (!idlePrompted) {
+              // Once per conversation, a light check-in (not after every task, which sounded robotic).
               idlePrompted = true;
               voiceTimelineMark("idle_prompt");
-              const ask = "I'm here. What should I do?";
+              const ask = "Anything else I can help with?";
               setMessages(p => [...p, { id: `idle-${Date.now()}`, role: "assistant", content: ask, complete: true }]);
               setConvState("speaking");
               await speakInterruptible(ask);
               continue;
             }
-            voiceTimelineMark("idle_shutdown");
-            // No wake word in this line: her own voice must not wake her straight back up.
-            const bye = "No command received. Shutting down myself.";
-            setMessages(p => [...p, { id: `idle-off-${Date.now()}`, role: "assistant", content: bye, complete: true }]);
-            setConvState("speaking");
-            setConvText("");
-            // Talking over the goodbye ("Veda", "wait", a command) keeps her awake: the mic is
-            // closed while she speaks, so a plain speak() here swallowed the user's call.
-            // Only where talking over her is allowed and any voice may command her: the capture
-            // below does not run the speaker check (personal / restricted access modes).
-            const identityNow = getAssistantIdentity();
-            const mayCatchCall = identityNow.allowInterruptions && identityNow.voiceAccessMode === "standard";
-            const byeResult = await speakAndMaybeCapture(bye, { signal: ctrl.signal, captureAnswer: mayCatchCall });
-            if (!ctrl.signal.aborted && convActiveRef.current && !byeResult.stop && byeResult.interrupted) {
-              voiceTimelineMark("idle_shutdown_cancelled", { answer: (byeResult.answer || "").slice(0, 40) });
-              idlePrompted = false;
-              const said = String(byeResult.answer || "").trim();
-              const onlyHerName = !said || (matchWakeUtterance(said).hit && !matchWakeUtterance(said).followOn) || isWakeOnlyUtterance(said);
-              if (onlyHerName) {
-                // She was called by name: answer out loud so the user knows she heard.
-                const ack = "I'm listening.";
-                setMessages(p => [...p, { id: `idle-back-${Date.now()}`, role: "assistant", content: ack, complete: true }]);
-                await speakInterruptible(ack);
-              } else {
-                pendingFirst = said;
-              }
-              continue;
-            }
+            // Still quiet: stand by without a word. She keeps listening for her name (the loop
+            // ends and the wake-word listener takes over); nothing is said about shutting down.
+            voiceTimelineMark("idle_standby");
+            setMessages(p => [...p, {
+              id: `idle-standby-${Date.now()}`, role: "assistant", complete: true,
+              content: `Standing by. Say "${getAssistantName()}" when you need me.`,
+            }]);
             break;
           }
           command = heard;
@@ -3092,7 +3085,16 @@ export function AgentPanel() {
           continue;
         }
         lastTranscriptRef.current = { text: command.trim(), at: nowMs };
-        idlePrompted = false;
+        if (heldFragment) {
+          command = `${heldFragment.replace(/[.,!?]+$/, "")} ${command}`;
+          heldFragment = "";
+        } else if (isDanglingFragment(command)) {
+          heldFragment = command;
+          voiceTimelineMark("fragment_held", { text: command.slice(0, 40) });
+          setConvState("listening");
+          setConvText(`${command.replace(/[.,!?]+$/, "")}…`);
+          continue;
+        }
         if (inFlightRef.current) {
           voiceTimelineMark("transcript_dropped", { reason: "in_flight", text: command.slice(0, 80) });
           console.info("[VEDA-DEBUG][LLM-REQ] Skipped concurrent request (inFlightRef active):", command);

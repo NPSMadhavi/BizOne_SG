@@ -1,0 +1,73 @@
+/**
+ * Voice transcripts, made usable before they reach the model:
+ *  - e-mail addresses said aloud or spelled out are written as addresses
+ *    ("premsai 688 at gmail dot com", "p r e m s a i 6 8 8 at gmail dot com" → premsai688@gmail.com);
+ *  - a request cut off before its object ("Open the.", "go to") is held for the rest of the
+ *    sentence instead of being acted on.
+ */
+
+const PROVIDERS = "gmail|yahoo|outlook|hotmail|icloud|live|proton|protonmail|zoho|rediffmail|netopsys";
+
+/**
+ * Spoken e-mail → written. Only where it is clearly an address: "<name> at <domain> dot <tld>" or
+ * "<name> at gmail" (a known provider), so "meet at 5" or "look at the invoice" are untouched.
+ */
+export function writeSpokenEmails(text: string): string {
+  let t = String(text || "");
+  // Already written but split by recognition: "premsai688 @ gmail . com".
+  t = t.replace(/([a-z0-9._%+-]+)\s*@\s*([a-z0-9-]+)\s*\.\s*([a-z]{2,})(?:\s*\.\s*([a-z]{2,}))?/gi,
+    (_m, local: string, dom: string, tld: string, tld2?: string) => `${local}@${dom}.${tld}${tld2 ? `.${tld2}` : ""}`.toLowerCase());
+
+  const SPOKEN = new RegExp(
+    String.raw`((?:\b[a-z0-9]+\b(?:\s+(?:dot|underscore|dash|hyphen)\s+|\s+))*?\b[a-z0-9]+)\s+(?:at\s+the\s+rate(?:\s+of)?|at)\s+([a-z0-9-]+)` +
+    String.raw`(?:\s+(?:dot|point)\s+([a-z]{2,})(?:\s+(?:dot|point)\s+([a-z]{2,}))?|(?=\s|$|[.,!?]))`,
+    "gi",
+  );
+  return t.replace(SPOKEN, (m, before: string, dom: string, tld?: string, tld2?: string) => {
+    const domain = dom.toLowerCase();
+    if (!tld && !new RegExp(`^(?:${PROVIDERS})$`).test(domain)) return m; // "at the office", "at 5"
+    const local = localPart(before);
+    if (!local.part) return m;
+    const address = `${local.part}@${domain}.${(tld || "com").toLowerCase()}${tld2 ? `.${tld2.toLowerCase()}` : ""}`;
+    return `${local.rest}${local.rest ? " " : ""}${address}`;
+  });
+}
+
+/** The words right before "at" that make the address's name part; the rest stays as said. */
+function localPart(before: string): { part: string; rest: string } {
+  const words = before.trim().split(/\s+/);
+  // Joiners said aloud: "prem dot sai", "prem underscore sai".
+  const join: Record<string, string> = { dot: ".", underscore: "_", dash: "-", hyphen: "-" };
+  let i = words.length - 1;
+  const take: string[] = [];
+  // Spelled out: a run of single letters / digit groups ("p r e m s a i 6 8 8").
+  while (i >= 0 && /^(?:[a-z]|\d+)$/i.test(words[i])) take.unshift(words[i--]);
+  const spelled = take.length >= 3 && take.filter((w) => /^[a-z]$/i.test(w)).length >= 2;
+  if (!spelled) {
+    take.length = 0;
+    i = words.length - 1;
+    // "premsai 688": digits said apart from the name belong to it.
+    if (/^\d+$/.test(words[i] || "")) take.unshift(words[i--]);
+    if (i >= 0 && /^[a-z0-9]+$/i.test(words[i])) take.unshift(words[i--]);
+  }
+  // "prem dot sai": keep going back over joiner words.
+  while (i >= 1 && join[words[i].toLowerCase()] && /^[a-z0-9]+$/i.test(words[i - 1])) {
+    take.unshift(words[i - 1] + join[words[i].toLowerCase()]);
+    i -= 2;
+  }
+  const part = take.join("").replace(/([._-])(?=[^a-z0-9]|$)/gi, "").toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(part)) return { part: "", rest: before };
+  return { part, rest: words.slice(0, i + 1).join(" ") };
+}
+
+const DANGLING_END = /\b(?:the|a|an|to|for|of|with|into|in|on|at|from|my|our|your|and|or|about|by)$/i;
+const BARE_VERB = /^(?:open|go|go to|show|show me|create|add|make|find|search|search for|take me to|navigate to|switch to|new)$/i;
+
+/** A request cut off before its object ("Open the.", "go to", "create a"): wait for the rest. */
+export function isDanglingFragment(text: string): boolean {
+  const t = String(text || "").replace(/[.,!?;:]+$/g, "").replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  const words = t.split(" ");
+  if (words.length > 6) return false; // a long sentence ending in "to" is usually complete enough to answer
+  return BARE_VERB.test(t) || DANGLING_END.test(t);
+}

@@ -86,7 +86,8 @@ import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
-import { hasSaveAccess, preApprovedBySaveAccess, saveAccessIntent, setSaveAccess } from "../lib/veda-save-access.js";
+import { hasSaveAccess, saveAccessIntent, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
+import { checkPageAction, notePageAction } from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import {
   syncFormSessionFromClient,
@@ -165,7 +166,7 @@ async function executeTool(
   userId: number,
   auth: AgentAuthContext,
   currentPath?: string,
-  turn?: { screenState?: () => unknown },
+  turn?: { screenState?: () => unknown; userText?: () => string },
 ): Promise<any> {
   const denied = authorizeTool(auth, name, args || {}, currentPath);
   if (denied) return denied;
@@ -852,6 +853,11 @@ async function executeTool(
       const action = String(args.action || "").toLowerCase();
       if (!["export", "import", "print"].includes(action)) return { error: "action must be export, import or print." };
       const format = ["excel", "csv", "pdf"].includes(String(args.format || "").toLowerCase()) ? String(args.format).toLowerCase() : undefined;
+      // Only what the user asked now: not again for an e-mail request, not twice in a row.
+      const owner = brainOwner(companyId, userId);
+      const check = checkPageAction(owner, action, format, String(currentPath || ""), turn?.userText?.() || "");
+      if (!check.ok) return { error: check.error, notRun: true, note: check.note };
+      notePageAction(owner, action, format, String(currentPath || ""));
       return { _pageAction: true, action, format, summary: args.summary || `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}` };
     }
 
@@ -2478,7 +2484,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       screen: screenContext || null,
     };
   };
-  const turnCtx = { screenState };
+  // The user's latest words, for tools that must only do what was asked now (pageAction).
+  const turnCtx = { screenState, userText: () => String(latestUserText || "") };
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
@@ -2571,6 +2578,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           const grant = setSaveAccess(owner, accessIntent === "on");
           res.write(`data: ${JSON.stringify({ type: "save_access", allow: grant.allow })}\n\n`);
         }
+        // Saves that run without the approval question this turn: save access, or the message
+        // itself says to save / create / post ("create organization Prem Sai and save it").
+        const turnApproves = turnPreApproval(owner, String(latestUserText));
         const pending = takePendingBrainRun(req.session, owner);
         // One turn at a time per user: a newer message (or the browser leaving) stops this one from
         // running tools or asking the engine for more. Two at once on one model slow both badly.
@@ -2587,7 +2597,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             pending: turnPending,
             requestId: turnRequestId,
             isCurrent,
-            autoApprove: (names) => names.every((n) => preApprovedBySaveAccess(owner, n)),
+            autoApprove: (names) => names.every(turnApproves),
             start: () => createAgentRun({
               owner,
               message: turnMessage,
@@ -2634,7 +2644,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 ...(speakerContext ? { speaker: speakerContext } : {}),
               },
               // BizOne tools this user may use, plus long-term memory (brain path only).
-              tools: brainTools([...allowedTools, ...memoryTools()], { preApproved: (n) => preApprovedBySaveAccess(owner, n) }),
+              tools: brainTools([...allowedTools, ...memoryTools()], { preApproved: turnApproves }),
               // The company's own name for its assistant (Settings > AI Assistant).
               agentName: assistantName,
             }),
@@ -2642,7 +2652,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               const args: Record<string, any> = { ...call.arguments };
               // The user approved this exact call, or said "don't ask, just save" (save access):
               // tools that wait for an explicit confirmation can proceed.
-              const approved = call.approved || preApprovedBySaveAccess(owner, call.name);
+              const approved = call.approved || turnApproves(call.name);
               if (approved) { args.confirmed = true; args.userConfirmed = true; }
               const tc: GatewayToolCall = {
                 id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(args) },

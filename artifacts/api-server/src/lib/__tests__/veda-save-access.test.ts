@@ -13,7 +13,7 @@ for (const n of ["submitCurrentForm", "createInvoice", "createEmployee", "create
   assert.equal(preApprovedBySaveAccess(owner, n), true, `${n} runs without asking`);
   assert.equal(vedaToolMeta(n, { preApproved: (t) => preApprovedBySaveAccess(owner, t) }).requires_approval, false, n);
 }
-for (const n of ["voidInvoice", "sendDocumentEmail", "knockOffInvoice", "forgetMemory", "updateOrganization", "deleteInvoice"]) {
+for (const n of ["voidInvoice", "sendDocumentEmail", "knockOffInvoice", "forgetMemory", "deleteInvoice"]) {
   assert.equal(preApprovedBySaveAccess(owner, n), false, `${n} still asks`);
 }
 assert.equal(preApprovedBySaveAccess("bizone:1:8", "submitCurrentForm"), false, "only for the user who gave it");
@@ -40,4 +40,19 @@ for (const off of ["ask me before saving again", "ask me first", "always ask", "
 for (const none of ["save it", "go for it", "post a journal of 500", "don't check the GST box", "just create an invoice", "ask the customer for their email"]) {
   assert.equal(saveAccessIntent(none), null, none);
 }
+// The message itself says to save: no approval question this turn (void / send / delete still ask).
+import { asksToSaveNow, turnPreApproval } from "../veda-save-access.ts";
+for (const yes of ["create organization Prem Sai and save it", "save it", "Post the journal", "add a customer Acme", "update the site name to HQ"]) {
+  assert.equal(asksToSaveNow(yes), true, yes);
+}
+for (const no of ["shall I save?", "can you create an invoice", "don't save yet", "open payroll", "what did you save?", "go for it"]) {
+  assert.equal(asksToSaveNow(no), false, no);
+}
+const noAccess = "bizone:9:9";
+const approves = turnPreApproval(noAccess, "create organization Prem Sai and save it");
+assert.equal(approves("submitCurrentForm"), true);
+assert.equal(approves("updateOrganization"), true);
+assert.equal(approves("voidInvoice"), false);
+assert.equal(approves("deleteOrganization"), false);
+assert.equal(turnPreApproval(noAccess, "open organizations")("submitCurrentForm"), false);
 console.log("veda-save-access phrases passed");

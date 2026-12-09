@@ -37,13 +37,37 @@ export function hasSaveAccess(owner: string, now = Date.now()): boolean {
 /** Tools that ask every time, even when the user said "don't ask". */
 export function asksEvenWithSaveAccess(name: string): boolean {
   const list = (getVedaRuntimeConfig() as any)?.tools?.askEvenWithSaveAccess;
-  const fallback = ["voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory", "updateOrganization", "updateSite", "updateSiteLevel"];
+  const fallback = ["voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory"];
   return (Array.isArray(list) ? list : fallback).includes(name);
 }
 
 /** True when this call may run without asking: the user gave save access and the tool is not one that always asks. */
 export function preApprovedBySaveAccess(owner: string, name: string): boolean {
   return !name.toLowerCase().includes("delete") && hasSaveAccess(owner) && !asksEvenWithSaveAccess(name);
+}
+
+/**
+ * The user's message itself tells the assistant to save, create, post or update ("create the
+ * organization Prem Sai and save it", "save it", "post the journal"): asking "Shall I save?" on
+ * top of that is the repeated question users complain about. Not for a question ("shall I save?",
+ * "can you create…?") or a "don't save".
+ */
+export function asksToSaveNow(text: string): boolean {
+  const t = String(text || "").replace(/[’`]/g, "'").trim();
+  if (!t) return false;
+  if (/\?\s*$/.test(t) || /^(?:shall|should|can|could|would|will|do|does|did|is|are|was|what|how|why|when|where|which)\b/i.test(t)) return false;
+  if (/\b(?:do(?:n'?t| not)|never|no need to|without) (?:save|submit|post|create|add|update)\b/i.test(t)) return false;
+  return /\b(?:save|submit|post|create|add|update|record)\b/i.test(t);
+}
+
+/**
+ * Tools that run without the approval question in this turn: covered by save access, or the
+ * user's message itself is the instruction to save. Void, send and delete still ask or stay off.
+ */
+export function turnPreApproval(owner: string, userText: string): (name: string) => boolean {
+  const savingNow = asksToSaveNow(userText);
+  return (name) => preApprovedBySaveAccess(owner, name)
+    || (savingNow && !name.toLowerCase().includes("delete") && !asksEvenWithSaveAccess(name));
 }
 
 /**

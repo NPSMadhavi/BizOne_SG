@@ -62,8 +62,7 @@
     ],
     "noApproval": ["rememberAboutUser", "setSaveAccess"],
     "askEvenWithSaveAccess": [
-      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory",
-      "updateOrganization", "updateSite", "updateSiteLevel"
+      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory"
     ],
     "saveAccessHours": 8,
     "uiActions": [
