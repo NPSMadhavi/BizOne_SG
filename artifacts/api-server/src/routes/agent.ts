@@ -86,6 +86,7 @@ import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
+import { hasSaveAccess, preApprovedBySaveAccess, saveAccessIntent, setSaveAccess } from "../lib/veda-save-access.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import {
   syncFormSessionFromClient,
@@ -830,6 +831,28 @@ async function executeTool(
 
     case "downloadCurrentDocument": {
       return { _formAction: true, action: "download", summary: args.summary };
+    }
+
+    case "setSaveAccess": {
+      // "Don't ask me, just save" (allow true) or "ask me before saving again" (allow false).
+      const allow = args.allow !== false && String(args.allow).toLowerCase() !== "false";
+      const grant = setSaveAccess(brainOwner(companyId, userId), allow);
+      return {
+        _saveAccess: true,
+        ok: true,
+        saveWithoutAsking: grant.allow,
+        until: grant.until ? new Date(grant.until).toISOString() : null,
+        note: grant.allow
+          ? "From now on save, create and post without asking. Void, send and organization changes still ask; delete stays off."
+          : "Saving asks for approval again.",
+      };
+    }
+
+    case "pageAction": {
+      const action = String(args.action || "").toLowerCase();
+      if (!["export", "import", "print"].includes(action)) return { error: "action must be export, import or print." };
+      const format = ["excel", "csv", "pdf"].includes(String(args.format || "").toLowerCase()) ? String(args.format).toLowerCase() : undefined;
+      return { _pageAction: true, action, format, summary: args.summary || `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}` };
     }
 
     case "clickControl":
@@ -2018,6 +2041,13 @@ async function emitExecutedTool(
 
   res.write(`data: ${JSON.stringify({ type: "tool_call", name: tc.function.name })}\n\n`);
 
+  if (toolResult && toolResult._saveAccess) {
+    // The panel shows "Saving without asking" with a button to turn it off.
+    res.write(`data: ${JSON.stringify({ type: "save_access", allow: Boolean(toolResult.saveWithoutAsking) })}\n\n`);
+    const { _saveAccess: _flag, ...rest } = toolResult;
+    toolResult = rest;
+  }
+
   if (toolResult && toolResult._openRecord) {
     res.write(`data: ${JSON.stringify({
       type: "open_record",
@@ -2122,6 +2152,24 @@ async function emitExecutedTool(
       acked: ack ? ack.ok : false,
       message: ack?.ok ? `Clicked ${toolResult.label}` : `Click directive sent for ${toolResult.label}; waiting for client ACK`,
     };
+  }
+
+  if (toolResult && toolResult._pageAction) {
+    // The browser presses the page's own Export / Import / Print button and reports what it did.
+    res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null })}\n\n`);
+    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: 4000 }) : null;
+    const detail = (ack?.detail || {}) as Record<string, unknown>;
+    toolResult = ack
+      ? {
+        ok: ack.ok,
+        action: toolResult.action,
+        ...(toolResult.format ? { format: toolResult.format } : {}),
+        pressed: Array.isArray(detail.clicked) ? detail.clicked : [],
+        ...(Array.isArray(detail.available) ? { buttonsOnThisPage: detail.available } : {}),
+        note: String(detail.note || ""),
+        ...(ack.ok ? {} : { error: String(detail.note || `This page has no ${toolResult.action} button.`) }),
+      }
+      : { error: `The page did not confirm the ${toolResult.action}; it may not have happened.` };
   }
 
   if (toolResult && toolResult._waitForPath) {
@@ -2516,6 +2564,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const requestId = String(bodyRequestId || req.headers["x-request-id"] || turnId);
         const sessionId = engineSessionId(companyId, userId, agentSessionId);
         const owner = brainOwner(companyId, userId);
+        // "Don't ask me" / "stop asking" / "just save it": on for this very turn (the tools sent to
+        // the engine below already run without approval), and the panel shows it.
+        const accessIntent = saveAccessIntent(String(latestUserText));
+        if (accessIntent) {
+          const grant = setSaveAccess(owner, accessIntent === "on");
+          res.write(`data: ${JSON.stringify({ type: "save_access", allow: grant.allow })}\n\n`);
+        }
         const pending = takePendingBrainRun(req.session, owner);
         // One turn at a time per user: a newer message (or the browser leaving) stops this one from
         // running tools or asking the engine for more. Two at once on one model slow both badly.
@@ -2532,6 +2587,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             pending: turnPending,
             requestId: turnRequestId,
             isCurrent,
+            autoApprove: (names) => names.every((n) => preApprovedBySaveAccess(owner, n)),
             start: () => createAgentRun({
               owner,
               message: turnMessage,
@@ -2560,6 +2616,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
                   formCtxLine, memoryBlock, speakerLine,
+                  hasSaveAccess(owner)
+                    ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
+                    : "",
                 ].filter(Boolean).join("\n\n"),
                 vedaGatewayConfig().systemPromptClipChars,
               ),
@@ -2575,14 +2634,16 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 ...(speakerContext ? { speaker: speakerContext } : {}),
               },
               // BizOne tools this user may use, plus long-term memory (brain path only).
-              tools: brainTools([...allowedTools, ...memoryTools()]),
+              tools: brainTools([...allowedTools, ...memoryTools()], { preApproved: (n) => preApprovedBySaveAccess(owner, n) }),
               // The company's own name for its assistant (Settings > AI Assistant).
               agentName: assistantName,
             }),
             execute: async (call) => {
               const args: Record<string, any> = { ...call.arguments };
-              // The user approved this exact call; tools that wait for an explicit confirmation can proceed.
-              if (call.approved) { args.confirmed = true; args.userConfirmed = true; }
+              // The user approved this exact call, or said "don't ask, just save" (save access):
+              // tools that wait for an explicit confirmation can proceed.
+              const approved = call.approved || preApprovedBySaveAccess(owner, call.name);
+              if (approved) { args.confirmed = true; args.userConfirmed = true; }
               const tc: GatewayToolCall = {
                 id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(args) },
               };
@@ -2591,7 +2652,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 toolResult = isMemoryTool(call.name)
                   ? await runMemoryTool(call.name, args, { companyId, userId, sessionId: String(agentSessionId || "") })
                   : await orch.wrapExecuteTool(call.name, args,
-                    (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx), { preApproved: call.approved });
+                    (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx), { preApproved: approved });
               } catch (e: any) {
                 toolResult = { error: e?.message || "Tool execution failed" };
               }
@@ -2851,6 +2912,18 @@ router.post("/agent/history", async (req: any, res: any): Promise<void> => {
   }
 });
 
+/** What the browser reports after pressing a page's Export / Import / Print: short strings only. */
+function sanitizePageActionDetail(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const list = (v: unknown, n: number) => (Array.isArray(v) ? v.slice(0, n).map((x) => String(x).slice(0, 60)).filter(Boolean) : undefined);
+  return {
+    clicked: list(r.clicked, 4) || [],
+    ...(list(r.available, 25) ? { available: list(r.available, 25) } : {}),
+    note: String(r.note || "").slice(0, 240),
+  };
+}
+
 router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const body = req.body || {};
@@ -2868,6 +2941,7 @@ router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
     selector: body.selector ? String(body.selector) : undefined,
     fields: Array.isArray(body.fields) ? body.fields.map(String) : undefined,
     screen: body.action === "screen" ? sanitizeScreen(body.screen) : undefined,
+    detail: body.action === "page_action" ? sanitizePageActionDetail(body.detail) : undefined,
     // Server time: the browser's clock may differ from this server's.
     at: Date.now(),
     sessionId: String(body.sessionId || body.agentSessionId || ""),
@@ -2875,6 +2949,17 @@ router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
     userId: req.session.userId,
   });
   res.json({ ok: true });
+});
+
+// The panel's "Saving without asking" badge: read it, or turn it off ("Ask again").
+router.get("/agent/save-access", (req: any, res: any): void => {
+  if (!requireAuth(req, res) || !requireCompany(req, res)) return;
+  res.json({ saveWithoutAsking: hasSaveAccess(brainOwner(req.session.companyId, req.session.userId)) });
+});
+router.post("/agent/save-access", (req: any, res: any): void => {
+  if (!requireAuth(req, res) || !requireCompany(req, res)) return;
+  const grant = setSaveAccess(brainOwner(req.session.companyId, req.session.userId), req.body?.allow === true);
+  res.json({ saveWithoutAsking: grant.allow });
 });
 
 router.post("/agent/transcribe", async (req: any, res: any): Promise<void> => {

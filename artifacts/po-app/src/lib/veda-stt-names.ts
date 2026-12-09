@@ -112,6 +112,8 @@ export function correctSttNameTokens(
 export function collectVisibleScreenContext(currentPath: string): {
   entity?: string;
   activeFilter?: string;
+  /** The table's column headings, so each cell can be named ("read all the fields" on a list). */
+  columns?: string[];
   visibleRows: string[];
 } | null {
   if (typeof document === "undefined") return null;
@@ -124,7 +126,8 @@ export function collectVisibleScreenContext(currentPath: string): {
       Array.from(tr.querySelectorAll("td"))
         .map((td) => (td.innerText || "").replace(/\s+/g, " ").trim())
         .filter(Boolean)
-        .slice(0, 5)
+        .slice(0, 12)
+        .map((cell) => cell.slice(0, 80))
         .join(" · "),
     )
     .filter(Boolean);
@@ -133,6 +136,11 @@ export function collectVisibleScreenContext(currentPath: string): {
   const activeFilter = filterEl?.value?.trim() || undefined;
   const entity = inferEntityFromPath(currentPath) || currentPath.split("?")[0].split("/").filter(Boolean)[0] || undefined;
 
+  const columns = Array.from(main.querySelectorAll<HTMLElement>("table thead th"))
+    .map((th) => (th.innerText || "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
   if (rows.length === 0 && !activeFilter) return null;
-  return { entity, activeFilter, visibleRows: rows };
+  return { entity, activeFilter, ...(columns.length ? { columns } : {}), visibleRows: rows };
 }

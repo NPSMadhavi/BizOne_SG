@@ -60,16 +60,21 @@
       "createStockItem", "applyPreviewToApp", "forgetMemory",
       "updateOrganization", "updateSite", "updateSiteLevel"
     ],
-    "noApproval": ["rememberAboutUser"],
+    "noApproval": ["rememberAboutUser", "setSaveAccess"],
+    "askEvenWithSaveAccess": [
+      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory",
+      "updateOrganization", "updateSite", "updateSiteLevel"
+    ],
+    "saveAccessHours": 8,
     "uiActions": [
-      "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl",
+      "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl", "pageAction",
       "fillCurrentForm", "submitCurrentForm", "previewCurrentDocument", "downloadCurrentDocument",
       "openForm", "openDirectoryForm", "openRecord", "closeDialog", "cancelForm", "closePanel",
       "waitForPath", "assertVisible"
     ]
   },
   "brain": {
-    "maxToolRounds": 12,
+    "maxToolRounds": 24,
     "messages": {
       "askFallback": "Could you tell me a bit more?",
       "tooManySteps": "That took more steps than I can do at once, so I stopped. Some of it may not be done.",

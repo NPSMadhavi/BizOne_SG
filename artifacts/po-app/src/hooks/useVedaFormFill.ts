@@ -499,7 +499,51 @@ function resolveOwnLabelRaw(el: HTMLElement): string {
     if (lbl) return textOf(lbl);
     cur = parent;
   }
-  return (el.getAttribute("placeholder") || realFieldName(el) || "").trim();
+  return lineItemLabel(el) || (el.getAttribute("placeholder") || realFieldName(el) || "").trim();
+}
+
+/**
+ * A control in a line-items table (journal lines, invoice items) has no label of its own: name it
+ * by its column heading and line, "Account (line 1)", "Debit (SGD) (line 2)". Works for an HTML
+ * table (thead) and for a grid of rows under a text-only heading row with the same cells.
+ */
+function lineItemLabel(el: HTMLElement): string {
+  const td = el.closest("td");
+  if (td) {
+    const tr = td.parentElement;
+    const head = td.closest("table")?.querySelector("thead tr");
+    if (!tr || !head) return "";
+    return withLine(textOf(head.children[Array.from(tr.children).indexOf(td)] || null), tr);
+  }
+  let cell: HTMLElement = el;
+  for (let depth = 0; depth < 4 && cell.parentElement; depth++, cell = cell.parentElement) {
+    const row = cell.parentElement;
+    const header = headingRowFor(row);
+    if (header) return withLine(textOf(header.children[Array.from(row.children).indexOf(cell)] || null), row);
+  }
+  return "";
+}
+
+function headingRowFor(row: Element): Element | null {
+  const cells = row.children.length;
+  if (cells < 2 || countFieldControls(row) < 2) return null;
+  const isHeading = (h: Element | null | undefined): h is Element => Boolean(h && h !== row
+    && h.children.length === cells && countFieldControls(h) === 0 && Array.from(h.children).some((c) => textOf(c)));
+  // The heading row sits above the first line, or above the block that holds the lines.
+  let prev = row.previousElementSibling;
+  while (prev && prev.children.length === cells && countFieldControls(prev) > 0) prev = prev.previousElementSibling;
+  if (isHeading(prev)) return prev;
+  const above = row.parentElement?.previousElementSibling;
+  return isHeading(above) ? above : null;
+}
+
+function withLine(heading: string, row: Element): string {
+  const clean = heading.replace(/\*/g, "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const lines = Array.from(row.parentElement?.children || [])
+    .filter((r) => r.children.length === row.children.length && countFieldControls(r) > 0);
+  const n = lines.indexOf(row) + 1;
+  return lines.length > 1 && n > 0 ? `${clean} (line ${n})` : clean;
 }
 
 
@@ -691,23 +735,29 @@ export function listboxOptionsFromReact(trigger: HTMLElement): string[] {
     let root: any = null;
     for (let i = 0; fiber && i < 25; i++, fiber = fiber.return) {
       const p = fiber.memoizedProps;
-      if (p && typeof p.onValueChange === "function" && p.children) { root = p; break; }
+      // A Radix Select (onValueChange), or a popover list such as a searchable account picker
+      // (Popover + Command, onOpenChange) whose items are only in the page once it is open.
+      if (p && (typeof p.onValueChange === "function" || typeof p.onOpenChange === "function") && p.children) { root = p; break; }
     }
     if (!root) return [];
     const out: string[] = [];
-    const walk = (node: any, depth: number) => {
-      if (!node || depth > 8 || out.length >= 60) return;
-      if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    // group: the heading of the group the item sits in ("Revenue", "Assets"), kept with the item so
+    // the assistant can tell an income account from a bank one ("4000 Sales (Revenue)").
+    const walk = (node: any, depth: number, group: string) => {
+      if (!node || depth > 14 || out.length >= 80) return;
+      if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1, group)); return; }
       if (typeof node !== "object" || !node.props) return;
       // An item: a non-input element with a string value (component names are not kept in builds).
       if (typeof node.props.value === "string" && node.props.value && node.type !== "input" && node.type !== "textarea") {
         const t = reactNodeText(node.props.children).replace(/\s+/g, " ").trim() || node.props.value;
-        if (t && !out.includes(t)) out.push(t);
+        const label = t && group ? `${t} (${group})` : t;
+        if (label && !out.includes(label)) out.push(label);
         return;
       }
-      walk(node.props.children, depth + 1);
+      const heading = typeof node.props.heading === "string" ? node.props.heading.trim() : "";
+      walk(node.props.children, depth + 1, heading || group);
     };
-    walk(root.children, 0);
+    walk(root.children, 0, "");
     return out;
   } catch {
     return [];
@@ -858,14 +908,28 @@ function findControlForKey(key: string, controls: HTMLElement[], used?: Set<HTML
   return best;
 }
 
-function pickOption<T>(options: T[], textOf: (o: T) => string, value: string): T | undefined {
+/** True when `part` found at `at` inside `whole` cuts a number short ("vendor4" inside "vendor47"). */
+function splitsNumber(whole: string, part: string, at: number): boolean {
+  if (at < 0 || !part) return false;
+  return (at > 0 && /\d/.test(whole[at - 1]) && /\d/.test(part[0]))
+    || (/\d/.test(whole[at + part.length] || "") && /\d/.test(part[part.length - 1]));
+}
+
+/**
+ * The option that means `value`. strict: only an exact, code-prefixed, starting or contained match
+ * (used while a list is still being searched or scrolled); otherwise also an option whose whole
+ * text is inside the value. A match never cuts a number short ("Vendor 4" is not "Vendor 47").
+ */
+function pickOption<T>(options: T[], textOf: (o: T) => string, value: string, strict = false): T | undefined {
   const v = normalizeFieldKey(value);
   if (!v) return undefined;
   const norm = options.map((o) => [o, normalizeFieldKey(textOf(o))] as const);
   return norm.find(([, t]) => t === v)?.[0]
-    ?? norm.find(([, t]) => t.startsWith(v))?.[0]
-    ?? norm.find(([, t]) => v.length >= 2 && t.includes(v))?.[0]
-    ?? norm.find(([, t]) => t.length >= 3 && v.includes(t))?.[0];
+    // "Bank" is the account "1000 Bank" (a chart-of-accounts code in front), not "6100 Bank Charges".
+    ?? norm.find(([, t]) => /^\d/.test(t) && t.replace(/^\d+/, "") === v)?.[0]
+    ?? norm.find(([, t]) => t.startsWith(v) && !splitsNumber(t, v, 0))?.[0]
+    ?? norm.find(([, t]) => v.length >= 2 && t.includes(v) && !splitsNumber(t, v, t.indexOf(v)))?.[0]
+    ?? (strict ? undefined : norm.find(([, t]) => t.length >= 3 && v.includes(t) && !splitsNumber(v, t, v.indexOf(t)))?.[0]);
 }
 
 function isTruthyAnswer(raw: unknown): boolean {
@@ -957,36 +1021,126 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const isOpen = () => trigger.getAttribute("aria-expanded") === "true";
   const bubble = trigger.parentElement?.querySelector<HTMLSelectElement>('select[aria-hidden="true"]');
   const storedOption = Array.from(bubble?.options || []).find((option) => option.value === value);
+  const want = storedOption?.textContent?.trim() || value;
+  // The option may come back with its group, "4000 Sales (Revenue)": the list itself shows "4000 Sales".
+  const bare = want.replace(/\s*\([^()]{1,40}\)\s*$/, "").trim();
+  const match = (opts: HTMLElement[], strict: boolean) =>
+    pickOption<HTMLElement>(opts, optionText, want, strict) ?? (bare && bare !== want ? pickOption<HTMLElement>(opts, optionText, bare, strict) : undefined);
+  const tried: string[] = ["clicked the picker"];
+
+  // a. Open it (click, then the keyboard).
   const popup = await openListbox(trigger);
   if (!popup) {
-    lastControlProblem = { reason: "did_not_open", value };
+    lastControlProblem = { reason: "did_not_open", value, tried: [...tried, "pressed Enter on it", "no list appeared"] };
     return false;
   }
-  const options = (await waitFor(() => {
-    const found = Array.from(popup.querySelectorAll<HTMLElement>('[role="option"], [cmdk-item]'))
+  tried.push("the list opened");
+
+  // b. Read the options it shows.
+  const seen = new Set<string>();
+  const readOptions = () => {
+    const found = Array.from(popup.querySelectorAll<HTMLElement>(OPTION_SELECTOR))
       .filter((o) => o.getAttribute("aria-disabled") !== "true" && !isDataDisabled(o));
-    return found.length ? found : null;
-  }, 800)) || [];
-  const option = pickOption(options, (o) => o.textContent || "", storedOption?.textContent?.trim() || value);
+    for (const o of found) { const t = optionText(o); if (t) seen.add(t); }
+    return found;
+  };
+  let options = (await waitFor(() => { const f = readOptions(); return f.length ? f : null; }, 800)) || [];
+  tried.push(`read ${options.length} option${options.length === 1 ? "" : "s"}`);
+  let option = match(options, true);
+
+  // Searchable list: type the value into its own search box, then read again.
+  const search = option ? null : popup.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+  if (search) {
+    setNativeReactValue(search, bare || want);
+    tried.push(`typed "${bare || want}" in its search box`);
+    await sleep(150);
+    options = readOptions();
+    option = match(options, true);
+    if (!option) {
+      // Clear the filter so scrolling below sees the whole list.
+      setNativeReactValue(search, "");
+      await sleep(120);
+      options = readOptions();
+    }
+  }
+
+  // c. A long list: scroll it down step by step, reading again each time (long lists may only
+  // build the rows in view), until the option shows or the bottom is reached.
   if (!option) {
-    const names = options.map((o) => textOf(o)).filter(Boolean).slice(0, 25);
-    lastControlProblem = { reason: "no_option", value, ...(names.length ? { options: names } : {}) };
+    const box = scrollBoxOf(popup);
+    if (box) {
+      let steps = 0;
+      for (; steps < 40 && !option; steps++) {
+        const before = box.scrollTop;
+        box.scrollTop = before + Math.max(box.clientHeight * 0.8, 120);
+        box.dispatchEvent(new Event("scroll", { bubbles: true }));
+        await sleep(80);
+        options = readOptions();
+        option = match(options, true);
+        if (box.scrollTop <= before) { steps++; break; } // at the bottom
+      }
+      tried.push(option ? `scrolled ${steps} time${steps === 1 ? "" : "s"} and found it` : `scrolled to the end (${steps} step${steps === 1 ? "" : "s"})`);
+    } else {
+      tried.push("the list does not scroll: every option was already in view");
+    }
+  }
+
+  // Everything has been read: now a looser match is safe ("Sales" for "Sales account").
+  if (!option) option = match(readOptions(), false);
+  if (!option) {
+    lastControlProblem = { reason: "no_option", value, options: [...seen].slice(0, 60), tried };
     pressKey(document, "Escape"); // close only the dropdown (Radix closes the top-most layer)
     return false;
   }
+
+  // d. Choose it, then check the picker now shows it.
+  const chosenText = optionText(option);
   try { option.scrollIntoView({ block: "nearest" }); } catch { /* ignore */ }
   option.click();
-  if (await waitFor(() => !isOpen(), 300)) return true;
-  try { option.focus({ preventScroll: true }); } catch { /* ignore */ }
-  pressKey(option, "Enter");
-  if (await waitFor(() => !isOpen(), 300)) return true;
-  // Some popover comboboxes stay open after choosing; accept if the trigger now shows the choice.
-  const shown = normalizeFieldKey(listboxDisplayValue(trigger));
-  const chosen = normalizeFieldKey(option.textContent || "");
+  if (!(await waitFor(() => !isOpen(), 300))) {
+    try { option.focus({ preventScroll: true }); } catch { /* ignore */ }
+    pressKey(option, "Enter");
+    await waitFor(() => !isOpen(), 300);
+  }
   if (isOpen()) pressKey(document, "Escape");
-  const ok = Boolean(chosen && shown.includes(chosen));
-  if (!ok) lastControlProblem = { reason: "not_taken", value: textOf(option) };
-  return ok;
+  const taken = await waitFor(() => pickerShows(trigger, chosenText, bubble), 500);
+  if (!taken) {
+    lastControlProblem = {
+      reason: "not_taken", value: chosenText,
+      tried: [...tried, `clicked "${chosenText}"`, `the picker still shows "${listboxDisplayValue(trigger) || "nothing"}"`],
+    };
+    return false;
+  }
+  return true;
+}
+
+const OPTION_SELECTOR = '[role="option"], [cmdk-item], [role="menuitem"], [role="menuitemradio"]';
+const SEARCH_INPUT_SELECTOR = 'input[cmdk-input], input[type="search"], input[role="combobox"], input[placeholder*="earch" i]';
+
+/** An option's words with spaces kept between its parts ("1000 Bank", not "1000Bank"). */
+function optionText(el: Element): string {
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = String(n.textContent || "").trim();
+    if (t) parts.push(t);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/** The element inside an open list that scrolls (the list itself, or the popup). */
+function scrollBoxOf(popup: HTMLElement): HTMLElement | null {
+  const candidates = [popup, ...Array.from(popup.querySelectorAll<HTMLElement>("[cmdk-list], [role='listbox'], [data-radix-select-viewport], div"))];
+  return candidates.find((el) => el.scrollHeight > el.clientHeight + 4) || null;
+}
+
+/** The picker shows the chosen option (allowing a shorter display: "SGD" for "SGD - Singapore Dollar"). */
+function pickerShows(trigger: HTMLElement, chosen: string, bubble: HTMLSelectElement | null | undefined): boolean {
+  const shown = normalizeFieldKey(listboxDisplayValue(trigger));
+  const want = normalizeFieldKey(chosen);
+  if (shown && want && (shown.includes(want) || want.includes(shown))) return true;
+  const stored = bubble?.selectedOptions?.[0]?.textContent;
+  return Boolean(stored && normalizeFieldKey(stored) === want);
 }
 
 async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean> {

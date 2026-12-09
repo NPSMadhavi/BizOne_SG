@@ -19,6 +19,8 @@ export type ScreenInfo = {
   fields?: ScreenField[];
   /** Labels of the buttons a person could press. */
   buttons?: string[];
+  /** A list page's table: column headings and the visible rows (cells joined by " · "). */
+  table?: { columns: string[]; rows: string[] };
 };
 
 /** A value the browser could not put in: data for the model, never a sentence for the user. */
@@ -29,6 +31,8 @@ export type FillProblemInfo = {
   expected_type?: string;
   options?: string[];
   valid_fields?: string[];
+  /** For a dropdown: what was done before giving up (opened, read, searched, scrolled…). */
+  tried?: string[];
 };
 
 function sanitizeProblems(raw: unknown): FillProblemInfo[] | undefined {
@@ -45,14 +49,24 @@ function sanitizeProblems(raw: unknown): FillProblemInfo[] | undefined {
       reason,
       ...(r.value != null ? { value: clip(r.value, 120) } : {}),
       ...(r.expected_type ? { expected_type: clip(r.expected_type, 20) } : {}),
-      ...(list(r.options, 40) ? { options: list(r.options, 40) } : {}),
+      ...(list(r.options, 60) ? { options: list(r.options, 60) } : {}),
       ...(list(r.valid_fields, 40) ? { valid_fields: list(r.valid_fields, 40) } : {}),
+      ...(list(r.tried, 8) ? { tried: list(r.tried, 8) } : {}),
     }];
   });
   return list.length ? list : undefined;
 }
 
 export type ScreenField = { key: string; label: string; type: string; value: string; options?: string[]; required?: boolean };
+
+function sanitizeTable(raw: unknown): { columns: string[]; rows: string[] } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const rows = Array.isArray(r.rows) ? r.rows.slice(0, 30).map((x) => clip(x, 600)).filter(Boolean) : [];
+  if (!rows.length) return undefined;
+  const columns = Array.isArray(r.columns) ? r.columns.slice(0, 12).map((x) => clip(x, 60)).filter(Boolean) : [];
+  return { columns, rows };
+}
 
 function sanitizeFields(raw: unknown): ScreenField[] | undefined {
   if (!Array.isArray(raw) || !raw.length) return undefined;
@@ -100,6 +114,7 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
       ? { buttons: r.buttons.slice(0, 30).map((b) => clip(b, 40)).filter(Boolean) }
       : {}),
     ...(sanitizeProblems(r.fillProblems) ? { fillProblems: sanitizeProblems(r.fillProblems) } : {}),
+    ...(sanitizeTable(r.table) ? { table: sanitizeTable(r.table) } : {}),
   };
 }
 
@@ -132,7 +147,7 @@ export function screenIntentFor(raw: any): ScreenIntent | null {
   if (raw._navigate) return path ? { path } : {};
   if (raw._fillForm) return { editsForm: "fill" };
   if (raw._formAction) return raw.action === "save" ? { editsForm: "save" } : {};
-  if (raw._goBack || raw._closeDialog || raw._cancelForm || raw._uiClick) return {};
+  if (raw._goBack || raw._closeDialog || raw._cancelForm || raw._uiClick || raw._pageAction) return {};
   return null;
 }
 
@@ -148,7 +163,7 @@ export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): 
     return {
       confirmed: false,
       problems: screen.fillProblems,
-      note: "Some fields were NOT filled (see problems). no_option: retry fillCurrentForm with one of the listed options exactly as written, the one matching what the user meant; if none fits, ask. wrong_type: send a value of expected_type (dates YYYY-MM-DD, numbers as digits) or ask the user for it. no_such_field: use one of valid_fields. Never say these fields are filled.",
+      note: "Some fields were NOT filled (see problems). no_option: the picker was opened, searched and scrolled (see tried); retry fillCurrentForm with one of the listed options exactly as written, the one matching what the user meant; if none fits, say what was tried and which options exist, and ask. Never ask the user to pick it on screen themselves. wrong_type: send a value of expected_type (dates YYYY-MM-DD, numbers as digits) or ask the user for it. no_such_field: use one of valid_fields. Never say these fields are filled.",
     };
   }
   if (intent.editsForm && screen.fieldErrors?.length) {

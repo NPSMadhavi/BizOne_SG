@@ -125,6 +125,7 @@ import {
 import { vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { settledScreen } from "@/lib/veda-screen-report";
+import { runPageAction, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
 
 /** Page or record an answer is about (sent by the server as a "show" event). */
@@ -1636,7 +1637,7 @@ let _focusRecordForServer: () => { entity: string; id: number; name: string } | 
 /** UI events after which the screen may look different: the server is told what it now shows. */
 const SCREEN_CHANGING_EVENTS = new Set([
   "navigate", "open_form", "open_directory_form", "go_back", "close_dialog", "cancel_form",
-  "ui_click", "fill_form", "form_action", "open_record",
+  "ui_click", "fill_form", "form_action", "open_record", "page_action",
 ]);
 
 /** Labels of the enabled buttons in the open dialog, else the page (not the Veda panel). */
@@ -1668,11 +1669,14 @@ function reportScreenAfter(eventType: string) {
       ...(f.options?.length ? { options: f.options } : {}),
       ...(f.required ? { required: true } : {}),
     }));
+    // A list page's table (headings and rows), so "open Employers and read it" works in one request.
+    const table = collectVisibleScreenContext(window.location.pathname);
     postVedaUiAck({
       action: "screen", ok: true, after: eventType, at: Date.now(),
       screen: {
         ...screen,
         ...(fields.length ? { fields } : {}),
+        ...(table?.visibleRows?.length ? { table: { columns: table.columns || [], rows: table.visibleRows.slice(0, 30) } } : {}),
         buttons: visibleButtonLabels(),
         ...(fillProblems.length ? { fillProblems } : {}),
       },
@@ -1834,6 +1838,15 @@ async function streamChat(
           }));
         }
         if (ev.type === "form_action" && ev.action) onFormAction?.(ev.action);
+        if (ev.type === "save_access") {
+          window.dispatchEvent(new CustomEvent("veda:save-access", { detail: { allow: Boolean(ev.allow) } }));
+        }
+        if (ev.type === "page_action" && ev.action) {
+          // The page's own Export / Import / Print button; the server waits for what really happened.
+          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined)
+            .then((r) => postVedaUiAck({ action: "page_action", ok: r.ok, detail: r, at: Date.now() }))
+            .catch(() => postVedaUiAck({ action: "page_action", ok: false, detail: { clicked: [], note: "The page action failed in the browser." }, at: Date.now() }));
+        }
         if (ev.type === "ui_click" && ev.label) {
           const clicked = clickControl(String(ev.label));
           postVedaUiAck({ action: "ui_click", label: ev.label, ok: Boolean(clicked?.ok), at: Date.now() });
@@ -2573,6 +2586,24 @@ export function AgentPanel() {
   const [thinking, setThinking] = useState(false);
   // What she has already done in this turn ("Opened Payroll"), shown instead of "Thinking…".
   const [stepDone, setStepDone] = useState<string | null>(null);
+  // "Don't ask me, just save": the server holds it; the panel shows it with a way to turn it off.
+  const [saveWithoutAsking, setSaveWithoutAsking] = useState(false);
+  useEffect(() => {
+    const onAccess = (e: Event) => setSaveWithoutAsking(Boolean((e as CustomEvent).detail?.allow));
+    window.addEventListener("veda:save-access", onAccess);
+    void fetch(`${BASE}/api/agent/save-access`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setSaveWithoutAsking(Boolean(d.saveWithoutAsking)); })
+      .catch(() => undefined);
+    return () => window.removeEventListener("veda:save-access", onAccess);
+  }, []);
+  const askBeforeSavingAgain = useCallback(() => {
+    setSaveWithoutAsking(false);
+    void fetch(`${BASE}/api/agent/save-access`, {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ allow: false }),
+    }).catch(() => undefined);
+  }, []);
   const [transcribing, setTranscribing] = useState(false);
   const [micError, setMicError] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -3610,12 +3641,12 @@ export function AgentPanel() {
       if (serverPath) {
         // Already on that page (e.g. the Employees list): navigating to the same URL doesn't
         // remount it, so a queued action would never run. Run it on the live page instead.
-        if ((entity === "employees" || entity === "customers" || entity === "vendors")
+        if ((entity === "employees" || entity === "customers" || entity === "vendors" || entity === "employers")
           && window.location.pathname === serverPath
           && executeVedaRecordAction({ entity, id: ev.id, mode, name: ev.name })) {
           return;
         }
-        if (entity === "customers" || entity === "vendors" || entity === "sales_persons" || entity === "address_book" || entity === "employees") {
+        if (entity === "customers" || entity === "vendors" || entity === "sales_persons" || entity === "address_book" || entity === "employees" || entity === "employers") {
           queueVedaRecordAction({ entity, id: ev.id, mode, name: ev.name });
         }
         navigate(serverPath);
@@ -4326,6 +4357,15 @@ export function AgentPanel() {
                 )}
               </div>
             ))}
+
+            {saveWithoutAsking && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+                <span>Saving without asking (void, send and delete still ask or stay off)</span>
+                <button type="button" className="font-medium underline underline-offset-2" onClick={askBeforeSavingAgain}>
+                  Ask again
+                </button>
+              </div>
+            )}
 
             {/* Assistant Thinking / Processing (fallback indicator before response stream) */}
             {(thinking || convState === "processing") && !panelListening && convState !== "listening" && (

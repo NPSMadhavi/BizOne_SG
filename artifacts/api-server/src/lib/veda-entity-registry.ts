@@ -334,6 +334,23 @@ export const ENTITY_REGISTRY: Record<string, EntityRegistryEntry> = {
     sidebarGroup: "fixed_assets",
     b1Read: true,
   },
+  employers: {
+    key: "employers",
+    label: "Employers",
+    aliases: ["employer", "employers", "employer's", "ir8a employer", "ir8a employers", "employers ir8a", "emplyer", "employar"],
+    module: "payroll",
+    // One page; a record opens in that page's view / edit dialog.
+    routes: { default: { list: "/payroll/ir8a/employers", new: "/payroll/ir8a/employers", edit: "/payroll/ir8a/employers", view: "/payroll/ir8a/employers" } },
+    viewAction: "dialog",
+    table: "ir8a_employers",
+    searchFields: ["employer_name", "uen", "signatory_name", "designation"],
+    nameCol: "employer_name",
+    numberCol: "uen",
+    softDelete: false,
+    defaultSort: { field: "created_at", dir: "desc" },
+    sidebarGroup: "payroll",
+    b1Read: true,
+  },
 };
 
 /** Shell visibility — same source as getProductTxnMode() / shell.tsx. */

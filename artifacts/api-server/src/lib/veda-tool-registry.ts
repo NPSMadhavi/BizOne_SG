@@ -101,11 +101,15 @@ export function changesStoredData(name: string): boolean {
  * strips it before the model sees the tools, and waits for the user's approval
  * before asking BizOne to run a tool that requires it.
  */
-export function vedaToolMeta(name: string): { read_only: boolean; requires_approval: boolean; category: string } {
+export function vedaToolMeta(
+  name: string,
+  opts?: { preApproved?: (name: string) => boolean },
+): { read_only: boolean; requires_approval: boolean; category: string } {
   const readOnly = READ_ONLY_TOOL_NAMES.has(name);
   return {
     read_only: readOnly,
-    requires_approval: !readOnly && brainNeedsApproval(name),
+    // preApproved: the user said "don't ask, just save" (veda-save-access.ts).
+    requires_approval: !readOnly && brainNeedsApproval(name) && !opts?.preApproved?.(name),
     category: skillForTool(name),
   };
 }

@@ -63,6 +63,39 @@ async function main() {
     assert.deepEqual(sent[0].toolResults, [{ id: "c1", ok: false, content: { error: "db down" } }]);
   }
 
+  // Save access ("don't ask, just save"): an approval the engine asks for is answered yes here and
+  // the save runs in the same turn; a tool that always asks still reaches the user.
+  {
+    const sent: any[] = [];
+    const executed: Array<{ name: string; approved: boolean }> = [];
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "post it", pending: null, requestId: "qa",
+      autoApprove: (names) => names.every((n) => n === "submitCurrentForm"),
+      start: async () => view({ status: "awaiting_approval", pending_id: "p1", question: "Shall I post it?",
+        approval_for: [{ name: "submitCurrentForm", arguments: {} }] }),
+      execute: async (call) => { executed.push({ name: call.name, approved: call.approved }); return { ok: true, content: { saved: true } }; },
+      continueRun: async (_r, p) => {
+        sent.push(p);
+        if (p.approved) return view({ status: "awaiting_tool_execution", pending_id: "p2",
+          tool_calls: [{ id: "c1", name: "submitCurrentForm", arguments: {}, approved: true }] });
+        return view({ status: "completed", response: "Posted the journal entry." });
+      },
+    });
+    assert.equal(sent[0].approved, true, "approved without asking the user");
+    assert.deepEqual(executed, [{ name: "submitCurrentForm", approved: true }]);
+    assert.deepEqual({ kind: out.kind, text: out.text }, { kind: "answer", text: "Posted the journal entry." });
+
+    const asked = await driveBrainTurn({
+      owner: OWNER, message: "void it", pending: null, requestId: "qb",
+      autoApprove: (names) => names.every((n) => n === "submitCurrentForm"),
+      start: async () => view({ status: "awaiting_approval", pending_id: "p9", question: "Void INV1?",
+        approval_for: [{ name: "voidInvoice", arguments: {} }] }),
+      execute: async () => { throw new Error("must not run"); },
+      continueRun: async () => { throw new Error("must not continue"); },
+    });
+    assert.deepEqual({ kind: asked.kind, text: asked.text }, { kind: "ask", text: "Void INV1?" });
+  }
+
   // Approval pauses the turn and is kept for the next message, which continues the same run.
   {
     const out = await driveBrainTurn({

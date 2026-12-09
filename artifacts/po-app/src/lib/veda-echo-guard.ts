@@ -4,7 +4,8 @@
  */
 import { matchAssistantWake } from "./assistant-identity";
 
-export const ECHO_TAIL_MS = 250;
+/** Quiet time after she stops before the mic is trusted again (room echo dies down). */
+export const ECHO_TAIL_MS = 500;
 /** How long after speech that overlap with lastSpoken still counts as echo. */
 export const ECHO_OVERLAP_WINDOW_MS = 15_000;
 /** Echo can only arrive just after she stops talking. Past this the user is speaking. */
@@ -13,11 +14,42 @@ export const ECHO_AFTER_END_MS = 4_000;
 export type EchoDropReason = "speaking" | "tail" | "overlap";
 
 export function normalizeEchoText(raw: string): string {
-  return String(raw || "")
+  const plain = String(raw || "")
     .toLowerCase()
     .replace(/[^\w\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  return joinSpokenDigits(plain.split(" ").filter(Boolean)).join(" ");
+}
+
+const DIGIT_WORDS: Record<string, string> = {
+  zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9",
+};
+
+/**
+ * An id read digit by digit comes back from recognition as words or digits, joined or not:
+ * "JE 0 0 0 1" (what she said) and "j oh oh oh one" or "je 0001" (what the mic wrote) are the same
+ * number. Digit words become digits ("oh"/"o" only next to another digit) and a run of digits
+ * becomes one token, on both sides of the comparison.
+ */
+function joinSpokenDigits(words: string[]): string[] {
+  const isDigitish = (w: string | undefined) => Boolean(w && (/^\d+$/.test(w) || w in DIGIT_WORDS));
+  const isOh = (w: string | undefined) => w === "oh" || w === "o";
+  const mapped = words.map((w) => (/^\d+$/.test(w) ? w : w in DIGIT_WORDS ? DIGIT_WORDS[w] : w));
+  // A run of "oh"s is zeros when the run touches a digit ("oh oh oh one").
+  for (let i = 0; i < words.length; i++) {
+    if (!isOh(words[i])) continue;
+    let end = i;
+    while (end + 1 < words.length && isOh(words[end + 1])) end++;
+    if (isDigitish(words[i - 1]) || isDigitish(words[end + 1])) for (let k = i; k <= end; k++) mapped[k] = "0";
+    i = end;
+  }
+  const out: string[] = [];
+  for (const w of mapped) {
+    if (/^\d+$/.test(w) && out.length && /^\d+$/.test(out[out.length - 1])) out[out.length - 1] += w;
+    else out.push(w);
+  }
+  return out;
 }
 
 /** Her last few spoken lines, so a late echo of any of them is recognised. */

@@ -20,6 +20,8 @@ export type FillProblem = {
   options?: string[];
   /** For an unknown field: the fields the form has. */
   valid_fields?: string[];
+  /** For a dropdown: what was done before giving up (opened, read, searched, scrolled…). */
+  tried?: string[];
 };
 
 /**

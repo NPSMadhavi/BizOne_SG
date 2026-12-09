@@ -47,6 +47,7 @@ import {
 } from "@/operations-8june/components/ui/entity-view-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/auth-context";
+import { useVedaActions } from "@/hooks/useVedaActions";
 import { usePagination } from "@/hooks/use-pagination";
 import { StringDatePicker } from "@/operations-8june/components/ui/date-picker";
 import { apiRequest } from "@/operations-8june/lib/queryClient";
@@ -231,6 +232,23 @@ export default function Ir8aEmployersPage() {
     },
     onError: (error: Error) => {
       toast({ title: "Could not remove employer", description: error.message, variant: "destructive" });
+    },
+  });
+
+  // Veda: open one employer's view or edit dialog (false = list still loading, try again).
+  const employerById = (id: number) => (isLoading ? undefined : employers.find((e) => e.id === id) ?? null);
+  useVedaActions({
+    viewEmployer: (id) => {
+      const employer = employerById(id);
+      if (employer === undefined) return false;
+      if (employer) setViewEmployer(employer);
+      return true;
+    },
+    editEmployer: (id) => {
+      const employer = employerById(id);
+      if (employer === undefined) return false;
+      if (employer) openEdit(employer);
+      return true;
     },
   });
 

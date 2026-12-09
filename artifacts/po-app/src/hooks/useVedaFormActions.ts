@@ -30,7 +30,8 @@ function clickVisibleFormButton(action: VedaFormAction, formRoot?: Element) {
     const label = (b: HTMLButtonElement) => (b.textContent || b.getAttribute("aria-label") || "").trim();
     target = buttons.find((b) => /^save(?:\s+(?:changes|(?:as\s+)?draft))?$/i.test(label(b)))
       || buttons.find((b) => b.getAttribute("type") === "submit" && !/^(cancel|close|back|discard)\b/i.test(label(b)))
-      || buttons.find((b) => /^(save|submit|create|record|confirm|update)\b/i.test(label(b)));
+      // "Post Journal Entry", "Post Expense": posting is how accounting pages save.
+      || buttons.find((b) => /^(save|submit|create|record|confirm|update|post)\b/i.test(label(b)));
   } else if (action === "close") {
     target = buttons.find((b) => /^(cancel|close)$/i.test((b.textContent || "").trim()));
   } else if (action === "preview") {

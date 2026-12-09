@@ -3,6 +3,7 @@
  * Run: node --import tsx artifacts/po-app/src/lib/__tests__/veda-echo-guard.test.ts
  */
 import assert from "node:assert/strict";
+import { humanizeForSpeech } from "../veda-speak-style.ts";
 import {
   classifyEchoDrop,
   ECHO_OVERLAP_WINDOW_MS,
@@ -83,7 +84,7 @@ assert.equal(overlapsSpokenText(GENDER_ASK, GENDER_ASK), true);
   );
 }
 
-assert.equal(ECHO_TAIL_MS, 250);
+assert.equal(ECHO_TAIL_MS, 500);
 assert.equal(ECHO_OVERLAP_WINDOW_MS, 15_000);
 
 // Bare wake must never be dropped as echo (even in tail / vs greeting overlap)
@@ -259,6 +260,22 @@ function speakPhase(
   // Just after she finished: the same piece is dropped as overlap.
   assert.equal(overlapsSpokenText("fy20 262028 showing total income", her), true);
   assert.equal(overlapsSpokenText("show total income for this year", her), false);
+  clearSpokenLines();
+}
+
+// Live test: her own "Saved — journal entry JE-0001 is posted" heard back as "save journal entry
+// j oh oh oh one is posted" (the id read digit by digit, recognised as words). Her own voice.
+{
+  const said = humanizeForSpeech("Saved — journal entry JE-0001 is posted, debiting Accounts Receivable 500 and crediting Cash at Bank 500.");
+  clearSpokenLines();
+  rememberSpokenLine(said);
+  assert.equal(isRepeatOfRecentSpeech("save journal entry j oh oh oh one is posted"), true);
+  assert.equal(isRepeatOfRecentSpeech("saved journal entry je 0001 is posted"), true);
+  assert.equal(overlapsSpokenText("save journal entry j oh oh oh one is posted", said), true);
+  // The user's own requests about it are kept.
+  assert.equal(isRepeatOfRecentSpeech("open journal entry one"), false);
+  assert.equal(isRepeatOfRecentSpeech("post another journal of 500"), false);
+  assert.equal(overlapsSpokenText("oh okay create an invoice", said), false);
   clearSpokenLines();
 }
 

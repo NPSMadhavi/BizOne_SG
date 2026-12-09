@@ -81,8 +81,11 @@ export function brainOwner(companyId: number | string, userId: number | string):
 }
 
 /** Tools with their safety metadata. The engine strips x_veda before the model sees them. */
-export function brainTools<T extends { function: { name: string } }>(tools: readonly T[]): Array<T & { x_veda: ReturnType<typeof vedaToolMeta> }> {
-  return tools.map((t) => ({ ...t, x_veda: vedaToolMeta(t.function.name) }));
+export function brainTools<T extends { function: { name: string } }>(
+  tools: readonly T[],
+  opts?: { preApproved?: (name: string) => boolean },
+): Array<T & { x_veda: ReturnType<typeof vedaToolMeta> }> {
+  return tools.map((t) => ({ ...t, x_veda: vedaToolMeta(t.function.name, opts) }));
 }
 
 export type PendingBrainRun = { runId: string; pendingId: string; status: string; owner: string; at: number };
@@ -147,6 +150,11 @@ export async function driveBrainTurn(input: {
   execute: BrainExecutor;
   maxRounds?: number;
   continueRun?: ContinueFn;
+  /**
+   * The user said "don't ask, just save" (save access): an approval the engine asks for is answered
+   * yes here when every call waiting is covered. Tools that always ask (void, send…) still reach the user.
+   */
+  autoApprove?: (toolNames: string[]) => boolean;
   /** False once a newer turn took over: then no tool runs and the engine is asked for nothing more. */
   isCurrent?: () => boolean;
 }): Promise<BrainOutcome> {
@@ -173,7 +181,21 @@ export async function driveBrainTurn(input: {
   }
 
   const maxRounds = input.maxRounds ?? brainMaxRounds();
-  for (let round = 0; view.status === "awaiting_tool_execution" && round < maxRounds; round++) {
+  for (let round = 0; round < maxRounds; round++) {
+    const waiting = (view.approval_for || []).map((c) => c.name);
+    if (view.status === "awaiting_approval" && waiting.length && input.autoApprove?.(waiting)) {
+      stillMine();
+      try {
+        view = await cont(view.run_id, {
+          owner: input.owner, pendingId: String(view.pending_id), approved: true, requestId: input.requestId,
+        });
+      } catch (e) {
+        if (!(e instanceof AgentRunConflict)) throw e;
+        view = e.view;
+      }
+      continue;
+    }
+    if (view.status !== "awaiting_tool_execution") break;
     const results: Array<{ id: string; ok: boolean; content: unknown }> = [];
     for (const call of view.tool_calls || []) {
       stillMine(); // the user has moved on: do not act on the screen or the data for an old request

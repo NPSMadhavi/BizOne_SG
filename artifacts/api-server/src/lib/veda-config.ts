@@ -55,6 +55,10 @@ export type VedaRuntimeConfig = {
     uiActions?: string[];
     /** Changes data but is harmless enough to run without asking (agent engine only). */
     noApproval?: string[];
+    /** Still asked every time when the user has said "don't ask, just save" (see veda-save-access.ts). */
+    askEvenWithSaveAccess?: string[];
+    /** How long "don't ask, just save" lasts (hours, default 8, at most 24). */
+    saveAccessHours?: number;
   };
   /** Phrases the browser handles itself (stop, pause, shutdown, closePanel, interrupt); see po-app voice-controls.ts. */
   voiceControls?: Record<string, string[]>;
