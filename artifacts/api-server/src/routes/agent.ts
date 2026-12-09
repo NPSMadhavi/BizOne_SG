@@ -2317,11 +2317,20 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const recentTurns = messages.slice(-20);
 
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  // no-transform: Apache (mod_deflate on Plesk) must not compress, and so hold back, the stream.
+  res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   // Proxies (nginx on Plesk) must pass events through at once: the browser acts on them mid-turn
   // and reports the screen back while the server waits.
   res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  // An opening comment past common proxy buffer sizes pushes the stream open, and a comment every
+  // few seconds keeps it moving while the model thinks. Comments (": …") are ignored by the client.
+  res.write(`: stream open ${" ".repeat(2048)}\n\n`);
+  const keepAlive = setInterval(() => {
+    if (!res.writableEnded) res.write(": ping\n\n");
+  }, 5000);
+  res.on("close", () => clearInterval(keepAlive));
 
   // Page or record the answer is about; the panel opens it in voice mode and offers a button in typed chat.
   let show: ShowTarget | null = null;
