@@ -55,7 +55,7 @@
       "recallMemory", "findOrganizations", "listOrganizationSites", "listSiteLevels"
     ],
     "requiresApproval": [
-      "submitCurrentForm", "confirmDocument", "voidInvoice", "knockOffInvoice", "sendDocumentEmail",
+      "confirmDocument", "voidInvoice", "knockOffInvoice", "sendDocumentEmail",
       "createInvoice", "createQuotation", "createPurchaseOrder", "createEmployee", "createAsset",
       "createStockItem", "applyPreviewToApp", "forgetMemory",
       "updateOrganization", "updateSite", "updateSiteLevel"

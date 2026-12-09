@@ -11,10 +11,15 @@ export type ScreenInfo = {
   formOpen: boolean;
   formFields: number;
   fieldLabels: string[];
+  /** Validation messages the form shows next to its fields. */
+  fieldErrors: string[];
 };
 
-/** What the action asked for: a page, and/or that a form (page or dialog) is showing. */
-export type ScreenIntent = { path?: string; wantsForm?: boolean };
+/**
+ * What the action asked for: a page, and/or that a form (page or dialog) is showing.
+ * editsForm: the action filled or saved the form, so errors the form now shows mean it did not work.
+ */
+export type ScreenIntent = { path?: string; wantsForm?: boolean; editsForm?: "fill" | "save" };
 
 const clip = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
@@ -32,6 +37,7 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     formOpen: r.formOpen === true,
     formFields: Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 500) : 0,
     fieldLabels: Array.isArray(r.fieldLabels) ? r.fieldLabels.slice(0, 8).map((l) => clip(l, 40)).filter(Boolean) : [],
+    fieldErrors: Array.isArray(r.fieldErrors) ? r.fieldErrors.slice(0, 8).map((l) => clip(l, 160)).filter(Boolean) : [],
   };
 }
 
@@ -62,7 +68,9 @@ export function screenIntentFor(raw: any): ScreenIntent | null {
   if (raw._openDirectoryForm) return { wantsForm: true };
   if (raw._openRecord) return path ? { path } : {};
   if (raw._navigate) return path ? { path } : {};
-  if (raw._goBack || raw._closeDialog || raw._cancelForm || raw._uiClick || raw._fillForm || raw._formAction) return {};
+  if (raw._fillForm) return { editsForm: "fill" };
+  if (raw._formAction) return raw.action === "save" ? { editsForm: "save" } : {};
+  if (raw._goBack || raw._closeDialog || raw._cancelForm || raw._uiClick) return {};
   return null;
 }
 
@@ -72,6 +80,15 @@ export function screenIntentFor(raw: any): ScreenIntent | null {
  */
 export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): { confirmed: boolean | null; note?: string } {
   if (!screen) return { confirmed: null };
+  // The form rejected values: a save did not happen, a fill left invalid fields. Say which and why,
+  // so the model corrects those fields (with the form's own allowed values) instead of asking again.
+  if (intent.editsForm && screen.fieldErrors?.length) {
+    const what = intent.editsForm === "save" ? "Not saved: the form shows errors" : "The form shows errors after filling";
+    return {
+      confirmed: false,
+      note: `${what}: ${screen.fieldErrors.join("; ")}. Fix these fields with fillCurrentForm using a value the form accepts (for a list, one of the listed options exactly), then save again. Do not ask the user to confirm the save again.`,
+    };
+  }
   const wanted = intent.path ? pagePath(intent.path) : "";
   const wrongPage = Boolean(wanted) && pagePath(screen.path) !== wanted;
   const wantsForm = intent.wantsForm || (intent.path ? pathShowsForm(intent.path) : false);

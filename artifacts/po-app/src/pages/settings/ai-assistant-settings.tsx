@@ -45,6 +45,7 @@ const EMPTY = {
   voiceAccessMode: "standard" as VoiceAccessMode,
   continuousListening: true,
   allowInterruptions: true,
+  endOfSpeechMs: 1400,
 };
 
 /** Seconds per recording. The same sentence each time makes the three easy to compare. */
@@ -91,6 +92,7 @@ export function AiAssistantSettings() {
       voiceAccessMode: (data.voiceAccessMode || "standard") as VoiceAccessMode,
       continuousListening: data.continuousListening !== false,
       allowInterruptions: data.allowInterruptions !== false,
+      endOfSpeechMs: Number(data.endOfSpeechMs) > 0 ? Number(data.endOfSpeechMs) : EMPTY.endOfSpeechMs,
     };
     setForm(next);
     setSaved(next);
@@ -398,6 +400,29 @@ export function AiAssistantSettings() {
           </div>
         </div>
         {!isAdmin && <p className="-mt-4 text-xs text-slate-500">Only a company administrator can change the name, wake word and voice.</p>}
+
+        {/* ── Pause before the assistant takes your words ── */}
+        <div className="space-y-2">
+          <Label htmlFor="ai-end-of-speech" className="text-base font-semibold text-slate-900">Wait after you stop speaking</Label>
+          <div className="flex items-center gap-3">
+            <Input
+              id="ai-end-of-speech"
+              type="number"
+              min={0.6}
+              max={4}
+              step={0.1}
+              className="h-12 w-32 rounded-xl border-slate-200 text-base"
+              value={(form.endOfSpeechMs / 1000).toString()}
+              disabled={!isAdmin}
+              onChange={(e) => {
+                const sec = Number(e.target.value);
+                if (Number.isFinite(sec)) setForm({ ...form, endOfSpeechMs: Math.round(Math.min(4, Math.max(0.6, sec)) * 1000) });
+              }}
+            />
+            <span className="text-sm text-slate-600">seconds</span>
+          </div>
+          <p className="text-xs text-slate-500">How long {name} waits for you to go on before taking what you said. Raise it if you get cut off mid-sentence.</p>
+        </div>
 
         {/* ── Speaking voice ── */}
         <section className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/70 via-white to-violet-50/60 p-5 sm:p-7">

@@ -9,6 +9,8 @@ export type AssistantIdentity = {
   voiceAccessMode: VoiceAccessMode;
   continuousListening: boolean;
   allowInterruptions: boolean;
+  /** How long the user may pause before their words are taken as finished (ms). Company setting. */
+  endOfSpeechMs?: number;
   /** Someone in this company has a voice learnt by the server's speaker recognition. */
   hasEnrolledVoices?: boolean;
   /** The server's agent engine is on (VEDA_BRAIN=engine): every message goes to it, no browser shortcuts. */
@@ -33,6 +35,7 @@ export const DEFAULT_ASSISTANT: AssistantIdentity = {
   voiceAccessMode: "standard",
   continuousListening: true,
   allowInterruptions: true,
+  endOfSpeechMs: 1400,
   hasEnrolledVoices: false,
   agentBrain: false,
 };
@@ -62,6 +65,7 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     voiceAccessMode: normalizeMode(next?.voiceAccessMode),
     continuousListening: next?.continuousListening !== false,
     allowInterruptions: next?.allowInterruptions !== false,
+    endOfSpeechMs: normalizeEndOfSpeechMs(next?.endOfSpeechMs, current?.endOfSpeechMs),
     // GET /api/ai-assistant lists speakers; a config-only update keeps what we knew.
     hasEnrolledVoices: Array.isArray((next as any)?.speakers)
       ? (next as any).speakers.length > 0
@@ -73,6 +77,20 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     window.dispatchEvent(new CustomEvent("ai-assistant-config", { detail: current }));
   }
   return current;
+}
+
+/** The pause (ms) that ends a spoken command: never shorter than the company setting. */
+export function endOfSpeechMs(): number {
+  return normalizeEndOfSpeechMs(current.endOfSpeechMs);
+}
+
+function normalizeEndOfSpeechMs(value: unknown, fallback?: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) {
+    const f = Number(fallback);
+    return Number.isFinite(f) && f > 0 ? normalizeEndOfSpeechMs(f) : DEFAULT_ASSISTANT.endOfSpeechMs!;
+  }
+  return Math.round(Math.min(4000, Math.max(600, n)));
 }
 
 export function sanitizeName(value: unknown): string {

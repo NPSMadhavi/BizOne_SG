@@ -101,6 +101,7 @@ router.put("/ai-assistant", async (req, res): Promise<void> => {
     voiceAccessMode: "standard", // no voice lock
     continuousListening: body.continuousListening !== false,
     allowInterruptions: body.allowInterruptions !== false,
+    endOfSpeechMs: body.endOfSpeechMs,
   });
   logAudit({ req, action: "update", entityType: "ai_assistant", entityId: ids.companyId, entityLabel: config.agentName });
   res.json(config);

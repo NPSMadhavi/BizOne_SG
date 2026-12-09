@@ -15,6 +15,7 @@ import {
 import {
   attachVoiceVisibilityHandlers,
   cancelSpeak as runtimeCancelSpeak,
+  setBargeListenerActive,
   classifyTranscriptEcho,
   configureVoiceRuntime,
   clearPendingSpeech,
@@ -114,7 +115,7 @@ import {
   parseVisibleOrdinal,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, agentBrainOn } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, agentBrainOn, endOfSpeechMs } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import {
@@ -1820,19 +1821,48 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
   let queue = Promise.resolve();
   let spokeAny = false;
   let stopped = false;
+  // ONE listener for the whole reply. A new recogniser per sentence spent most of each short
+  // sentence starting up and dropped words said across sentence boundaries, so talking over
+  // Veda often did nothing and she kept speaking.
+  let spokenSoFar = "";
+  let bargeCtrl: AbortController | null = null;
+  let interruptHandled = false;
+
+  const startBargeListener = () => {
+    if (bargeCtrl || !onInterrupt || !bargeInAllowed(signal)) return;
+    const ctrl = new AbortController();
+    bargeCtrl = ctrl;
+    signal?.addEventListener("abort", () => ctrl.abort(), { once: true });
+    setBargeListenerActive(true);
+    ctrl.signal.addEventListener("abort", () => setBargeListenerActive(false), { once: true });
+    let cut = false;
+    const heardPromise = listenForBargeIn(() => spokenSoFar, ctrl.signal, () => {
+      cut = true;
+      stopped = true;
+      cancelSpeech({ bargeIn: true });
+    });
+    void heardPromise.then(async (heard) => {
+      // Listener done (interrupt captured or reply over): let the normal listener have the mic.
+      setBargeListenerActive(false);
+      if (!cut || interruptHandled || signal?.aborted) return;
+      interruptHandled = true;
+      const result = await interpretBargeIn(heard.trim());
+      onInterrupt(result.stop ? "stop" : result.answer || "");
+    });
+  };
+  const stopBargeListener = () => {
+    try { bargeCtrl?.abort(); } catch { /* ignore */ }
+  };
 
   const enqueue = (sentence: string) => {
     const clean = humanizeForSpeech(sentence);
     if (!clean || stopped || signal?.aborted) return;
     spokeAny = true;
+    spokenSoFar = `${spokenSoFar} ${clean}`.trim().slice(-2000);
+    startBargeListener();
     queue = queue.then(async () => {
       if (stopped || signal?.aborted) return;
-      if (!onInterrupt) return speak(clean, signal);
-      const result = await speakAndMaybeCapture(clean, { signal, captureAnswer: true });
-      if (result.interrupted) {
-        stopped = true;
-        onInterrupt(result.stop ? "stop" : result.answer || "");
-      }
+      await speak(clean, signal);
     });
   };
 
@@ -1850,6 +1880,8 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     stopped = true;
     buf = "";
     _activeSentenceSpeakers.delete(handle);
+    // Called from the interrupt handler too: the listener has already captured what they said.
+    if (!interruptHandled) stopBargeListener();
     cancelSpeech();
   };
   const handle = { stop };
@@ -1864,6 +1896,8 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
       await queue;
     } finally {
       _activeSentenceSpeakers.delete(handle);
+      // Reply finished: hand the mic back to the normal listener (unless an interrupt is being captured).
+      if (!stopped) stopBargeListener();
     }
     return spokeAny;
   };
@@ -2135,7 +2169,8 @@ function bargeInWords(transcript: string, spoken: string): string {
 }
 
 /** Listen while Veda speaks. Local VAD cuts TTS immediately; STT captures the utterance. */
-function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void): Promise<string> {
+function listenForBargeIn(spokenText: string | (() => string), signal: AbortSignal, onCut: () => void): Promise<string> {
+  const spokenNow = () => (typeof spokenText === "function" ? spokenText() : spokenText);
   return new Promise(resolve => {
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     let rec: any = null;
@@ -2145,12 +2180,19 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
     let maxWait: ReturnType<typeof setTimeout> | undefined;
     let startTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
+    let lastWordsAt = 0;
+    // The user may still be talking: wait for their pause, not the first word.
+    const pauseMs = endOfSpeechMs();
+    const maxCheck = () => {
+      if (heard && Date.now() - lastWordsAt < pauseMs) maxWait = setTimeout(maxCheck, pauseMs);
+      else finish();
+    };
     const fireCut = (reason: string) => {
       if (cutFired || signal.aborted) return;
       cutFired = true;
       logEchoDebug("barge-in cut", { reason });
       onCut();
-      if (!maxWait) maxWait = setTimeout(finish, 2500);
+      if (!maxWait) maxWait = setTimeout(maxCheck, Math.max(2500, pauseMs * 2));
     };
     const release = () => {
       clearTimeout(startTimer); clearTimeout(settle); clearTimeout(maxWait);
@@ -2180,7 +2222,7 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
           text += (evt.results[i][0]?.transcript || "") + " ";
           if (!evt.results[i].isFinal) final = false;
         }
-        const words = bargeInWords(normalizeVoiceTranscript(text), spoken);
+        const words = bargeInWords(normalizeVoiceTranscript(text), spokenNow());
         if (!words) return;
         if (heard === words && !final) return;
         if (!heard) {
@@ -2188,8 +2230,10 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
           fireCut("stt");
         }
         heard = words;
+        lastWordsAt = Date.now();
         clearTimeout(settle);
-        settle = setTimeout(finish, final ? 40 : (isPauseCommand(words) ? 150 : 350));
+        // Stop/pause act at once; anything else waits for the user's own pause.
+        settle = setTimeout(finish, isPauseCommand(words) || isStopCommand(words) ? 150 : pauseMs);
       };
       rec.onerror = (event: { error?: string }) => {
         if (event.error === "not-allowed" || event.error === "service-not-allowed") finish();
@@ -2213,15 +2257,46 @@ function listenForBargeIn(spoken: string, signal: AbortSignal, onCut: () => void
  * anything that matches what Veda is saying.
  * Disable with localStorage vedaBargeIn=0.
  */
+/** May the user talk over Veda right now? (company "Allow interruptions", browser support, opt-out). */
+function bargeInAllowed(signal?: AbortSignal): boolean {
+  if (typeof window === "undefined" || signal?.aborted) return false;
+  if (window.localStorage?.getItem("vedaBargeIn") === "0") return false;
+  return getAssistantIdentity().allowInterruptions
+    && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+}
+
+/** What the user said over Veda: end the conversation, just hush, or a new command. */
+async function interpretBargeIn(heard: string): Promise<{ interrupted: true; stop?: boolean; answer?: string }> {
+  if (isShutdownCommand(heard)) {
+    window.dispatchEvent(new Event("veda:shutdown"));
+    return { interrupted: true, stop: true };
+  }
+  // Like Google: "stop / wait / no / quiet" while she talks = stop talking and keep listening.
+  // Only a clear goodbye ends the conversation.
+  // Leading assistant name (whatever the company calls her) is not part of the command.
+  const lead = matchAssistantWake(heard);
+  const bare = (lead.hit ? (lead.followOn || "") : heard).trim();
+  const isEnd = /^(?:stop\s+listening|go\s+to\s+sleep|good\s*bye|bye(?:\s+bye)?|that'?s\s+(?:all|it)|end\s+(?:the\s+)?(?:conversation|chat)|exit)[.!]?$/i.test(bare);
+  const isHush = /^(?:stop(?:\s+(?:it|talking|speaking|please|now))?|ok(?:ay)?\s+stop|wait|hold\s+on|hang\s+on|one\s+(?:sec|second|moment)|quiet|be\s+quiet|shut\s+up|enough|no(?:[,\s]+no)*|cancel|never\s*mind|pause|excuse\s+me|sorry)[.!]?$/i.test(bare);
+  if (isEnd) return { interrupted: true, stop: true };
+  if (isHush || !bare) {
+    voiceTimelineMark("user_interrupt", { via: "voice_hush", text: heard.slice(0, 40) });
+    return { interrupted: true };
+  }
+  // Personal / restricted voice access: a command said over her goes through the same speaker
+  // check as the wake listener; an unknown voice only gets her to stop talking.
+  if (getAssistantIdentity().voiceAccessMode !== "standard" && !(await assertSpeakerForVoice())) {
+    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
+    return { interrupted: true };
+  }
+  return { interrupted: true, answer: heard };
+}
+
 async function speakAndMaybeCapture(
   text: string,
   opts?: { signal?: AbortSignal; captureAnswer?: boolean; fast?: boolean; force?: boolean },
 ): Promise<{ interrupted: boolean; stop?: boolean; answer?: string }> {
-  const bargeDisabled = typeof window !== "undefined" && window.localStorage?.getItem("vedaBargeIn") === "0";
-  // Company setting "Allow interruptions" off: she finishes every sentence.
-  const canBarge = Boolean(opts?.captureAnswer) && !bargeDisabled && !opts?.signal?.aborted
-    && getAssistantIdentity().allowInterruptions
-    && typeof window !== "undefined" && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+  const canBarge = Boolean(opts?.captureAnswer) && bargeInAllowed(opts?.signal);
 
   if (!canBarge) {
     await speak(text, opts?.signal, "other", { force: opts?.force });
@@ -2258,29 +2333,7 @@ async function speakAndMaybeCapture(
     opts?.signal?.removeEventListener("abort", onParentAbort);
   }
   if (!cut || opts?.signal?.aborted) return { interrupted: cut };
-  if (isShutdownCommand(heard)) {
-    window.dispatchEvent(new Event("veda:shutdown"));
-    return { interrupted: true, stop: true };
-  }
-  // Like Google: "stop / wait / no / quiet" while she talks = stop talking and keep listening.
-  // Only a clear goodbye ends the conversation.
-  // Leading assistant name (whatever the company calls her) is not part of the command.
-  const lead = matchAssistantWake(heard);
-  const bare = (lead.hit ? (lead.followOn || "") : heard).trim();
-  const isEnd = /^(?:stop\s+listening|go\s+to\s+sleep|good\s*bye|bye(?:\s+bye)?|that'?s\s+(?:all|it)|end\s+(?:the\s+)?(?:conversation|chat)|exit)[.!]?$/i.test(bare);
-  const isHush = /^(?:stop(?:\s+(?:it|talking|speaking|please|now))?|ok(?:ay)?\s+stop|wait|hold\s+on|hang\s+on|one\s+(?:sec|second|moment)|quiet|be\s+quiet|shut\s+up|enough|no(?:[,\s]+no)*|cancel|never\s*mind|pause|excuse\s+me|sorry)[.!]?$/i.test(bare);
-  if (isEnd) return { interrupted: true, stop: true };
-  if (isHush || !bare) {
-    voiceTimelineMark("user_interrupt", { via: "voice_hush", text: heard.slice(0, 40) });
-    return { interrupted: true };
-  }
-  // Personal / restricted voice access: a command said over her goes through the same speaker
-  // check as the wake listener; an unknown voice only gets her to stop talking.
-  if (getAssistantIdentity().voiceAccessMode !== "standard" && !(await assertSpeakerForVoice())) {
-    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
-    return { interrupted: true };
-  }
-  return { interrupted: true, answer: heard };
+  return interpretBargeIn(heard);
 }
 
 /**
@@ -2934,7 +2987,7 @@ async function listenWithWhisperFallback(
   }
   while (micBlocked() && !signal?.aborted) await new Promise(r=>setTimeout(r,60));
   if (signal?.aborted) return "";
-  const silenceMs = Math.max(opts?.silenceMs ?? 1200, 900);
+  const silenceMs = Math.max(opts?.silenceMs ?? 1200, endOfSpeechMs());
   let discarded = false;
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
@@ -3062,8 +3115,11 @@ function listenForCommand(
     let rec: any = null;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
     let sawNoSpeech = false;
-    // ~2s silence rule: submit interim if frozen without a final result
-    const silenceMs = opts?.silenceMs ?? 2000;
+    // Submit only after the user pauses: never sooner than the company's end-of-speech setting.
+    // A "final" result from the browser only means a short breath, not the end of the sentence.
+    const silenceMs = Math.max(opts?.silenceMs ?? 2000, endOfSpeechMs());
+    const wakeOnlyMs = Math.min(silenceMs, 700);
+    let lastHeardAt = 0;
 
     const scheduleSilenceSubmit = (candidate: string, timeoutMs: number) => {
       const cleanCand = candidate.trim();
@@ -3138,6 +3194,7 @@ function listenForCommand(
             voiceTimelineMark("transcript_dropped", { reason: _isSpeakingTts || isSpeakingNow() ? "speaking" : "tail", via: "listenForCommand" });
             return;
           }
+          lastHeardAt = Date.now();
           for (let i = evt.resultIndex; i < evt.results.length; i++) {
             const picked = pickBestSpeechAlternative(evt.results[i]);
             const t = picked.text.replace(/^(?:[a-zA-Z]\s+)+|(?:\s+[a-zA-Z])+$/g, "").trim();
@@ -3182,7 +3239,7 @@ function listenForCommand(
                 return;
               }
               const isWakeOnly = isWakeOnlyUtterance(finalText.trim());
-              scheduleSilenceSubmit(latestText, isWakeOnly ? 150 : Math.min(350, silenceMs));
+              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceMs);
             } else {
               if (isKnownVedaEcho(t)) continue;
               interimText = t;
@@ -3193,7 +3250,7 @@ function listenForCommand(
                 return;
               }
               const isWakeOnly = isWakeOnlyUtterance(latestText.trim());
-              scheduleSilenceSubmit(latestText, isWakeOnly ? 200 : silenceMs);
+              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceMs);
             }
           }
         };
@@ -3240,7 +3297,12 @@ function listenForCommand(
       }
     };
 
-    maxTimer = setTimeout(() => done(latestText ? normalizeVoiceTranscript(latestText) : ""), 10_000);
+    // Never cut someone off mid-sentence: past 10s, keep listening while words still arrive.
+    const maxCheck = () => {
+      if (latestText && Date.now() - lastHeardAt < silenceMs) { maxTimer = setTimeout(maxCheck, silenceMs); return; }
+      done(latestText ? normalizeVoiceTranscript(latestText) : "");
+    };
+    maxTimer = setTimeout(maxCheck, 10_000);
     signal?.addEventListener("abort", () => done(finalText));
 
     // Ensure wake mic is dead before command mic starts

@@ -200,6 +200,43 @@ function normalizeFields(fields: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
+/** Keep the field's own type: a text field gets "2", not 2; a number field gets 2, not "2". */
+function fitToCurrentType(value: unknown, current: unknown): unknown {
+  if (typeof current === "string" && typeof value === "number") return String(value);
+  if (typeof current === "number" && typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return value;
+}
+
+/**
+ * After setting a value, read the form's own validation message and correct the value from it,
+ * the way a person fixes what the form complains about. Works for any form (no field names here):
+ *  - "Invalid enum value. Expected 'hourly' | 'monthly', received 'Monthly'" → the matching option
+ *  - "Expected string, received number" → "2";  "Expected number, received string" → 2
+ */
+async function refitFromValidation(form: UseFormReturn<any>, name: string, value: unknown): Promise<void> {
+  try {
+    await form.trigger(name as any);
+  } catch { return; }
+  const message = String((form.getFieldState(name as any)?.error as any)?.message || "");
+  if (!message) return;
+  let next: unknown = undefined;
+  const allowed = message.match(/Expected\s+((?:'[^']*'\s*\|\s*)*'[^']*')/i);
+  if (allowed) {
+    const options = Array.from(allowed[1].matchAll(/'([^']*)'/g)).map((m) => m[1]);
+    const want = normalizeFieldKey(String(value ?? ""));
+    next = options.find((o) => normalizeFieldKey(o) === want)
+      ?? options.find((o) => want && (normalizeFieldKey(o).startsWith(want) || want.startsWith(normalizeFieldKey(o))));
+  } else if (/expected\s+string,\s*received\s+number/i.test(message) && typeof value === "number") {
+    next = String(value);
+  } else if (/expected\s+number,\s*received\s+string/i.test(message) && Number.isFinite(Number(value))) {
+    next = Number(value);
+  }
+  if (next === undefined || next === value) return;
+  form.setValue(name as any, next as any, { shouldDirty: true, shouldTouch: true, shouldValidate: true });
+}
+
 /** Top-level keys the line-item block below consumes on forms with an `items` array. */
 const LINE_ITEM_KEYS = new Set([
   "description", "item", "itemName", "qty", "quantity", "unitPrice", "price", "rate", "discount", "uom",
@@ -231,11 +268,13 @@ function applyFields(form: UseFormReturn<any>, fields: Record<string, unknown>) 
       return;
     }
     try {
-      form.setValue(target as any, value as any, {
+      const fitted = fitToCurrentType(value, currentValues[target]);
+      form.setValue(target as any, fitted as any, {
         shouldDirty: true,
         shouldTouch: true,
         shouldValidate: true,
       });
+      void refitFromValidation(form, target, fitted);
     } catch {
       // ignore
     }

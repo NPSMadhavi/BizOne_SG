@@ -43,7 +43,19 @@ export type AssistantConfig = {
   voiceAccessMode: VoiceAccessMode;
   continuousListening: boolean;
   allowInterruptions: boolean;
+  /** How long the user may pause before their words are taken as finished (ms). */
+  endOfSpeechMs: number;
 };
+
+export const END_OF_SPEECH_MIN_MS = 600;
+export const END_OF_SPEECH_MAX_MS = 4000;
+export const END_OF_SPEECH_DEFAULT_MS = 1400;
+
+export function normalizeEndOfSpeechMs(value: unknown, fallback = END_OF_SPEECH_DEFAULT_MS): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.round(Math.min(END_OF_SPEECH_MAX_MS, Math.max(END_OF_SPEECH_MIN_MS, n)));
+}
 
 export const ASSISTANT_DEFAULTS: AssistantConfig = {
   agentName: "Veda",
@@ -53,6 +65,7 @@ export const ASSISTANT_DEFAULTS: AssistantConfig = {
   voiceAccessMode: "standard",
   continuousListening: true,
   allowInterruptions: true,
+  endOfSpeechMs: END_OF_SPEECH_DEFAULT_MS,
 };
 
 function keyMaterial(): Buffer {
@@ -95,6 +108,7 @@ function ensureAssistantSettingsTable(pool: pg.Pool): Promise<void> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE company_ai_assistants ADD COLUMN IF NOT EXISTS wake_word TEXT NOT NULL DEFAULT '';
+      ALTER TABLE company_ai_assistants ADD COLUMN IF NOT EXISTS end_of_speech_ms INTEGER NOT NULL DEFAULT 1400;
   `).then(() => undefined).catch((error: unknown) => {
     settingsReady.delete(pool);
     throw error;
@@ -170,6 +184,7 @@ function asConfig(row: any): AssistantConfig {
     voiceAccessMode: "standard",
     continuousListening: row?.continuous_listening !== false,
     allowInterruptions: row?.allow_interruptions !== false,
+    endOfSpeechMs: normalizeEndOfSpeechMs(row?.end_of_speech_ms),
   };
 }
 
@@ -216,11 +231,11 @@ export async function getCompanyAssistant(companyId: number): Promise<AssistantC
       const config = asConfig(legacy.rows[0]);
       const inserted = await pool.query(
         `INSERT INTO company_ai_assistants
-          (company_id, agent_name, wake_word, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions)
-         VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8)
+          (company_id, agent_name, wake_word, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions, end_of_speech_ms)
+         VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9)
          ON CONFLICT (company_id) DO NOTHING RETURNING *`,
         [companyId, config.agentName, config.wakeWord, JSON.stringify(config.aliases), config.speakingVoice,
-          config.voiceAccessMode, config.continuousListening, config.allowInterruptions],
+          config.voiceAccessMode, config.continuousListening, config.allowInterruptions, config.endOfSpeechMs],
       );
       return asConfig(inserted.rows[0] ?? (await pool.query(select, [companyId])).rows[0]);
     }
@@ -249,12 +264,13 @@ export async function saveCompanyAssistant(companyId: number, patch: Partial<Ass
     ...patch,
     speakingVoice: normalizeSpeakingVoice(patch.speakingVoice) ?? current.speakingVoice,
     agentName: String(patch.agentName || current.agentName || "Veda").slice(0, 40),
+    endOfSpeechMs: normalizeEndOfSpeechMs(patch.endOfSpeechMs, current.endOfSpeechMs),
     wakeWord: String(patch.wakeWord ?? current.wakeWord ?? "").replace(/[^\p{L}\p{N} '\-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 60),
   };
   await pool.query(
     `INSERT INTO company_ai_assistants
-      (company_id, agent_name, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions, wake_word, updated_at)
-     VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,NOW())
+      (company_id, agent_name, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions, wake_word, end_of_speech_ms, updated_at)
+     VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,NOW())
      ON CONFLICT (company_id) DO UPDATE SET
       agent_name = EXCLUDED.agent_name,
       wake_word = EXCLUDED.wake_word,
@@ -263,8 +279,9 @@ export async function saveCompanyAssistant(companyId: number, patch: Partial<Ass
       voice_access_mode = EXCLUDED.voice_access_mode,
       continuous_listening = EXCLUDED.continuous_listening,
       allow_interruptions = EXCLUDED.allow_interruptions,
+      end_of_speech_ms = EXCLUDED.end_of_speech_ms,
       updated_at = NOW()`,
-    [companyId, next.agentName, JSON.stringify(next.aliases || []), next.speakingVoice || "", next.voiceAccessMode, next.continuousListening, next.allowInterruptions, next.wakeWord],
+    [companyId, next.agentName, JSON.stringify(next.aliases || []), next.speakingVoice || "", next.voiceAccessMode, next.continuousListening, next.allowInterruptions, next.wakeWord, next.endOfSpeechMs],
   );
   return next;
 }

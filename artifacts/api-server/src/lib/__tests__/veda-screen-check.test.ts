@@ -36,7 +36,22 @@ assert.equal(pathShowsForm("/news"), false);
 assert.equal(sanitizeScreen(null), null);
 assert.equal(sanitizeScreen({ path: "javascript:alert(1)" }), null);
 const clean = sanitizeScreen({ path: "/x", title: "  A   B ", formOpen: "yes", formFields: -3, fieldLabels: ["a", 2, "", "x".repeat(99)] })!;
-assert.deepEqual(clean, { path: "/x", title: "A B", dialog: null, formOpen: false, formFields: 0, fieldLabels: ["a", "2", "x".repeat(40)] });
+assert.deepEqual(clean, { path: "/x", title: "A B", dialog: null, formOpen: false, formFields: 0, fieldLabels: ["a", "2", "x".repeat(40)], fieldErrors: [] });
+
+// A save the form rejected: not saved, and the note names each field and why (any form).
+const rejected = { ...form, fieldErrors: [
+  "Salary Type: Invalid enum value. Expected 'hourly' | 'monthly', received 'Monthly'",
+  "Per hour charge: Expected string, received number",
+] };
+const saveMiss = screenOutcome({ editsForm: "save" }, rejected as any);
+assert.equal(saveMiss.confirmed, false);
+assert.match(saveMiss.note!, /^Not saved: the form shows errors: Salary Type: .*Per hour charge: /);
+assert.match(saveMiss.note!, /Do not ask the user to confirm the save again/);
+assert.equal(screenOutcome({ editsForm: "fill" }, rejected as any).confirmed, false);
+// No errors on screen: the fill/save is fine; errors never fail a plain navigation.
+assert.equal(screenOutcome({ editsForm: "save" }, { ...form, fieldErrors: [] } as any).confirmed, true);
+assert.equal(screenOutcome({ path: "/employees/new" }, rejected as any).confirmed, true);
+assert.deepEqual(sanitizeScreen({ path: "/x", fieldErrors: ["a: b", 3, ""] })!.fieldErrors, ["a: b", "3"]);
 
 console.log("veda screen check: ok");
 
@@ -45,6 +60,9 @@ assert.deepEqual(screenIntentFor({ _openForm: true, path: "/employees/new" }), {
 assert.deepEqual(screenIntentFor({ _openDirectoryForm: true, type: "vendor" }), { wantsForm: true });
 assert.deepEqual(screenIntentFor({ _navigate: true, path: "/invoices/7" }), { path: "/invoices/7" });
 assert.deepEqual(screenIntentFor({ _goBack: true }), {});
+assert.deepEqual(screenIntentFor({ _formAction: true, action: "save" }), { editsForm: "save" });
+assert.deepEqual(screenIntentFor({ _formAction: true, action: "preview" }), {});
+assert.deepEqual(screenIntentFor({ _fillForm: true, fields: {} }), { editsForm: "fill" });
 assert.equal(screenIntentFor({ matches: [] }), null); // a lookup does not touch the screen
 assert.equal(screenIntentFor(null), null);
 console.log("veda screen intent: ok");

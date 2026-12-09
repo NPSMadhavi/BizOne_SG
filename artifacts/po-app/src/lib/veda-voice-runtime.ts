@@ -864,7 +864,7 @@ function scheduleRestart(delayMs: number) {
 }
 
 function ensureRecognition() {
-  if (_micHeld) return;
+  if (_micHeld || _bargeListenerActive) return;
   if (!_recDesired || micBlocked() || _phase === "SPEAKING" || _phase === "THINKING") {
     if (_recDesired && micBlocked()) scheduleRestart(80);
     return;
@@ -1076,6 +1076,24 @@ function ensureRecognition() {
 }
 
 let _micHeld = false;
+/** A reply-long "talk over Veda" listener owns the mic; don't start the background recogniser. */
+let _bargeListenerActive = false;
+
+/**
+ * Chrome runs one SpeechRecognition at a time. While Veda reads a reply, the panel keeps one
+ * interruption listener open across all its sentences; this stops the background listener from
+ * restarting between sentences and stealing the mic. Released → normal listening resumes.
+ */
+export function setBargeListenerActive(on: boolean): void {
+  if (on === _bargeListenerActive) return;
+  _bargeListenerActive = on;
+  if (on) {
+    if (_restartTimer) { clearTimeout(_restartTimer); _restartTimer = null; }
+    killRec("barge_listener");
+  } else {
+    ensureRecognition();
+  }
+}
 
 /**
  * Hand the microphone to another recorder (Settings: voice samples, wake-word test) so the
