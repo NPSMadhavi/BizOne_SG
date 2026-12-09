@@ -9,6 +9,8 @@ import {
   summarizeTransactions,
 } from "../lib/income-expenses.js";
 import { hideJournalsForDeletedSources } from "../lib/journal-entry-remove.js";
+import { repairIncomeCashBankJEs } from "../lib/income-auto-post.js";
+import { repairExpenseCashBankJEs } from "../lib/expense-auto-post.js";
 
 const router: IRouter = Router();
 
@@ -52,6 +54,9 @@ function periodDates(req: any): { from: string | null; to: string | null } {
 async function prepare(companyId: number) {
   await ensureAccountsSeeded(companyId);
   await hideJournalsForDeletedSources(companyId).catch(() => undefined);
+  // Cash paymentMethod → GL 1000; bank → 1010 (fixes Cash Received / Cash Payments boxes)
+  await repairIncomeCashBankJEs(companyId).catch(() => undefined);
+  await repairExpenseCashBankJEs(companyId).catch(() => undefined);
 }
 
 /** GET /api/income-expenses/dashboard */

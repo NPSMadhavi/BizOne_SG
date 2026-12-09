@@ -5,21 +5,23 @@
  * Singapore IRAS-aligned — standard-rated, zero-rated, exempt, out-of-scope.
  *
  * ON INCOME CONFIRMED (standard-rated):
- *   DR 1010 Cash at Bank - SGD     = amount + gstAmount  → cash received
- *   CR <revenue account>           = amount              → income recognised
- *   CR 2010 GST Output Tax Payable = gstAmount           → output tax liability
+ *   DR Cash 1000 OR Bank 1010        = amount + gstAmount  → money received
+ *   CR <revenue account>             = amount              → income recognised
+ *   CR 2010 GST Output Tax Payable   = gstAmount           → output tax liability
  *
  * ON INCOME CONFIRMED (zero-rated / exempt / out-of-scope — no GST leg):
- *   DR 1010 Cash at Bank - SGD     = amount
- *   CR <revenue account>           = amount
+ *   DR Cash 1000 OR Bank 1010        = amount
+ *   CR <revenue account>             = amount
+ *
+ * Cash vs Bank: paymentMethod === "cash" → 1000; otherwise → 1010.
  *
  * ON INCOME VOIDED → reverse the JE
  *
  * All functions are idempotent (safe to call multiple times).
  */
 
-import { db, accountsTable, journalEntriesTable, journalLinesTable } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
+import { db, accountsTable, journalEntriesTable, journalLinesTable, incomeRecordsTable } from "@workspace/db";
+import { eq, and, sql } from "drizzle-orm";
 import { ensureAccountsSeeded } from "./accounts-seed.js";
 import { assertPeriodWritable } from "./financial-year.js";
 import { toSgd } from "./exchange-rate.js";
@@ -37,6 +39,10 @@ async function getAccountById(id: number) {
   return acct ?? null;
 }
 
+function cashBankCodeForPaymentMethod(paymentMethod: string | null | undefined): "1000" | "1010" {
+  return String(paymentMethod || "bank_transfer").toLowerCase() === "cash" ? "1000" : "1010";
+}
+
 // ── Income Confirmed ──────────────────────────────────────────────────────────
 
 export async function postIncomeJE(
@@ -49,6 +55,7 @@ export async function postIncomeJE(
     gstAmount: number | string;
     gstTreatment: string;
     accountId?: number | null;
+    paymentMethod?: string | null;
     currency?: string | null;
     exchangeRate?: string | number | null;
   },
@@ -60,7 +67,7 @@ export async function postIncomeJE(
   const periodCheck = await assertPeriodWritable(income.companyId, income.incomeDate);
   if (!periodCheck.ok) throw new Error(periodCheck.error);
 
-  // Idempotency check
+  // Idempotency check — still repair debit cash/bank if payment method says cash vs bank
   const [existing] = await db.select({ id: journalEntriesTable.id })
     .from(journalEntriesTable)
     .where(and(
@@ -69,16 +76,20 @@ export async function postIncomeJE(
       eq(journalEntriesTable.refId, income.id),
     ))
     .limit(1);
-  if (existing) return;
+  if (existing) {
+    await repairIncomeDebitAccount(existing.id, income.companyId, income.paymentMethod, log);
+    return;
+  }
 
-  const bankAcct = await getAccountByCode(income.companyId, "1010");
+  const moneyCode = cashBankCodeForPaymentMethod(income.paymentMethod);
+  const moneyAcct = await getAccountByCode(income.companyId, moneyCode);
   // Fall back to account 4200 (Other Operating Revenue) if no accountId given
   const revenueAcct = income.accountId
     ? await getAccountById(income.accountId)
     : await getAccountByCode(income.companyId, "4200");
 
-  if (!bankAcct || !revenueAcct) {
-    if (log) log.warn({ companyId: income.companyId }, "income-auto-post: bank or revenue account not found");
+  if (!moneyAcct || !revenueAcct) {
+    if (log) log.warn({ companyId: income.companyId, moneyCode }, "income-auto-post: cash/bank or revenue account not found");
     return;
   }
 
@@ -109,19 +120,106 @@ export async function postIncomeJE(
         return;
       }
       await db.insert(journalLinesTable).values([
-        { journalEntryId: entry.id, accountId: bankAcct.id,    description: desc, debit: gross, credit: "0.00" },
+        { journalEntryId: entry.id, accountId: moneyAcct.id,   description: desc, debit: gross, credit: "0.00" },
         { journalEntryId: entry.id, accountId: revenueAcct.id, description: desc, debit: "0.00", credit: net   },
         { journalEntryId: entry.id, accountId: gstAcct.id,     description: desc, debit: "0.00", credit: gst   },
       ]);
     } else {
       await db.insert(journalLinesTable).values([
-        { journalEntryId: entry.id, accountId: bankAcct.id,    description: desc, debit: net,   credit: "0.00" },
+        { journalEntryId: entry.id, accountId: moneyAcct.id,   description: desc, debit: net,   credit: "0.00" },
         { journalEntryId: entry.id, accountId: revenueAcct.id, description: desc, debit: "0.00", credit: net   },
       ]);
     }
   } catch (err) {
     if (log) log.error({ err, incomeId: income.id }, "income-auto-post: JE insert failed (non-fatal)");
   }
+}
+
+/** Move income JE debit line onto Cash 1000 or Bank 1010 to match paymentMethod. */
+async function repairIncomeDebitAccount(
+  journalEntryId: number,
+  companyId: number,
+  paymentMethod: string | null | undefined,
+  log?: any,
+): Promise<void> {
+  const moneyCode = cashBankCodeForPaymentMethod(paymentMethod);
+  const moneyAcct = await getAccountByCode(companyId, moneyCode);
+  const otherCode = moneyCode === "1000" ? "1010" : "1000";
+  const otherAcct = await getAccountByCode(companyId, otherCode);
+  if (!moneyAcct) return;
+
+  const lines = await db.select().from(journalLinesTable)
+    .where(eq(journalLinesTable.journalEntryId, journalEntryId));
+  const debitLine = lines.find((l) => (parseFloat(l.debit ?? "0") || 0) > 0.004);
+  if (!debitLine) return;
+  if (debitLine.accountId === moneyAcct.id) return;
+  // Only rewrite when the debit is on the sibling cash/bank account (avoid touching revenue/GST)
+  if (otherAcct && debitLine.accountId !== otherAcct.id) return;
+
+  await db.update(journalLinesTable)
+    .set({ accountId: moneyAcct.id })
+    .where(eq(journalLinesTable.id, debitLine.id));
+  if (log) {
+    log.info(
+      { journalEntryId, fromAccountId: debitLine.accountId, toAccountId: moneyAcct.id, moneyCode },
+      "income-auto-post: repaired cash/bank debit account",
+    );
+  }
+}
+
+/**
+ * Fix already-posted income JEs so cash receipts hit 1000 (Cash Received box)
+ * and bank receipts hit 1010 (Bank Received box).
+ */
+export async function repairIncomeCashBankJEs(companyId: number, log?: any): Promise<number> {
+  await ensureAccountsSeeded(companyId);
+  const cashAcct = await getAccountByCode(companyId, "1000");
+  const bankAcct = await getAccountByCode(companyId, "1010");
+  if (!cashAcct || !bankAcct) return 0;
+
+  const rows = await db
+    .select({
+      entryId: journalEntriesTable.id,
+      paymentMethod: incomeRecordsTable.paymentMethod,
+    })
+    .from(journalEntriesTable)
+    .innerJoin(
+      incomeRecordsTable,
+      and(
+        eq(incomeRecordsTable.id, journalEntriesTable.refId),
+        eq(incomeRecordsTable.companyId, companyId),
+      ),
+    )
+    .where(
+      and(
+        eq(journalEntriesTable.companyId, companyId),
+        eq(journalEntriesTable.refType, "income_record"),
+        eq(journalEntriesTable.status, "posted"),
+        sql`${journalEntriesTable.reversalOfId} IS NULL`,
+        sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
+      ),
+    );
+
+  let fixed = 0;
+  for (const row of rows) {
+    const wantCash = String(row.paymentMethod || "").toLowerCase() === "cash";
+    const target = wantCash ? cashAcct : bankAcct;
+    const sibling = wantCash ? bankAcct : cashAcct;
+    const lines = await db.select().from(journalLinesTable)
+      .where(eq(journalLinesTable.journalEntryId, row.entryId));
+    const debitLine = lines.find((l) => (parseFloat(l.debit ?? "0") || 0) > 0.004);
+    if (!debitLine) continue;
+    if (debitLine.accountId === target.id) continue;
+    if (debitLine.accountId !== sibling.id) continue;
+    await db.update(journalLinesTable)
+      .set({ accountId: target.id })
+      .where(eq(journalLinesTable.id, debitLine.id));
+    fixed += 1;
+  }
+  if (fixed > 0 && log) {
+    log.info({ companyId, fixed }, "income-auto-post: repaired income cash/bank JE debits");
+  }
+  return fixed;
 }
 
 // ── Income Voided / Deleted ───────────────────────────────────────────────────

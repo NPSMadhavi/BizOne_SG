@@ -21,10 +21,14 @@ type AcctRef = { code: string; name: string; type?: string | null; subType?: str
 function isCashAccount(acct: AcctRef | undefined | null): boolean {
   if (!acct?.code) return false;
   if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
-  if (CASH_CODES.has(acct.code)) return true;
+  // Chart codes 1000 / 1030 are always Cash (never Bank) — drives Cash Received / Cash Payments
+  if (CASH_CODES.has(String(acct.code).trim())) return true;
   const n = String(acct.name || "");
-  if (/cash\s*at\s*bank|\bbank\b/i.test(n)) return false;
-  return /petty\s*cash|^cash\b|cash\s*(on\s*hand|&|and)\s*cash|cash\s*equivalents/i.test(n);
+  if (/cash\s*&\s*cash\s*equivalents|cash\s+equivalents/i.test(n)) return true;
+  if (/cash\s*at\s*bank/i.test(n)) return false;
+  // "bank" in the name means bank GL — except pure cash labels above
+  if (/\bbank\b/i.test(n)) return false;
+  return /petty\s*cash|^cash\b|cash\s*(on\s*hand|&|and)\s*cash/i.test(n);
 }
 
 function isBankAccount(acct: AcctRef | undefined | null): boolean {
@@ -335,14 +339,18 @@ export async function buildIncomeExpenseTransactions(
           ? mapIncomeCategory(contra.code, contra.name, contra.subType)
           : contra?.code === "1100" || /receivable|debtor/i.test(contraName)
             ? "Collections (AR)"
-            : "Other Cash Receipts")
+            : paymentMethod === "cash"
+              ? "Other Cash Receipts"
+              : "Other Bank Receipts")
       : (contra?.type === "expense"
           ? mapExpenseCategory(contra.code, contra.name, contra.subType)
           : contra?.code === "2000" || /payable|creditor/i.test(contraName)
             ? "Payments (AP)"
             : /salary|payroll|cpf/i.test(contraName) || entry.refType === "payroll" || entry.refType === "cpf"
               ? "Salaries and Wages"
-              : "Other Cash Payments");
+              : paymentMethod === "cash"
+                ? "Other Cash Payments"
+                : "Other Bank Payments");
 
     const desc = entry.description || lines.map((l) => l.description).find(Boolean) || "";
     out.push({
@@ -483,7 +491,7 @@ export async function buildCashBankFlows(
         if (isCashAccount(acct)) {
           cashReceived += debit;
           cashPayments += credit;
-        } else {
+        } else if (isBankAccount(acct)) {
           bankReceived += debit;
           bankPayments += credit;
         }

@@ -48,6 +48,7 @@ interface AttachFile {
 }
 
 const GST_OPTIONS = [
+  { value: "select",         label: "Select" },
   { value: "standard_rated", label: "Standard-Rated (9%)" },
   { value: "zero_rated",     label: "Zero-Rated (0%)" },
   { value: "exempt",         label: "Exempt" },
@@ -114,7 +115,7 @@ export default function IncomeNew() {
       description:   "",
       category:      "",
       amount:        "",
-      gstTreatment:  "standard_rated",
+      gstTreatment:  "select",
       gstAmount:     "",
       gstClaimable:  false,
       isDeductible:  true,
@@ -300,6 +301,10 @@ export default function IncomeNew() {
   const onSubmit = async (data: IncomeForm, status: "draft" | "confirmed") => {
     if (!data.accountId) {
       toast({ title: "Please select a ledger", variant: "destructive" });
+      return;
+    }
+    if (!data.gstTreatment || data.gstTreatment === "select") {
+      toast({ title: "GST Treatment required", description: "Please select a GST Treatment.", variant: "destructive" });
       return;
     }
     if (!data.amount || isNaN(parseFloat(data.amount))) {
@@ -493,8 +498,8 @@ export default function IncomeNew() {
                   <div className="space-y-1.5">
                     <Label>GST Treatment</Label>
                     <Controller name="gstTreatment" control={form.control} render={({ field }) => (
-                      <Select value={field.value} onValueChange={onGstTreatmentChange}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                      <Select value={field.value || "select"} onValueChange={onGstTreatmentChange}>
+                        <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                         <SelectContent>{GST_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
                       </Select>
                     )} />

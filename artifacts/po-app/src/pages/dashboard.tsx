@@ -23,6 +23,10 @@ import {
   Clock,
   ArrowRight,
   ChevronDown,
+  FileSpreadsheet,
+  Truck,
+  Check,
+  type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import { fmtDate } from "@/lib/utils";
@@ -32,8 +36,14 @@ import {
   useDateRangeOptional,
   type FinancialYearSummary,
 } from "@/contexts/date-range-context";
-import { PERIOD_PRESETS, fmtRangeLabel, inRange } from "@/lib/date-range";
+import { fmtRangeLabel, inRange, rangeForPreset, type PeriodPreset } from "@/lib/date-range";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 async function fetchJsonList(path: string): Promise<any[]> {
   const res = await fetch(path, { credentials: "include" });
@@ -104,81 +114,105 @@ function niceChartMax(rawMax: number) {
   return nice * mag;
 }
 
-function buildSmoothPath(
-  points: Array<{ x: number; y: number }>,
-  yMin: number,
-  yMax: number,
-) {
-  if (points.length === 0) return "";
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-  const clampY = (y: number) => Math.min(yMax, Math.max(yMin, y));
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i - 1] || points[i];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[i + 2] || p2;
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
-    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x} ${p2.y}`;
+type ChartSeriesFocus = "both" | "income" | "expense";
+
+/** Rounded-top vertical bar path for a professional grouped bar chart. */
+function roundedBarPath(x: number, y: number, w: number, h: number, r: number) {
+  const radius = Math.max(0, Math.min(r, w / 2, h));
+  if (h <= 0 || w <= 0) return "";
+  if (radius <= 0.5) {
+    return `M ${x} ${y + h} L ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} Z`;
   }
-  return d;
+  return [
+    `M ${x} ${y + h}`,
+    `L ${x} ${y + radius}`,
+    `Q ${x} ${y} ${x + radius} ${y}`,
+    `L ${x + w - radius} ${y}`,
+    `Q ${x + w} ${y} ${x + w} ${y + radius}`,
+    `L ${x + w} ${y + h}`,
+    "Z",
+  ].join(" ");
 }
 
-function LineChart({
+function BarChart({
   incomeValues,
   expenseValues,
   labels,
+  focus = "both",
 }: {
   incomeValues: number[];
   expenseValues: number[];
   labels: string[];
+  focus?: ChartSeriesFocus;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const padL = 44;
-  const padR = 16;
-  const padT = 12;
-  const padB = 30;
+  const padL = 48;
+  const padR = 18;
+  const padT = 22;
+  const padB = 38;
   const width = 640;
-  const height = 280;
+  const height = 292;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const baselineY = padT + plotH;
-  const n = Math.max(incomeValues.length, expenseValues.length, labels.length, 2);
+  const n = Math.max(incomeValues.length, expenseValues.length, labels.length, 1);
+  const incomeDimmed = focus === "expense";
+  const expenseDimmed = focus === "income";
   const rawMax = Math.max(...incomeValues, ...expenseValues, 0);
   const maxVal = niceChartMax(rawMax);
   const ticks = [0, 1, 2, 3, 4].map((i) => (maxVal * (4 - i)) / 4);
 
-  const toPoint = (values: number[]) =>
-    Array.from({ length: n }, (_, i) => {
-      const v = Math.max(0, values[i] ?? 0);
-      const x = padL + (i / Math.max(n - 1, 1)) * plotW;
-      const y = baselineY - (v / maxVal) * plotH;
-      return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) };
-    });
+  const groupGap = Math.min(28, Math.max(10, plotW / (n * 4)));
+  const groupW = (plotW - groupGap * (n + 1)) / n;
+  const barGap = Math.max(4, Math.min(10, groupW * 0.12));
+  const barW = Math.max(8, Math.min(34, (groupW - barGap) / 2));
+  const showSingle =
+    focus === "income" ? "income" : focus === "expense" ? "expense" : "both";
 
-  const incomePts = toPoint(incomeValues);
-  const expensePts = toPoint(expenseValues);
-  const incomePath = buildSmoothPath(incomePts, padT, baselineY);
-  const expensePath = buildSmoothPath(expensePts, padT, baselineY);
-  const lastIncome = incomePts[incomePts.length - 1];
-  const areaD = incomePts.length
-    ? `${incomePath} L ${lastIncome.x} ${baselineY} L ${incomePts[0].x} ${baselineY} Z`
-    : "";
+  const groups = Array.from({ length: n }, (_, i) => {
+    const groupX = padL + groupGap + i * (groupW + groupGap);
+    const income = Math.max(0, incomeValues[i] ?? 0);
+    const expense = Math.max(0, expenseValues[i] ?? 0);
+    const incomeH = (income / maxVal) * plotH;
+    const expenseH = (expense / maxVal) * plotH;
+    const pairW =
+      showSingle === "both" ? barW * 2 + barGap : barW;
+    const startX = groupX + Math.max(0, (groupW - pairW) / 2);
+    const incomeX = showSingle === "expense" ? startX : startX;
+    const expenseX =
+      showSingle === "income"
+        ? startX
+        : showSingle === "expense"
+          ? startX
+          : startX + barW + barGap;
+    return {
+      i,
+      label: labels[i] ?? "",
+      income,
+      expense,
+      incomeX,
+      expenseX,
+      incomeY: baselineY - incomeH,
+      expenseY: baselineY - expenseH,
+      incomeH,
+      expenseH,
+      centerX: groupX + groupW / 2,
+    };
+  });
 
-  const activeIdx = hoverIdx ?? incomePts.length - 1;
-  const activeIncome = incomePts[activeIdx];
-  const activeExpense = expensePts[activeIdx];
-  const tipW = 128;
-  const tipH = 62;
-  const tipX = activeIncome
-    ? Math.min(Math.max(activeIncome.x - tipW / 2, padL), width - padR - tipW)
+  const tipW = 168;
+  const tipH = 92;
+  const active = hoverIdx != null ? groups[hoverIdx] : null;
+  const tipX = active
+    ? Math.min(Math.max(active.centerX - tipW / 2, padL), width - padR - tipW)
     : padL;
-  const tipY = activeIncome
-    ? Math.max(padT, Math.min(activeIncome.y, activeExpense?.y ?? activeIncome.y) - tipH - 12)
+  const tipY = active
+    ? Math.max(
+        padT,
+        Math.min(active.incomeY, active.expenseY) - tipH - 12,
+      )
     : padT;
+  const netAtPoint = active ? active.income - active.expense : 0;
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -187,48 +221,78 @@ function LineChart({
       setHoverIdx(null);
       return;
     }
-    const t = (x - padL) / plotW;
-    const idx = Math.round(t * Math.max(n - 1, 1));
-    setHoverIdx(Math.max(0, Math.min(n - 1, idx)));
+    let best = 0;
+    let bestDist = Infinity;
+    for (const g of groups) {
+      const d = Math.abs(g.centerX - x);
+      if (d < bestDist) {
+        bestDist = d;
+        best = g.i;
+      }
+    }
+    setHoverIdx(best);
   };
 
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
       className="h-full min-h-[280px] w-full cursor-crosshair"
-      preserveAspectRatio="none"
+      preserveAspectRatio="xMidYMid meet"
       role="img"
-      aria-label="Income vs expense chart"
+      aria-label="Income vs expense bar chart"
       onMouseMove={onMove}
       onMouseLeave={() => setHoverIdx(null)}
     >
       <defs>
-        <linearGradient id="incomeAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#2B7BE8" stopOpacity="0.42" />
-          <stop offset="40%" stopColor="#2B7BE8" stopOpacity="0.18" />
-          <stop offset="100%" stopColor="#2B7BE8" stopOpacity="0.02" />
+        <linearGradient id="dashIncomeBar" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#5BA3F5" />
+          <stop offset="45%" stopColor="#2B7BE8" />
+          <stop offset="100%" stopColor="#1D5FC4" />
         </linearGradient>
+        <linearGradient id="dashExpenseBar" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#4A67B8" />
+          <stop offset="50%" stopColor="#1E3A8A" />
+          <stop offset="100%" stopColor="#152A63" />
+        </linearGradient>
+        <linearGradient id="dashPlotWash" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#F4F8FD" />
+          <stop offset="100%" stopColor="#EEF3FB" />
+        </linearGradient>
+        <filter id="dashBarSoft" x="-30%" y="-20%" width="160%" height="150%">
+          <feDropShadow dx="0" dy="4" stdDeviation="3.5" floodColor="#1E3A8A" floodOpacity="0.18" />
+        </filter>
+        <filter id="dashTipSoft" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="0" dy="6" stdDeviation="5" floodColor="#0B1630" floodOpacity="0.28" />
+        </filter>
+        <pattern id="dashPlotDots" width="12" height="12" patternUnits="userSpaceOnUse">
+          <circle cx="1.2" cy="1.2" r="0.9" fill="#D5E0F2" opacity="0.55" />
+        </pattern>
       </defs>
+
+      <rect x={padL} y={padT} width={plotW} height={plotH} fill="url(#dashPlotWash)" rx="14" />
+      <rect x={padL} y={padT} width={plotW} height={plotH} fill="url(#dashPlotDots)" rx="14" opacity="0.55" />
 
       {ticks.map((tick, i) => {
         const y = padT + (i / 4) * plotH;
         return (
           <g key={`tick-${i}`}>
             <line
-              x1={padL}
+              x1={padL + 6}
               y1={y}
-              x2={width - padR}
+              x2={width - padR - 6}
               y2={y}
-              stroke="#D7E0F0"
-              strokeWidth="1"
-              strokeDasharray="4 6"
+              stroke={i === 4 ? "#C5D2E8" : "#DCE5F4"}
+              strokeWidth={i === 4 ? 1.4 : 1}
+              strokeDasharray={i === 4 ? undefined : "2 6"}
             />
             <text
               x={padL - 10}
               y={y + 3.5}
               textAnchor="end"
-              fill="#8B9BB4"
-              fontSize="11"
+              fill="#7B8BA5"
+              fontSize="10.5"
+              fontFamily="ui-sans-serif, system-ui, sans-serif"
+              fontWeight="500"
             >
               {formatAxisTick(tick)}
             </text>
@@ -236,109 +300,99 @@ function LineChart({
         );
       })}
 
-      <line x1={padL} y1={padT} x2={padL} y2={baselineY} stroke="#B8C5DB" strokeWidth="1.5" />
-      <line x1={padL} y1={baselineY} x2={width - padR} y2={baselineY} stroke="#B8C5DB" strokeWidth="1.5" />
-
-      {areaD ? <path d={areaD} fill="url(#incomeAreaGrad)" /> : null}
-
-      {/* Expense (#1E3A8A) under Income (#2B7BE8) — both visible like reference */}
-      <path
-        d={expensePath}
-        fill="none"
-        stroke="#1E3A8A"
-        strokeWidth="2.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d={incomePath}
-        fill="none"
-        stroke="#2B7BE8"
-        strokeWidth="3.25"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      {lastIncome && hoverIdx === null ? (
-        <>
-          {expensePts[expensePts.length - 1] ? (
-            <circle
-              cx={expensePts[expensePts.length - 1].x}
-              cy={expensePts[expensePts.length - 1].y}
-              r="4.5"
-              fill="#FFFFFF"
-              stroke="#1E3A8A"
-              strokeWidth="2.25"
-            />
-          ) : null}
-          <circle
-            cx={lastIncome.x}
-            cy={lastIncome.y}
-            r="6.5"
-            fill="#FFFFFF"
-            stroke="#2B7BE8"
-            strokeWidth="3"
-          />
-        </>
-      ) : null}
-
-      {labels.map((label, i) => {
-        const x = padL + (i / Math.max(n - 1, 1)) * plotW;
+      {groups.map((g) => {
+        const activeGroup = hoverIdx === g.i;
+        const incomePath = roundedBarPath(g.incomeX, g.incomeY, barW, g.incomeH, 8);
+        const expensePath = roundedBarPath(g.expenseX, g.expenseY, barW, g.expenseH, 8);
         return (
-          <g key={`${label}-${i}`}>
-            <line
-              x1={x}
-              y1={baselineY}
-              x2={x}
-              y2={baselineY + 5}
-              stroke="#B8C5DB"
-              strokeWidth="1.5"
-            />
+          <g key={`group-${g.i}`}>
+            {activeGroup ? (
+              <rect
+                x={g.centerX - groupW / 2 - 2}
+                y={padT + 4}
+                width={groupW + 4}
+                height={plotH - 4}
+                rx="10"
+                fill="#2B7BE8"
+                opacity="0.05"
+              />
+            ) : null}
+
+            {showSingle !== "income" && expensePath ? (
+              <path
+                d={expensePath}
+                fill="url(#dashExpenseBar)"
+                opacity={expenseDimmed ? 0.22 : activeGroup ? 1 : 0.92}
+                filter={activeGroup && !expenseDimmed ? "url(#dashBarSoft)" : undefined}
+              />
+            ) : null}
+            {showSingle !== "expense" && incomePath ? (
+              <path
+                d={incomePath}
+                fill="url(#dashIncomeBar)"
+                opacity={incomeDimmed ? 0.22 : activeGroup ? 1 : 0.95}
+                filter={activeGroup && !incomeDimmed ? "url(#dashBarSoft)" : undefined}
+              />
+            ) : null}
+
             <text
-              x={x}
-              y={height - 6}
-              fill="#8B9BB4"
-              fontSize="11"
-              textAnchor={i === 0 ? "start" : i === labels.length - 1 ? "end" : "middle"}
+              x={g.centerX}
+              y={height - 10}
+              fill={activeGroup ? "#1E3A8A" : "#7B8BA5"}
+              fontSize="10.5"
+              fontFamily="ui-sans-serif, system-ui, sans-serif"
+              fontWeight={activeGroup ? "700" : "500"}
+              textAnchor="middle"
             >
-              {label}
+              {g.label}
             </text>
           </g>
         );
       })}
 
-      {hoverIdx !== null && activeIncome && activeExpense ? (
-        <g pointerEvents="none">
-          <line
-            x1={activeIncome.x}
-            y1={padT}
-            x2={activeIncome.x}
-            y2={baselineY}
-            stroke="#94A3B8"
-            strokeWidth="1"
-            strokeDasharray="3 4"
-          />
-          <circle cx={activeIncome.x} cy={activeIncome.y} r="6" fill="#FFFFFF" stroke="#2B7BE8" strokeWidth="3" />
-          <circle cx={activeExpense.x} cy={activeExpense.y} r="5.5" fill="#FFFFFF" stroke="#1E3A8A" strokeWidth="2.5" />
-          <rect
-            x={tipX}
-            y={tipY}
-            width={tipW}
-            height={tipH}
-            rx="10"
-            fill="#0F1C33"
-            opacity="0.92"
-          />
-          <text x={tipX + 12} y={tipY + 18} fill="#E2E8F0" fontSize="10" fontWeight="600">
-            {labels[hoverIdx] ?? ""}
+      {/* Legend */}
+      <g transform={`translate(${padL + 10}, ${padT + 10})`}>
+        <rect width="148" height="24" rx="12" fill="#FFFFFF" opacity="0.94" />
+        <circle cx="14" cy="12" r="3.6" fill="#2B7BE8" />
+        <text x="22" y="15.5" fill="#4A5A78" fontSize="10" fontWeight="600">
+          Income
+        </text>
+        <circle cx="78" cy="12" r="3.6" fill="#1E3A8A" />
+        <text x="86" y="15.5" fill="#4A5A78" fontSize="10" fontWeight="600">
+          Expense
+        </text>
+      </g>
+
+      {active ? (
+        <g pointerEvents="none" filter="url(#dashTipSoft)">
+          <rect x={tipX} y={tipY} width={tipW} height={tipH} rx="14" fill="#0B1630" opacity="0.96" />
+          <rect x={tipX} y={tipY} width="4" height={tipH} rx="2" fill="#2B7BE8" />
+          <text x={tipX + 16} y={tipY + 20} fill="#94A3B8" fontSize="10" fontWeight="600">
+            {active.label}
           </text>
-          <circle cx={tipX + 16} cy={tipY + 34} r="3.5" fill="#2B7BE8" />
-          <text x={tipX + 24} y={tipY + 37} fill="#FFFFFF" fontSize="11">
-            {money(incomeValues[hoverIdx] ?? 0)}
+          <circle cx={tipX + 20} cy={tipY + 38} r="3.5" fill="#2B7BE8" />
+          <text x={tipX + 30} y={tipY + 41} fill="#CBD5E1" fontSize="10">
+            Income
           </text>
-          <circle cx={tipX + 16} cy={tipY + 52} r="3.5" fill="#1E3A8A" />
-          <text x={tipX + 24} y={tipY + 55} fill="#FFFFFF" fontSize="11">
-            {money(expenseValues[hoverIdx] ?? 0)}
+          <text x={tipX + tipW - 14} y={tipY + 41} fill="#FFFFFF" fontSize="11" fontWeight="700" textAnchor="end">
+            {money(active.income)}
+          </text>
+          <circle cx={tipX + 20} cy={tipY + 56} r="3.5" fill="#1E3A8A" />
+          <text x={tipX + 30} y={tipY + 59} fill="#CBD5E1" fontSize="10">
+            Expense
+          </text>
+          <text x={tipX + tipW - 14} y={tipY + 59} fill="#FFFFFF" fontSize="11" fontWeight="700" textAnchor="end">
+            {money(active.expense)}
+          </text>
+          <text
+            x={tipX + 16}
+            y={tipY + 80}
+            fill={netAtPoint >= 0 ? "#86EFAC" : "#FCA5A5"}
+            fontSize="10"
+            fontWeight="700"
+          >
+            Net {netAtPoint >= 0 ? "+" : "−"}
+            {money(Math.abs(netAtPoint))}
           </text>
         </g>
       ) : null}
@@ -368,13 +422,25 @@ export default function Dashboard() {
   } = useDateRangeOptional();
   const [fyRolloverRequest, setFyRolloverRequest] = useState<{ from: string; to: string } | null>(null);
   const [selectedCard, setSelectedCard] = useState("Total Income");
-  const [hoveredCard, setHoveredCard] = useState<string | null>(null);
+  const [chartFocus, setChartFocus] = useState<ChartSeriesFocus>("both");
   const cardHighlightStyle: CSSProperties = {
     background: "linear-gradient(135deg, #2F4FC4 0%, #2B7BE8 100%)",
   };
 
-  const periodChipLabel = PERIOD_PRESETS.find((p) => p.id === periodPreset)?.label ?? "Custom Range";
+  const chartPeriodOptions: { id: PeriodPreset; label: string }[] = [
+    { id: "this-month", label: "Monthly" },
+    { id: "this-quarter", label: "Quarterly" },
+    { id: "this-year", label: "Yearly" },
+  ];
+  const chartPeriodLabel =
+    chartPeriodOptions.find((p) => p.id === periodPreset)?.label
+    ?? (periodPreset === "last-month" ? "Monthly" : "Yearly");
   const periodLabel = fmtRangeLabel(rangeFrom, rangeTo);
+
+  const applyChartPeriod = (preset: PeriodPreset) => {
+    const { from, to } = rangeForPreset(preset, rangeFrom, rangeTo);
+    applyDateRange(preset, from, to);
+  };
 
   const fyQuery = useQuery({
     queryKey: ["financial-years", companyId],
@@ -418,12 +484,23 @@ export default function Dashboard() {
     reconcileAgainstFinancialYears(fyQuery.data.years, fyQuery.data.active ?? null);
   }, [fyQuery.data, reconcileAgainstFinancialYears]);
 
+  const country = String(selectedCompany?.country || "").toLowerCase();
+  const isSingapore = country === "singapore" || country === "sg";
   const invoicesEnabled = hasModuleAccess("invoices") && !!companyId;
   const purchaseOrdersEnabled = hasModuleAccess("purchase_orders") && !!companyId;
   const quotationsEnabled = hasModuleAccess("quotations") && !!companyId;
   const deliveryOrdersEnabled = hasModuleAccess("delivery_orders") && !!companyId;
-  const expensesEnabled = hasModuleAccess("accounting_expenses") && !!companyId;
-  const incomeEnabled = hasModuleAccess("accounting_income") && !!companyId;
+  // Include Income & Expenses (accounting_pl) so dashboard still loads when those modules drive the books.
+  const expensesEnabled =
+    !!companyId && (hasModuleAccess("accounting_expenses") || hasModuleAccess("accounting_pl"));
+  const incomeEnabled =
+    !!companyId && (hasModuleAccess("accounting_income") || hasModuleAccess("accounting_pl"));
+  const ieEnabled =
+    !!companyId &&
+    isSingapore &&
+    (hasModuleAccess("accounting_pl") ||
+      hasModuleAccess("accounting_income") ||
+      hasModuleAccess("accounting_expenses"));
   const vendorInvoicesEnabled = hasModuleAccess("vendor_invoices") && !!companyId;
   const stockEnabled = hasModuleAccess("stock_items") && !!companyId;
 
@@ -457,12 +534,39 @@ export default function Dashboard() {
     enabled: expensesEnabled,
     queryFn: () => fetchJsonList("/api/expenses"),
     retry: false,
+    refetchOnMount: "always",
   });
   const incomeQuery = useQuery({
     queryKey: ["dashboard-income", companyId],
     enabled: incomeEnabled,
     queryFn: () => fetchJsonList("/api/income"),
     retry: false,
+    refetchOnMount: "always",
+  });
+  const ieDashQuery = useQuery({
+    queryKey: ["dashboard-income-expenses", companyId, rangeFromStr, rangeToStr],
+    enabled: ieEnabled,
+    queryFn: async () => {
+      const qs = new URLSearchParams({ from: rangeFromStr, to: rangeToStr });
+      const res = await fetch(`/api/income-expenses/dashboard?${qs}`, { credentials: "include" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as { error?: string }));
+        throw new Error(
+          typeof body?.error === "string" && body.error.trim()
+            ? body.error
+            : `Income & Expenses request failed (${res.status})`,
+        );
+      }
+      return res.json() as Promise<{
+        totalIncome: number;
+        totalExpenses: number;
+        netProfit: number;
+        monthlySeries?: Array<{ month: string; income: number; expense: number; net: number }>;
+      }>;
+    },
+    retry: false,
+    refetchOnMount: "always",
+    staleTime: 0,
   });
   const stockQuery = useQuery({
     queryKey: ["stock-items-dashboard", companyId],
@@ -479,6 +583,7 @@ export default function Dashboard() {
 
   const expenses = expensesQuery.data ?? [];
   const incomeRecords = incomeQuery.data ?? [];
+  const ieDash = ieDashQuery.data ?? null;
   const stockItems = stockQuery.data ?? [];
   const vendorInvoices = vendorInvoicesQuery.data ?? [];
 
@@ -505,22 +610,43 @@ export default function Dashboard() {
       inRange(po.issueDate || po.createdAt, new Date(rangeFrom), new Date(rangeTo)),
     );
 
+    const incomeRecordAmount = (r: any) =>
+      parseFloat(String(r.amount ?? r.totalAmount ?? 0)) || 0;
+    const expenseRecordAmount = (e: any) =>
+      parseFloat(String(e.amount ?? e.totalAmount ?? 0)) || 0;
+
     const invoiceIncome = monthInvoices
       .filter((i) => i.status !== "void" && i.status !== "cancelled" && i.status !== "draft")
       .reduce((s, i) => s + (parseFloat(i.totalAmount) || 0), 0);
     const otherIncome = monthIncomeExtra
-      .filter((r) => r.status !== "void")
-      .reduce((s, r) => s + (parseFloat(r.amount ?? r.totalAmount) || 0), 0);
-    const totalIncome = invoiceIncome + otherIncome;
+      .filter((r) => String(r.status || "").toLowerCase() !== "void")
+      .reduce((s, r) => s + incomeRecordAmount(r), 0);
+    const documentIncome = invoiceIncome + otherIncome;
 
-    const totalExpenses =
+    const documentExpenses =
       monthExpenses
-        .filter((e) => e.status !== "void")
-        .reduce((s, e) => s + (parseFloat(e.amount ?? e.totalAmount) || 0), 0)
+        .filter((e) => String(e.status || "").toLowerCase() !== "void")
+        .reduce((s, e) => s + expenseRecordAmount(e), 0)
       + monthVendorInvoices
         .filter((vi) => vi.status !== "void" && vi.status !== "cancelled" && vi.status !== "draft")
         .reduce((s, vi) => s + (parseFloat(String(vi.totalAmount)) || 0), 0);
 
+    // Prefer Income & Expenses cash/bank totals so confirmed IE entries drive the dashboard.
+    // Draft income/expense rows (no JE yet) are added on top so just-saved amounts still show.
+    const useIeTotals = !!ieDash;
+    const draftIncome = monthIncomeExtra
+      .filter((r) => String(r.status || "").toLowerCase() === "draft")
+      .reduce((s, r) => s + incomeRecordAmount(r), 0);
+    const draftExpenses = monthExpenses
+      .filter((e) => String(e.status || "").toLowerCase() === "draft")
+      .reduce((s, e) => s + expenseRecordAmount(e), 0);
+    const totalIncome = useIeTotals
+      ? (Number(ieDash.totalIncome) || 0) + draftIncome
+      : documentIncome;
+    const totalExpenses = useIeTotals
+      ? (Number(ieDash.totalExpenses) || 0) + draftExpenses
+      : documentExpenses;
+    // Always derive Net from the same income/expense totals shown on the cards.
     const netProfit = totalIncome - totalExpenses;
 
     const receivable = monthInvoices
@@ -539,33 +665,51 @@ export default function Dashboard() {
     const payable = monthVendorInvoices
       .reduce((s, vi) => s + vendorOutstanding(vi), 0);
 
-    // Split selected range into 5 buckets for the overview chart
-    const spanMs = Math.max(rangeTo.getTime() - rangeFrom.getTime(), 24 * 60 * 60 * 1000);
-    const bucketCount = 5;
-    const bucketMs = spanMs / bucketCount;
-    const weeks = Array.from({ length: bucketCount }, (_, w) => {
-      const start = new Date(rangeFrom.getTime() + w * bucketMs);
-      const end = new Date(Math.min(rangeFrom.getTime() + (w + 1) * bucketMs - 1, rangeTo.getTime()));
-      const inc =
-        invList
-          .filter((i) => inRange(i.issueDate || i.createdAt, start, end))
-          .filter((i) => i.status !== "void" && i.status !== "cancelled" && i.status !== "draft")
-          .reduce((s, i) => s + (parseFloat(i.totalAmount) || 0), 0)
-        + incomeList
-          .filter((r) => inRange(r.incomeDate || r.createdAt, start, end))
-          .filter((r) => r.status !== "void")
-          .reduce((s, r) => s + (parseFloat(r.amount ?? r.totalAmount) || 0), 0);
-      const exp =
-        expList
-          .filter((e) => inRange(e.expenseDate || e.createdAt, start, end))
-          .filter((e) => e.status !== "void")
-          .reduce((s, e) => s + (parseFloat(e.amount ?? e.totalAmount) || 0), 0)
-        + viList
-          .filter((vi) => inRange(vi.piDate || vi.createdAt, start, end))
-          .filter((vi) => vi.status !== "void" && vi.status !== "cancelled" && vi.status !== "draft")
-          .reduce((s, vi) => s + (parseFloat(String(vi.totalAmount)) || 0), 0);
-      return { inc, exp, start, end };
-    });
+    // Chart series: prefer Income & Expenses monthly series when available
+    const ieSeries = Array.isArray(ieDash?.monthlySeries) ? ieDash.monthlySeries : [];
+    let weeks: Array<{ inc: number; exp: number; start: Date; end: Date; label?: string }>;
+    if (useIeTotals && ieSeries.length > 0) {
+      weeks = ieSeries.map((row) => {
+        const [y, m] = String(row.month || "").split("-").map(Number);
+        const start = new Date(y || rangeFrom.getFullYear(), (m || 1) - 1, 1);
+        const end = new Date(y || rangeFrom.getFullYear(), m || 1, 0);
+        return {
+          inc: Number(row.income) || 0,
+          exp: Number(row.expense) || 0,
+          start,
+          end,
+          label: start.toLocaleDateString("en-GB", { month: "short", year: "2-digit" }),
+        };
+      });
+    } else {
+      // Split selected range into 5 buckets for the overview chart
+      const spanMs = Math.max(rangeTo.getTime() - rangeFrom.getTime(), 24 * 60 * 60 * 1000);
+      const bucketCount = 5;
+      const bucketMs = spanMs / bucketCount;
+      weeks = Array.from({ length: bucketCount }, (_, w) => {
+        const start = new Date(rangeFrom.getTime() + w * bucketMs);
+        const end = new Date(Math.min(rangeFrom.getTime() + (w + 1) * bucketMs - 1, rangeTo.getTime()));
+        const inc =
+          invList
+            .filter((i) => inRange(i.issueDate || i.createdAt, start, end))
+            .filter((i) => i.status !== "void" && i.status !== "cancelled" && i.status !== "draft")
+            .reduce((s, i) => s + (parseFloat(i.totalAmount) || 0), 0)
+          + incomeList
+            .filter((r) => inRange(r.incomeDate || r.createdAt, start, end))
+            .filter((r) => String(r.status || "").toLowerCase() !== "void")
+            .reduce((s, r) => s + incomeRecordAmount(r), 0);
+        const exp =
+          expList
+            .filter((e) => inRange(e.expenseDate || e.createdAt, start, end))
+            .filter((e) => String(e.status || "").toLowerCase() !== "void")
+            .reduce((s, e) => s + expenseRecordAmount(e), 0)
+          + viList
+            .filter((vi) => inRange(vi.piDate || vi.createdAt, start, end))
+            .filter((vi) => vi.status !== "void" && vi.status !== "cancelled" && vi.status !== "draft")
+            .reduce((s, vi) => s + (parseFloat(String(vi.totalAmount)) || 0), 0);
+        return { inc, exp, start, end };
+      });
+    }
 
     const sales = invoiceIncome;
     const services = otherIncome;
@@ -595,10 +739,11 @@ export default function Dashboard() {
     });
 
     const chartLabels = weeks.map((w, i) =>
-      (i === weeks.length - 1 ? rangeTo : w.start).toLocaleDateString("en-GB", {
-        day: "2-digit",
-        month: "short",
-      }),
+      w.label
+        || (i === weeks.length - 1 ? rangeTo : w.start).toLocaleDateString("en-GB", {
+          day: "2-digit",
+          month: "short",
+        }),
     );
     const incomeValues = weeks.map((w) => w.inc);
     const expenseValues = weeks.map((w) => w.exp);
@@ -690,12 +835,14 @@ export default function Dashboard() {
       expList.length > 0 ||
       incomeList.length > 0 ||
       viList.length > 0 ||
-      poList.length > 0;
+      poList.length > 0 ||
+      (useIeTotals && (totalIncome > 0 || totalExpenses > 0));
     const hasPeriodActivity =
       monthInvoices.length > 0 ||
       monthExpenses.length > 0 ||
       monthIncomeExtra.length > 0 ||
-      monthVendorInvoices.length > 0;
+      monthVendorInvoices.length > 0 ||
+      (useIeTotals && (totalIncome > 0 || totalExpenses > 0));
 
     return {
       totalIncome,
@@ -708,7 +855,7 @@ export default function Dashboard() {
       donutSegments,
       incomeValues,
       expenseValues,
-      chartLabels: chartLabels.slice(0, 5),
+      chartLabels: chartLabels.slice(0, Math.max(5, chartLabels.length)),
       overdueCount,
       overdueAmount: overdueReceivable,
       draftCount,
@@ -717,7 +864,7 @@ export default function Dashboard() {
       hasSourceActivity,
       hasPeriodActivity,
     };
-  }, [invoices, expenses, incomeRecords, purchaseOrders, vendorInvoices, stockItems, rangeFrom, rangeTo]);
+  }, [invoices, expenses, incomeRecords, purchaseOrders, vendorInvoices, stockItems, rangeFrom, rangeTo, ieDash]);
 
   const showEmptyPeriodBanner =
     metrics.hasSourceActivity && !metrics.hasPeriodActivity;
@@ -759,23 +906,32 @@ export default function Dashboard() {
   };
 
   const formatStatusLabel = (status: string) => {
-    const value = String(status || "draft").trim();
+    const value = String(status || "draft").trim().toLowerCase();
     if (!value) return "Draft";
+    if (value === "converted_to_so" || value === "converted to so") return "Converted to so";
     return value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ");
   };
 
+  const isPositiveStatus = (status: string) =>
+    ["paid", "confirmed", "delivered", "accepted", "approved", "completed"].includes(
+      String(status || "").toLowerCase(),
+    );
+
   const statusBadgeClass = (status: string) => {
     const value = String(status || "").toLowerCase();
-    if (["paid", "confirmed", "delivered", "accepted", "approved", "completed"].includes(value)) {
-      return "bg-[#dcfce7] text-[#16a34a]";
-    }
-    if (["sent", "issued", "partial"].includes(value)) {
-      return "bg-[#dbeafe] text-[#1a73e8]";
-    }
-    if (["overdue", "void", "cancelled", "rejected"].includes(value)) {
-      return "bg-[#fee2e2] text-[#dc2626]";
-    }
-    return "bg-[#ffedd5] text-[#ea580c]";
+    if (isPositiveStatus(value)) return "bg-[#E7F8EE] text-[#16A34A]";
+    if (["sent", "issued", "partial"].includes(value)) return "bg-[#E8F1FC] text-[#2563EB]";
+    if (["overdue", "void", "cancelled", "rejected"].includes(value)) return "bg-[#FEE2E2] text-[#DC2626]";
+    if (value.includes("converted")) return "bg-[#FFF1E6] text-[#EA580C]";
+    return "bg-[#FFF1E6] text-[#EA580C]";
+  };
+
+  const statusDotClass = (status: string) => {
+    const value = String(status || "").toLowerCase();
+    if (isPositiveStatus(value)) return "bg-[#16A34A]";
+    if (["sent", "issued", "partial"].includes(value)) return "bg-[#2563EB]";
+    if (["overdue", "void", "cancelled", "rejected"].includes(value)) return "bg-[#DC2626]";
+    return "bg-[#EA580C]";
   };
 
   const recentPurchaseOrders = ((purchaseOrders as any[]) || [])
@@ -830,12 +986,26 @@ export default function Dashboard() {
       href: `/delivery-orders/${d.id}`,
     }));
 
-  const activityPanels = [
+  const activityPanels: Array<{
+    title: string;
+    href: string;
+    show: boolean;
+    icon: LucideIcon;
+    cols: readonly ["Invoice", "Customer", "Amount", "Status"];
+    rows: Array<{
+      key: string;
+      href: string;
+      invoice: string;
+      customer: string;
+      amount: string;
+      status: string;
+    }>;
+  }> = [
     {
       title: "Purchase Orders",
       href: "/purchase-orders",
-      headerClass: "bg-[#2B7BE8]",
       show: purchaseOrdersEnabled,
+      icon: ShoppingCart,
       cols: ["Invoice", "Customer", "Amount", "Status"] as const,
       rows: recentPurchaseOrders.map((r) => ({
         key: String(r.id),
@@ -849,8 +1019,8 @@ export default function Dashboard() {
     {
       title: "Quotations",
       href: "/quotations",
-      headerClass: "bg-[#3B82F6]",
       show: quotationsEnabled,
+      icon: FileSpreadsheet,
       cols: ["Invoice", "Customer", "Amount", "Status"] as const,
       rows: recentQuotations.map((r) => ({
         key: String(r.id),
@@ -864,8 +1034,8 @@ export default function Dashboard() {
     {
       title: "Invoices",
       href: "/invoices",
-      headerClass: "bg-[#1E3A8A]",
       show: invoicesEnabled,
+      icon: FileText,
       cols: ["Invoice", "Customer", "Amount", "Status"] as const,
       rows: recentInvoices.map((r) => ({
         key: String(r.id),
@@ -879,8 +1049,8 @@ export default function Dashboard() {
     {
       title: "Delivery Orders",
       href: "/delivery-orders",
-      headerClass: "bg-[#1E40AF]",
       show: deliveryOrdersEnabled,
+      icon: Truck,
       cols: ["Invoice", "Customer", "Amount", "Status"] as const,
       rows: recentDeliveryOrders.map((r) => ({
         key: String(r.id),
@@ -997,26 +1167,20 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Summary Cards — equal size, full-width row; blue on hover/click */}
+      {/* Summary Cards — equal size, full-width row; blue only on selected (click) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {summaryCards.map((card) => {
           const Icon = card.icon;
-          const highlighted = hoveredCard
-            ? hoveredCard === card.title
-            : selectedCard === card.title;
+          const highlighted = selectedCard === card.title;
           return (
             <button
               type="button"
               key={card.title}
               onClick={() => setSelectedCard(card.title)}
-              onMouseEnter={() => setHoveredCard(card.title)}
-              onMouseLeave={() => setHoveredCard(null)}
-              onFocus={() => setHoveredCard(card.title)}
-              onBlur={() => setHoveredCard(null)}
               className={`flex h-[128px] w-full min-w-0 flex-col justify-between rounded-[16px] p-5 text-left shadow-[0_4px_16px_rgba(47,79,196,0.08)] transition-shadow outline-none focus-visible:ring-2 focus-visible:ring-[#2B7BE8]/40 ${
                 highlighted
                   ? "border border-transparent text-white"
-                  : "border border-[#e4ebf7] bg-white text-[#0F1C33]"
+                  : "border border-[#e4ebf7] bg-white text-[#0F1C33] hover:shadow-[0_4px_16px_rgba(47,79,196,0.14)]"
               }`}
               style={highlighted ? cardHighlightStyle : undefined}
             >
@@ -1052,53 +1216,162 @@ export default function Dashboard() {
 
       {/* Charts + Reminders + Quick Actions */}
       <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
-        <div className="flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-[28px] border border-[#E2E9F5] bg-white p-5 shadow-[0_8px_24px_rgba(47,79,196,0.08)] xl:col-span-7">
-          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[20px] font-bold tracking-tight text-[#0F1C33]">
-              Income vs Expense Overview
-            </h2>
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex items-center gap-1.5 text-[12px] text-[#6B7C99]">
-                <span className="h-2 w-2 rounded-full bg-[#2B7BE8]" />
-                Income
-              </span>
-              <span className="flex items-center gap-1.5 text-[12px] text-[#6B7C99]">
-                <span className="h-2 w-2 rounded-full bg-[#1E3A8A]" />
-                Expense
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#EEF3FB] px-2.5 py-1 text-[11px] font-semibold text-[#2F4FC4]">
-                {periodChipLabel}
-                <ChevronDown size={12} className="opacity-70" />
-              </span>
-            </div>
-          </div>
+        <div className="relative flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-[28px] border border-[#D8E3F4] bg-white p-5 shadow-[0_10px_28px_rgba(30,58,138,0.08)] xl:col-span-7">
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 opacity-90"
+            style={{
+              background:
+                "radial-gradient(120% 80% at 0% 0%, rgba(43,123,232,0.12) 0%, transparent 55%), radial-gradient(90% 70% at 100% 0%, rgba(30,58,138,0.1) 0%, transparent 50%)",
+            }}
+          />
 
-          <div className="mb-3 flex shrink-0 flex-wrap gap-2.5">
-            <div className="min-w-[140px] max-w-[200px] flex-1 rounded-2xl border border-[#DCE5F5] bg-[#F4F7FC] px-3.5 py-2.5">
-              <div className="mb-1.5 flex items-center gap-1.5">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[#2B7BE8]" />
-                <span className="text-[12px] font-medium text-[#6B7C99]">Income</span>
-              </div>
-              <p className="text-[18px] font-bold leading-none tracking-tight text-[#0F1C33]">
-                {money(metrics.totalIncome)}
+          <div className="relative mb-4 flex shrink-0 flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[20px] font-bold tracking-tight text-[#0F1C33]">
+                Income vs Expense Overview
+              </h2>
+              <p className="mt-1 text-[12px] text-[#7B8BA5]">
+                Period totals with trend — select a series to focus the chart
               </p>
             </div>
-            <div className="min-w-[140px] max-w-[200px] flex-1 rounded-2xl border border-[#DCE5F5] bg-[#F4F7FC] px-3.5 py-2.5">
-              <div className="mb-1.5 flex items-center gap-1.5">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[#1E3A8A]" />
-                <span className="text-[12px] font-medium text-[#6B7C99]">Expense</span>
-              </div>
-              <p className="text-[18px] font-bold leading-none tracking-tight text-[#0F1C33]">
-                {money(metrics.totalExpenses)}
-              </p>
-            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#D6E2F5] bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-[#2F4FC4] shadow-sm outline-none transition-colors hover:bg-[#F5F8FD] focus-visible:ring-2 focus-visible:ring-[#2B7BE8]/30"
+                >
+                  {chartPeriodLabel}
+                  <ChevronDown size={12} className="opacity-70" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[132px] p-1">
+                {chartPeriodOptions.map((opt) => (
+                  <DropdownMenuItem
+                    key={opt.id}
+                    className={`cursor-pointer rounded-md px-2.5 py-1.5 text-[13px] font-medium ${
+                      periodPreset === opt.id ? "bg-[#EEF4FF] text-[#1E3A8A]" : "text-[#0F1C33]"
+                    }`}
+                    onSelect={() => applyChartPeriod(opt.id)}
+                  >
+                    {opt.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
 
-          <div className="mt-auto min-h-[280px] flex-1">
-            <LineChart
+          {(() => {
+            const net = metrics.netProfit;
+            const incomeShare =
+              metrics.totalIncome + metrics.totalExpenses > 0
+                ? (metrics.totalIncome / (metrics.totalIncome + metrics.totalExpenses)) * 100
+                : 50;
+            const tiles: {
+              key: ChartSeriesFocus;
+              label: string;
+              value: string;
+              hint: string;
+              accent: string;
+              soft: string;
+            }[] = [
+              {
+                key: "income",
+                label: "Income",
+                value: money(metrics.totalIncome),
+                hint: `${Math.round(incomeShare)}% of flow`,
+                accent: "#2B7BE8",
+                soft: "rgba(43,123,232,0.12)",
+              },
+              {
+                key: "expense",
+                label: "Expense",
+                value: money(metrics.totalExpenses),
+                hint: `${Math.round(100 - incomeShare)}% of flow`,
+                accent: "#1E3A8A",
+                soft: "rgba(30,58,138,0.12)",
+              },
+              {
+                key: "both",
+                label: "Net",
+                value: money(net),
+                hint: net >= 0 ? "Surplus" : "Deficit",
+                accent: net >= 0 ? "#059669" : "#DC2626",
+                soft: net >= 0 ? "rgba(5,150,105,0.12)" : "rgba(220,38,38,0.1)",
+              },
+            ];
+            return (
+              <div className="relative mb-4 grid shrink-0 grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {tiles.map((tile) => {
+                  const selected = chartFocus === tile.key;
+                  return (
+                    <button
+                      key={tile.key}
+                      type="button"
+                      onClick={() => setChartFocus(tile.key)}
+                      className={`rounded-2xl border px-3.5 py-3 text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-[#2B7BE8]/35 ${
+                        selected
+                          ? "border-transparent text-white shadow-[0_8px_20px_rgba(47,79,196,0.22)]"
+                          : "border-[#DCE5F5] bg-white/90 text-[#0F1C33] hover:border-[#C5D4EE]"
+                      }`}
+                      style={
+                        selected
+                          ? {
+                              background:
+                                tile.key === "both"
+                                  ? net >= 0
+                                    ? "linear-gradient(135deg, #0F766E 0%, #059669 100%)"
+                                    : "linear-gradient(135deg, #B91C1C 0%, #DC2626 100%)"
+                                  : tile.key === "income"
+                                    ? "linear-gradient(135deg, #2563EB 0%, #2B7BE8 100%)"
+                                    : "linear-gradient(135deg, #1E3A8A 0%, #274690 100%)",
+                            }
+                          : undefined
+                      }
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide ${
+                            selected ? "text-white/85" : "text-[#6B7C99]"
+                          }`}
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ background: selected ? "rgba(255,255,255,0.9)" : tile.accent }}
+                          />
+                          {tile.label}
+                        </span>
+                        {!selected ? (
+                          <span
+                            className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{ background: tile.soft, color: tile.accent }}
+                          >
+                            Focus
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-medium text-white/90">
+                            Selected
+                          </span>
+                        )}
+                      </div>
+                      <p className={`text-[18px] font-bold leading-none tracking-tight ${selected ? "text-white" : "text-[#0F1C33]"}`}>
+                        {tile.value}
+                      </p>
+                      <p className={`mt-1.5 text-[11px] ${selected ? "text-white/75" : "text-[#8B9BB4]"}`}>
+                        {tile.hint}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          <div className="relative mt-auto min-h-[280px] flex-1 rounded-2xl border border-[#E6EDF8] bg-[#FBFCFE] px-1 pt-1 pb-0">
+            <BarChart
               incomeValues={metrics.incomeValues}
               expenseValues={metrics.expenseValues}
               labels={metrics.chartLabels}
+              focus={chartFocus}
             />
           </div>
         </div>
@@ -1169,71 +1442,87 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Activity tables — 2×2 */}
+      {/* PO / Quotations / Invoices / DO — light-blue heading style */}
       {activityPanels.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {activityPanels.map((panel) => (
-            <div
-              key={panel.title}
-              className="overflow-hidden rounded-2xl border border-[#e4ebf7] bg-white shadow-[0_4px_16px_rgba(47,79,196,0.06)]"
-            >
-              <div className={`flex items-center justify-between px-4 py-3.5 text-white ${panel.headerClass}`}>
-                <h2 className="text-[16px] font-semibold">{panel.title}</h2>
-                <Link href={panel.href} className="inline-flex items-center gap-1 text-[14px] font-medium text-white/95 hover:text-white">
-                  All <ArrowRight size={15} />
-                </Link>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {activityPanels.map((panel) => {
+            const Icon = panel.icon;
+            return (
+              <div
+                key={panel.title}
+                className="overflow-hidden rounded-[18px] bg-white shadow-[0_8px_28px_rgba(59,130,246,0.12)]"
+              >
+                <div className="bg-[#EEF4FF] px-5 pt-4 pb-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#3B82F6] shadow-[0_4px_12px_rgba(59,130,246,0.35)]">
+                        <Icon className="h-4 w-4 text-white" strokeWidth={2.2} />
+                      </span>
+                      <h2 className="truncate text-[17px] font-bold text-[#0F172A]">{panel.title}</h2>
+                    </div>
+                    <Link
+                      href={panel.href}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#93C5FD] bg-white px-3 py-[3px] text-[13px] font-semibold text-[#3B82F6] hover:bg-[#EFF6FF]"
+                    >
+                      All <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.5} />
+                    </Link>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-[1fr_1.2fr_0.8fr_1.1fr] gap-2 rounded-xl bg-[#E0EAFF] px-3 py-2 text-[12px] font-medium text-[#64748B]">
+                    <span>Invoice</span>
+                    <span>Customer</span>
+                    <span>Amount</span>
+                    <span className="text-right">Status</span>
+                  </div>
+                </div>
+
+                {panel.rows.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center px-5 py-12">
+                    <span className="mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-[#DBEAFE]">
+                      <Icon className="h-7 w-7 text-[#3B82F6]" strokeWidth={1.8} />
+                    </span>
+                    <p className="text-[14px] text-[#94A3B8]">No records yet.</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#F1F5F9] px-5 pb-2">
+                    {panel.rows.map((row) => (
+                      <div
+                        key={row.key}
+                        className="grid grid-cols-[1fr_1.2fr_0.8fr_1.1fr] items-center gap-2 py-3"
+                      >
+                        <div>
+                          <Link
+                            href={row.href}
+                            className="inline-flex rounded-[6px] bg-[#DBEAFE] px-2 py-[3px] text-[12px] font-bold text-[#1E40AF] hover:bg-[#BFDBFE]"
+                          >
+                            {row.invoice}
+                          </Link>
+                        </div>
+                        <div className="truncate text-[13px] font-medium text-[#0F172A]">
+                          {row.customer}
+                        </div>
+                        <div className="text-[13px] font-bold tabular-nums text-[#0F172A]">
+                          {row.amount}
+                        </div>
+                        <div className="flex justify-end">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusBadgeClass(row.status)}`}
+                          >
+                            {isPositiveStatus(row.status) ? (
+                              <Check className="h-3 w-3" strokeWidth={3} />
+                            ) : (
+                              <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass(row.status)}`} />
+                            )}
+                            {formatStatusLabel(row.status)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[320px] text-left text-[14px]">
-                  <thead>
-                    <tr className="border-b border-[#eef2f8] text-[#94a3b8]">
-                      {panel.cols.map((col) => (
-                        <th
-                          key={col}
-                          className={`px-4 py-3 font-medium ${col === "Amount" || col === "Status" ? "text-right" : ""}`}
-                        >
-                          {col}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {panel.rows.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="px-4 py-10 text-center text-[14px] text-[#94a3b8]">
-                          No records yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      panel.rows.map((row) => (
-                        <tr key={row.key} className="border-b border-[#f5f7fb] last:border-0">
-                          <td className="px-4 py-3.5">
-                            <Link
-                              href={row.href}
-                              className="inline-flex rounded-full bg-[#DBEAFE]/80 px-2.5 py-1 text-[13px] font-bold text-[#1E3A8A] hover:bg-[#BFDBFE]"
-                            >
-                              {row.invoice}
-                            </Link>
-                          </td>
-                          <td className="px-4 py-3.5 text-[14px] font-semibold text-[#0F1C33]">
-                            {row.customer}
-                          </td>
-                          <td className="px-4 py-3.5 text-right text-[14px] font-semibold text-[#0F1C33]">
-                            {row.amount}
-                          </td>
-                          <td className="px-4 py-3.5 text-right">
-                            <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${statusBadgeClass(row.status)}`}>
-                              {formatStatusLabel(row.status)}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

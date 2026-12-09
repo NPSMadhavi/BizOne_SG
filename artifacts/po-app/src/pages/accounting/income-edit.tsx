@@ -59,6 +59,7 @@ interface SavedAttachment {
 }
 
 const GST_OPTIONS = [
+  { value: "select",         label: "Select" },
   { value: "standard_rated", label: "Standard-Rated (9%)" },
   { value: "zero_rated",     label: "Zero-Rated (0%)" },
   { value: "exempt",         label: "Exempt" },
@@ -158,7 +159,7 @@ export default function IncomeEdit() {
 
   const form = useForm<IncomeForm>({ defaultValues: {
     incomeDate: "", payerName: "", description: "", category: "",
-    amount: "", gstTreatment: "standard_rated", gstAmount: "",
+    amount: "", gstTreatment: "select", gstAmount: "",
     gstClaimable: false, isDeductible: true, deductiblePct: 100,
     currency: "SGD", paymentMethod: "bank_transfer", accountId: null, reference: "", notes: "",
   }});
@@ -188,7 +189,7 @@ export default function IncomeEdit() {
         description:   existing.description ?? "",
         category:      existing.category ?? "",
         amount:        String(existing.amount ?? ""),
-        gstTreatment:  existing.gstTreatment ?? "standard_rated",
+        gstTreatment:  existing.gstTreatment || "select",
         gstAmount:     String(existing.gstAmount ?? "0.00"),
         gstClaimable:  !!existing.gstClaimable,
         isDeductible:  existing.isDeductible !== false,
@@ -366,6 +367,10 @@ export default function IncomeEdit() {
   const onSubmit = async (data: IncomeForm) => {
     if (!data.accountId) {
       toast({ title: "Please select a ledger", variant: "destructive" });
+      return;
+    }
+    if (!data.gstTreatment || data.gstTreatment === "select") {
+      toast({ title: "GST Treatment required", description: "Please select a GST Treatment.", variant: "destructive" });
       return;
     }
     if (!data.amount || isNaN(parseFloat(data.amount))) {
@@ -567,8 +572,8 @@ export default function IncomeEdit() {
                   <div className="space-y-1.5">
                     <Label>GST Treatment</Label>
                     <Controller name="gstTreatment" control={form.control} render={({ field }) => (
-                      <Select value={field.value} onValueChange={onGstTreatmentChange}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                      <Select value={field.value || "select"} onValueChange={onGstTreatmentChange}>
+                        <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                         <SelectContent>{GST_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
                       </Select>
                     )} />

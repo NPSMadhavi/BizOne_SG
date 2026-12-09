@@ -42,7 +42,12 @@ export function ManagementPageHeader({
           </button>
         ) : null}
         <div className="min-w-0">
-          <h2 className={cn("text-2xl font-bold tracking-tight text-[#2563EB]", titleClassName)}>{title}</h2>
+          <h2
+            className={cn("text-3xl font-bold tracking-tight text-[#2B7BE8]", titleClassName)}
+            style={{ color: "#2B7BE8" }}
+          >
+            {title}
+          </h2>
           {description ? <p className="mt-1 text-sm text-[#6B7280]">{description}</p> : null}
         </div>
       </div>

@@ -329,19 +329,20 @@ router.post("/income/:id/confirm", async (req, res): Promise<void> => {
     .set({ status: "confirmed", updatedAt: new Date() })
     .where(eq(incomeRecordsTable.id, id)).returning();
 
-  // Auto-post journal entry
+  // Auto-post journal entry (cash → 1000, bank/other → 1010)
   await postIncomeJE(
     {
-      id:           updated.id,
-      companyId:    updated.companyId,
-      incomeDate:   updated.incomeDate,
-      description:  updated.description,
-      amount:       updated.amount,
-      gstAmount:    updated.gstAmount,
-      gstTreatment: updated.gstTreatment,
-      accountId:    updated.accountId,
-      currency:     updated.currency,
-      exchangeRate: (updated as any).exchangeRate,
+      id:             updated.id,
+      companyId:      updated.companyId,
+      incomeDate:     updated.incomeDate,
+      description:    updated.description,
+      amount:         updated.amount,
+      gstAmount:      updated.gstAmount,
+      gstTreatment:   updated.gstTreatment,
+      accountId:      updated.accountId,
+      paymentMethod:  updated.paymentMethod,
+      currency:       updated.currency,
+      exchangeRate:   (updated as any).exchangeRate,
     },
     req.session.userId!,
     req.log,

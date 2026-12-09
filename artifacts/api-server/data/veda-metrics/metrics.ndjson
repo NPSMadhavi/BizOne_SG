@@ -79,3 +79,5 @@
 {"at":"2026-12-08T07:46:26.093Z","companyId":1,"userId":2,"requestId":"","intent":"unclear","skill":"unclear","success":true,"verified":true,"clarification":false,"toolCount":0,"latencyMs":736,"tools":[]}
 {"at":"2026-12-08T07:46:45.866Z","companyId":1,"userId":2,"requestId":"","intent":"unclear","skill":"unclear","success":true,"verified":true,"clarification":false,"toolCount":0,"latencyMs":717,"tools":[]}
 {"at":"2026-12-08T07:48:18.342Z","companyId":1,"userId":2,"requestId":"","intent":"unclear","skill":"unclear","success":true,"verified":true,"clarification":false,"toolCount":0,"latencyMs":792,"tools":[]}
+{"at":"2026-12-08T11:30:08.771Z","companyId":26,"userId":37,"requestId":"","intent":"unclear","skill":"unclear","success":true,"verified":true,"clarification":false,"toolCount":0,"latencyMs":37183,"tools":[]}
+{"at":"2026-12-08T11:42:39.146Z","companyId":26,"userId":37,"requestId":"","intent":"unclear","skill":"unclear","success":true,"verified":true,"clarification":false,"toolCount":0,"latencyMs":36993,"tools":[]}

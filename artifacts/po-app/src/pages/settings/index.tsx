@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot } from "lucide-react";
+import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot, Upload, FileSignature, ScrollText } from "lucide-react";
 import { AiAssistantSettings } from "@/pages/settings/ai-assistant-settings";
 import { Badge } from "@/components/ui/badge";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
@@ -1512,93 +1512,174 @@ export default function Settings() {
 
         {/* LETTERS */}
         <TabsContent value="letters">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <FileText className="h-5 w-5 text-primary" />
-                Letters
-              </CardTitle>
-              <CardDescription>
-                Upload your company&apos;s Employee Demobilization Letter template (.docx). This exact format will be auto-filled with employee details when generating demobilization letters.
-              </CardDescription>
+          <Card className="overflow-hidden border-[#D8E3F4] shadow-[0_8px_24px_rgba(30,58,138,0.06)]">
+            <CardHeader className="relative border-b border-[#E6EDF8] bg-gradient-to-br from-[#F7F9FD] via-white to-[#EEF4FC] pb-5">
+              <div className="min-w-0 space-y-2">
+                <CardTitle className="flex items-center gap-2.5 text-xl font-semibold tracking-tight text-[#0F1C33]">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EEF3FB] text-[#2B7BE8] ring-1 ring-[#D7E3F5]">
+                    <FileText className="h-5 w-5" />
+                  </span>
+                  Letters
+                </CardTitle>
+                <CardDescription className="max-w-2xl text-sm leading-relaxed text-[#64748B]">
+                  Upload .docx templates once. BizOne fills employee details automatically when you generate
+                  contracts or demobilization letters.
+                </CardDescription>
+              </div>
             </CardHeader>
-            <CardContent className="space-y-6">
+            <CardContent className="space-y-5 p-5 md:p-6">
               {settingsLoading ? (
-                <div className="h-24 bg-muted animate-pulse rounded-md" />
+                <div className="h-40 animate-pulse rounded-2xl bg-muted" />
               ) : (
                 <>
-                  <div className="rounded-lg border p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-sm">Demobilization Letter Template</span>
-                      {demobLetterName && (
-                        <span className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded font-medium">
-                          {demobLetterName}
+                  {/* 1. Employee Work Contract */}
+                  <div className="rounded-2xl border border-[#DCE5F5] bg-white p-5 shadow-sm md:p-6">
+                    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EEF3FB] text-[#2B7BE8] ring-1 ring-[#D7E3F5]">
+                          <FileSignature className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-md bg-[#EEF3FB] px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-[#2F4FC4]">
+                              01
+                            </span>
+                            <h3 className="text-base font-semibold text-[#0F1C33]">Employee Work Contract</h3>
+                          </div>
+                          <p className="text-sm leading-relaxed text-[#64748B]">
+                            Used on the Employee page for contract download. Placeholders are filled from employee and company data.
+                          </p>
+                        </div>
+                      </div>
+                      {workContractName ? (
+                        <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700">
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          <span className="truncate">{workContractName}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-500">
+                          No file uploaded
                         </span>
                       )}
                     </div>
-                    <Input
-                      type="file"
-                      accept=".docx,.doc,.html,.txt"
-                      disabled={!isAdmin}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          if (typeof reader.result === "string") {
-                            setDemobLetterTemplate(reader.result);
-                            setDemobLetterName(file.name);
-                            setLettersEditing(true);
-                          }
-                        };
-                        reader.readAsDataURL(file);
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Supported placeholders in .docx: [COMPANY NAME], [Company Address], [Contact Number], [Email Address], [DD/MM/YYYY], [Employee Full Name], [Employee Name], [Employee ID], [FIN / Work Pass Number], [Job Designation], [Last Working Date].
-                    </p>
+                    <label
+                      className={`flex cursor-pointer flex-col gap-2.5 rounded-xl border border-dashed px-4 py-4 transition-colors ${
+                        isAdmin
+                          ? "border-[#C5D4EE] bg-[#F8FAFD] hover:border-[#2B7BE8]/50 hover:bg-[#F0F5FC]"
+                          : "cursor-not-allowed border-slate-200 bg-slate-50 opacity-70"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-sm font-semibold text-[#1E3A8A]">
+                        <Upload className="h-4 w-4" />
+                        {workContractName ? "Replace contract template" : "Choose contract template"}
+                      </div>
+                      <Input
+                        type="file"
+                        accept=".docx,.doc,.html,.txt"
+                        disabled={!isAdmin}
+                        className="h-10 cursor-pointer border-0 bg-transparent p-0 text-sm shadow-none file:mr-3 file:rounded-md file:border-0 file:bg-[#EEF3FB] file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-[#1E3A8A]"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === "string") {
+                              setWorkContractTemplate(reader.result);
+                              setWorkContractName(file.name);
+                              setLettersEditing(true);
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                      <p className="text-sm text-[#7B8BA5]">Accepted: .docx, .doc, .html, .txt</p>
+                    </label>
                   </div>
-                  <div className="rounded-lg border p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-sm">Employee Work Contract</span>
-                      {workContractName && (
-                        <span className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-1 rounded font-medium">
-                          {workContractName}
+
+                  {/* 2. Demobilization Letter */}
+                  <div className="rounded-2xl border border-[#DCE5F5] bg-white p-5 shadow-sm md:p-6">
+                    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EEF3FB] text-[#2B7BE8] ring-1 ring-[#D7E3F5]">
+                          <ScrollText className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-md bg-[#EEF3FB] px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-[#2F4FC4]">
+                              02
+                            </span>
+                            <h3 className="text-base font-semibold text-[#0F1C33]">Demobilization Letter Template</h3>
+                          </div>
+                          <p className="text-sm leading-relaxed text-[#64748B]">
+                            Auto-filled when generating demobilization letters from the Employee page.
+                          </p>
+                        </div>
+                      </div>
+                      {demobLetterName ? (
+                        <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700">
+                          <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          <span className="truncate">{demobLetterName}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-500">
+                          No file uploaded
                         </span>
                       )}
                     </div>
-                    <Input
-                      type="file"
-                      accept=".docx,.doc,.html,.txt"
-                      disabled={!isAdmin}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          if (typeof reader.result === "string") {
-                            setWorkContractTemplate(reader.result);
-                            setWorkContractName(file.name);
-                            setLettersEditing(true);
-                          }
-                        };
-                        reader.readAsDataURL(file);
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Upload Employee Work Contract template (.docx). It will be auto-filled with employee details and available for download in the Employee page.
-                    </p>
+                    <label
+                      className={`flex cursor-pointer flex-col gap-2.5 rounded-xl border border-dashed px-4 py-4 transition-colors ${
+                        isAdmin
+                          ? "border-[#C5D4EE] bg-[#F8FAFD] hover:border-[#2B7BE8]/50 hover:bg-[#F0F5FC]"
+                          : "cursor-not-allowed border-slate-200 bg-slate-50 opacity-70"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-sm font-semibold text-[#1E3A8A]">
+                        <Upload className="h-4 w-4" />
+                        {demobLetterName ? "Replace demobilization template" : "Choose demobilization template"}
+                      </div>
+                      <Input
+                        type="file"
+                        accept=".docx,.doc,.html,.txt"
+                        disabled={!isAdmin}
+                        className="h-10 cursor-pointer border-0 bg-transparent p-0 text-sm shadow-none file:mr-3 file:rounded-md file:border-0 file:bg-[#EEF3FB] file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-[#1E3A8A]"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === "string") {
+                              setDemobLetterTemplate(reader.result);
+                              setDemobLetterName(file.name);
+                              setLettersEditing(true);
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                      <p className="text-sm text-[#7B8BA5]">Accepted: .docx, .doc, .html, .txt</p>
+                    </label>
                   </div>
-                  <div className="flex items-center gap-3">
-                    {isAdmin && (
-                      <Button onClick={handleSaveLetters} disabled={updateSettings.isPending || (!demobLetterTemplate && !workContractTemplate)} className="gap-2">
-                        <Save className="h-4 w-4" />
-                        {updateSettings.isPending ? "Saving..." : "Save Letter Template"}
-                      </Button>
-                    )}
-                    {!isAdmin && (
-                      <p className="text-xs text-muted-foreground">Only administrators can update letter templates.</p>
-                    )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E6EDF8] pt-4">
+                    <p className="text-sm text-[#7B8BA5]">
+                      {lettersEditing
+                        ? "You have unsaved template changes."
+                        : "Templates are applied company-wide after you save."}
+                    </p>
+                    <div className="flex items-center gap-3">
+                      {isAdmin ? (
+                        <Button
+                          onClick={handleSaveLetters}
+                          disabled={updateSettings.isPending || (!demobLetterTemplate && !workContractTemplate)}
+                          className="gap-2 bg-[#2B7BE8] text-sm hover:bg-[#2569c7]"
+                        >
+                          <Save className="h-4 w-4" />
+                          {updateSettings.isPending ? "Saving..." : "Save Letter Templates"}
+                        </Button>
+                      ) : (
+                        <p className="text-sm text-muted-foreground">Only administrators can update letter templates.</p>
+                      )}
+                    </div>
                   </div>
                 </>
               )}

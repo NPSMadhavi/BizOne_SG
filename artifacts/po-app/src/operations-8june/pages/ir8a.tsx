@@ -133,10 +133,9 @@ export default function Ir8aPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedCard, setSelectedCard] = useState<"employees" | "gross" | "cpf" | "status">("employees");
-  const [hoveredCard, setHoveredCard] = useState<"employees" | "gross" | "cpf" | "status" | null>(null);
 
   const isCardHighlighted = (key: "employees" | "gross" | "cpf" | "status") =>
-    hoveredCard ? hoveredCard === key : selectedCard === key;
+    selectedCard === key;
 
   const cardHighlightStyle = {
     background: "linear-gradient(135deg, #2F4FC4 0%, #2B7BE8 100%)",
@@ -291,10 +290,6 @@ export default function Ir8aPage() {
             <button
               type="button"
               onClick={() => setSelectedCard("employees")}
-              onMouseEnter={() => setHoveredCard("employees")}
-              onMouseLeave={() => setHoveredCard(null)}
-              onFocus={() => setHoveredCard("employees")}
-              onBlur={() => setHoveredCard(null)}
               className={cn(
                 "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
                 highlighted
@@ -330,10 +325,6 @@ export default function Ir8aPage() {
             <button
               type="button"
               onClick={() => setSelectedCard("gross")}
-              onMouseEnter={() => setHoveredCard("gross")}
-              onMouseLeave={() => setHoveredCard(null)}
-              onFocus={() => setHoveredCard("gross")}
-              onBlur={() => setHoveredCard(null)}
               className={cn(
                 "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
                 highlighted
@@ -369,10 +360,6 @@ export default function Ir8aPage() {
             <button
               type="button"
               onClick={() => setSelectedCard("cpf")}
-              onMouseEnter={() => setHoveredCard("cpf")}
-              onMouseLeave={() => setHoveredCard(null)}
-              onFocus={() => setHoveredCard("cpf")}
-              onBlur={() => setHoveredCard(null)}
               className={cn(
                 "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
                 highlighted
@@ -408,10 +395,6 @@ export default function Ir8aPage() {
             <button
               type="button"
               onClick={() => setSelectedCard("status")}
-              onMouseEnter={() => setHoveredCard("status")}
-              onMouseLeave={() => setHoveredCard(null)}
-              onFocus={() => setHoveredCard("status")}
-              onBlur={() => setHoveredCard(null)}
               className={cn(
                 "relative flex min-h-[128px] w-full flex-col justify-between rounded-2xl p-5 text-left transition-all duration-200 outline-none cursor-pointer",
                 highlighted

@@ -6,7 +6,8 @@
  * ON EXPENSE CONFIRMED:
  *   DR <category expense account>     = net amount  → expense recognised
  *   DR 1110 GST Input Tax Recoverable = gstAmount   → only if gstClaimable & gstAmount > 0
- *   CR 1010 Cash at Bank - SGD        = total paid  → cash / bank paid out
+ *   CR Cash 1000 OR Bank 1010         = total paid  → money paid out
+ *     (paymentMethod === "cash" → 1000; otherwise → 1010)
  *
  * Payroll payment records credit 2040 Staff Salaries Payable instead of the bank.
  *
@@ -93,6 +94,10 @@ async function alignPayrollPaymentCredit(
     ));
 }
 
+function cashBankCodeForPaymentMethod(paymentMethod: string | null | undefined): "1000" | "1010" {
+  return String(paymentMethod || "bank_transfer").toLowerCase() === "cash" ? "1000" : "1010";
+}
+
 export async function postExpenseJE(
   expense: {
     id: number;
@@ -102,6 +107,7 @@ export async function postExpenseJE(
     description: string;
     category: string;
     accountId?: number | null;
+    paymentMethod?: string | null;
     amount: string | number;
     gstAmount: string | number;
     gstClaimable: boolean;
@@ -117,7 +123,7 @@ export async function postExpenseJE(
   const periodCheck = await assertPeriodWritable(expense.companyId, expense.expenseDate);
   if (!periodCheck.ok) throw new Error(periodCheck.error);
 
-  // Idempotency: skip if a JE already exists for this expense
+  // Idempotency: if JE exists, still repair cash vs bank credit when needed
   const [existing] = await db.select({ id: journalEntriesTable.id })
     .from(journalEntriesTable)
     .where(and(
@@ -128,6 +134,9 @@ export async function postExpenseJE(
     ))
     .limit(1);
   if (existing) {
+    if (!isPayrollPayment(expense)) {
+      await repairExpenseCreditAccount(existing.id, expense.companyId, expense.paymentMethod, log);
+    }
     return existing.id;
   }
 
@@ -151,9 +160,10 @@ export async function postExpenseJE(
     CATEGORY_ACCOUNT[expense.category] ??
     (/^\d+$/.test(String(expense.category || "")) ? String(expense.category) : null) ??
     "7200";
+  const moneyCode = cashBankCodeForPaymentMethod(expense.paymentMethod);
   const creditAcct =
-    (await getAccountByCode(expense.companyId, "1010")) ??
-    (await getAccountByCode(expense.companyId, "1000")) ??
+    (await getAccountByCode(expense.companyId, moneyCode)) ??
+    (await getAccountByCode(expense.companyId, moneyCode === "1000" ? "1010" : "1000")) ??
     (await getAccountByCode(expense.companyId, "1020"));
   const linkedAcct = expense.accountId
     ? await getAccountById(expense.companyId, Number(expense.accountId))
@@ -166,7 +176,7 @@ export async function postExpenseJE(
   const bankAcct = creditAcct;
 
   if (!bankAcct || !expAcct) {
-    if (log) log.warn({ companyId: expense.companyId, expenseId: expense.id }, "expense-auto-post: bank or expense account not found");
+    if (log) log.warn({ companyId: expense.companyId, expenseId: expense.id, moneyCode }, "expense-auto-post: cash/bank or expense account not found");
     return null;
   }
 
@@ -234,6 +244,95 @@ export async function reverseExpenseJE(
   } catch {
     /* non-fatal */
   }
+}
+
+/** Move expense JE credit line onto Cash 1000 or Bank 1010 to match paymentMethod. */
+async function repairExpenseCreditAccount(
+  journalEntryId: number,
+  companyId: number,
+  paymentMethod: string | null | undefined,
+  log?: any,
+): Promise<void> {
+  const moneyCode = cashBankCodeForPaymentMethod(paymentMethod);
+  const moneyAcct = await getAccountByCode(companyId, moneyCode);
+  const otherCode = moneyCode === "1000" ? "1010" : "1000";
+  const otherAcct = await getAccountByCode(companyId, otherCode);
+  if (!moneyAcct) return;
+
+  const lines = await db.select().from(journalLinesTable)
+    .where(eq(journalLinesTable.journalEntryId, journalEntryId));
+  const creditLine = lines.find((l) => (parseFloat(l.credit ?? "0") || 0) > 0.004);
+  if (!creditLine) return;
+  if (creditLine.accountId === moneyAcct.id) return;
+  if (otherAcct && creditLine.accountId !== otherAcct.id) return;
+
+  await db.update(journalLinesTable)
+    .set({ accountId: moneyAcct.id })
+    .where(eq(journalLinesTable.id, creditLine.id));
+  if (log) {
+    log.info(
+      { journalEntryId, fromAccountId: creditLine.accountId, toAccountId: moneyAcct.id, moneyCode },
+      "expense-auto-post: repaired cash/bank credit account",
+    );
+  }
+}
+
+/**
+ * Fix already-posted expense JEs so cash payments hit 1000 (Cash Payments box)
+ * and bank payments hit 1010 (Bank Payments box).
+ */
+export async function repairExpenseCashBankJEs(companyId: number, log?: any): Promise<number> {
+  await ensureAccountsSeeded(companyId);
+  const cashAcct = await getAccountByCode(companyId, "1000");
+  const bankAcct = await getAccountByCode(companyId, "1010");
+  if (!cashAcct || !bankAcct) return 0;
+
+  const rows = await db
+    .select({
+      entryId: journalEntriesTable.id,
+      paymentMethod: expensesTable.paymentMethod,
+      notes: expensesTable.notes,
+      description: expensesTable.description,
+    })
+    .from(journalEntriesTable)
+    .innerJoin(
+      expensesTable,
+      and(
+        eq(expensesTable.id, journalEntriesTable.refId),
+        eq(expensesTable.companyId, companyId),
+      ),
+    )
+    .where(
+      and(
+        eq(journalEntriesTable.companyId, companyId),
+        eq(journalEntriesTable.refType, "expense"),
+        eq(journalEntriesTable.status, "posted"),
+        sql`${journalEntriesTable.reversalOfId} IS NULL`,
+        sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
+      ),
+    );
+
+  let fixed = 0;
+  for (const row of rows) {
+    if (isPayrollPayment(row)) continue;
+    const wantCash = String(row.paymentMethod || "").toLowerCase() === "cash";
+    const target = wantCash ? cashAcct : bankAcct;
+    const sibling = wantCash ? bankAcct : cashAcct;
+    const lines = await db.select().from(journalLinesTable)
+      .where(eq(journalLinesTable.journalEntryId, row.entryId));
+    const creditLine = lines.find((l) => (parseFloat(l.credit ?? "0") || 0) > 0.004);
+    if (!creditLine) continue;
+    if (creditLine.accountId === target.id) continue;
+    if (creditLine.accountId !== sibling.id) continue;
+    await db.update(journalLinesTable)
+      .set({ accountId: target.id })
+      .where(eq(journalLinesTable.id, creditLine.id));
+    fixed += 1;
+  }
+  if (fixed > 0 && log) {
+    log.info({ companyId, fixed }, "expense-auto-post: repaired expense cash/bank JE credits");
+  }
+  return fixed;
 }
 
 // ── Backfill: post JEs for confirmed expenses that don't have one yet ─────────

@@ -28,6 +28,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Employee } from "@shared/schema";
 import { useToast } from "@/hooks/use-toast";
 import { usePagination } from "@/hooks/use-pagination";
+import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import {
   exportEmployeesToExcel,
@@ -47,6 +48,7 @@ import {
   Upload,
   ChevronDown,
   KeyRound,
+  Wrench,
   Copy,
   Check,
   ShieldCheck,
@@ -326,12 +328,13 @@ export default function EmployeesPage() {
       </Dialog>
       <ManagementPageHeader
         title="Employees"
+        titleClassName="!text-[32px] leading-tight"
         action={
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
               variant="outline"
-              className="h-9 gap-2 border-[#E5E7EB] bg-white px-3 text-sm text-[#374151] hover:bg-[#F9FAFB] shadow-sm"
+              className="h-9 gap-2 border-[#BFDBFE] bg-white px-3 text-sm text-[#2B7BE8] hover:bg-[#EEF3FB] shadow-sm"
               onClick={() => downloadEmployeeImportTemplate()}
             >
               <Download className="h-4 w-4" />
@@ -341,7 +344,7 @@ export default function EmployeesPage() {
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
-                  className="h-9 gap-2 border-[#E5E7EB] bg-white px-3 text-sm text-[#374151] hover:bg-[#F9FAFB] shadow-sm"
+                  className="h-9 gap-2 border-[#BFDBFE] bg-white px-3 text-sm text-[#2B7BE8] hover:bg-[#EEF3FB] shadow-sm"
                   disabled={importing}
                 >
                   <Upload className="h-4 w-4" />
@@ -362,7 +365,7 @@ export default function EmployeesPage() {
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
-                  className="h-9 gap-2 border-[#E5E7EB] bg-white px-3 text-sm text-[#374151] hover:bg-[#F9FAFB] shadow-sm"
+                  className="h-9 gap-2 border-[#BFDBFE] bg-white px-3 text-sm text-[#2B7BE8] hover:bg-[#EEF3FB] shadow-sm"
                   disabled={filteredEmployees.length === 0}
                 >
                   <Download className="h-4 w-4" />
@@ -386,7 +389,12 @@ export default function EmployeesPage() {
               </DropdownMenuContent>
             </DropdownMenu>
             <Button
-              className="bg-[#2563EB] text-white shadow-sm hover:bg-[#2563EB]"
+              className="border-0 text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+              style={{
+                backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                backgroundColor: "#2B7BE8",
+                borderColor: "transparent",
+              }}
               onClick={() => setLocation("/employees/new")}
             >
               <Plus className="mr-2 h-4 w-4" /> Create Employee
@@ -398,7 +406,7 @@ export default function EmployeesPage() {
       <ManagementSearchBar
         value={searchTerm}
         onChange={setSearchTerm}
-        placeholder="Search..."
+        placeholder="Search employees by ID, name, department..."
       />
 
       <ManagementTableCard pagination={{ page, totalPages, onPageChange: setPage }}>
@@ -410,22 +418,37 @@ export default function EmployeesPage() {
             </p>
           ) : employees.length > 0 && filteredEmployees.length > 0 ? (
             <ManagementTableContainer>
-              <Table>
+              <Table className="w-full border-collapse">
                 <TableHeader>
-                  <TableRow>
-                    <TableHead>Employee ID</TableHead>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Department</TableHead>
-                    <TableHead>Designation</TableHead>
-                    <TableHead>Joining Date</TableHead>
-                    <TableHead>Nationality</TableHead>
-                    <TableHead className="w-px text-left">Actions</TableHead>
+                  <TableRow className="border-0 hover:bg-transparent">
+                    {[
+                      "Employee ID",
+                      "Name",
+                      "Department",
+                      "Designation",
+                      "Joining Date",
+                      "Nationality",
+                      "Actions",
+                    ].map((label) => (
+                      <TableHead
+                        key={label}
+                        className={cn(
+                          "h-12 border-0 bg-[#E8F0FE] px-4 text-sm font-semibold text-[#2B7BE8]",
+                          label === "Actions" && "w-px text-left",
+                        )}
+                      >
+                        {label}
+                      </TableHead>
+                    ))}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {paginatedItems.map((employee) => (
-                    <TableRow key={employee.id}>
-                      <TableCell className="font-medium text-[#111827]">
+                    <TableRow
+                      key={employee.id}
+                      className="border-b border-[#E8EDF5] bg-white hover:bg-[#F8FAFC]"
+                    >
+                      <TableCell className="px-4 py-3.5 font-medium text-[#111827]">
                         <button
                           type="button"
                           onClick={() => handleViewEmployee(employee.id)}
@@ -434,9 +457,9 @@ export default function EmployeesPage() {
                           {employee.employeeId}
                         </button>
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-[#374151]">
                         <div className="flex items-center gap-2.5">
-                          <div className="h-8 w-8 rounded-full border border-slate-200 bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center font-bold text-xs text-slate-500 shadow-xs">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#E2E8F0] bg-[#F1F5F9] text-xs font-bold text-[#64748B] shadow-sm">
                             {(employee as any).profilePhoto ? (
                               <img
                                 src={
@@ -452,20 +475,20 @@ export default function EmployeesPage() {
                               (employee.name || "E").charAt(0).toUpperCase()
                             )}
                           </div>
-                          <span className="font-medium text-[#111827]">{employee.name}</span>
+                          <span className="font-medium text-[#0F172A]">{employee.name}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-[#444651]">{employee.department}</TableCell>
-                      <TableCell className="text-[#444651]">{employee.designation}</TableCell>
-                      <TableCell className="whitespace-nowrap text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-[#475569]">{employee.department || "—"}</TableCell>
+                      <TableCell className="px-4 py-3.5 text-[#475569]">{employee.designation || "—"}</TableCell>
+                      <TableCell className="whitespace-nowrap px-4 py-3.5 text-[#475569]">
                         {employee.joinDate
                           ? format(new Date(employee.joinDate), "MMM d, yyyy")
                           : "—"}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-[#475569]">
                         {employee.nationality?.trim() || "—"}
                       </TableCell>
-                      <TableCell className="w-px whitespace-nowrap">
+                      <TableCell className="w-px whitespace-nowrap px-4 py-3.5">
                         <div className="flex items-center justify-start gap-2">
                           <button
                             type="button"
@@ -474,9 +497,9 @@ export default function EmployeesPage() {
                             data-veda-action="view"
                             data-veda-row-id={employee.id}
                             onClick={() => handleViewEmployee(employee.id)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-600 transition-colors hover:bg-gray-200 active:scale-95"
+                            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E8EEF8] text-[#3B4F7A] transition-colors hover:bg-[#DCE5F4] active:scale-95"
                           >
-                            <Eye className="h-4 w-4" />
+                            <Eye className="h-[18px] w-[18px]" strokeWidth={1.7} />
                           </button>
                           <button
                             type="button"
@@ -485,9 +508,9 @@ export default function EmployeesPage() {
                             data-veda-action="edit"
                             data-veda-row-id={employee.id}
                             onClick={() => handleEditEmployee(employee.id)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-50 text-[#2563EB] transition-colors hover:bg-blue-100 active:scale-95"
+                            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E4F0FC] text-[#2B7BE8] transition-colors hover:bg-[#D4E7FA] active:scale-95"
                           >
-                            <Edit2 className="h-4 w-4" />
+                            <Edit2 className="h-[18px] w-[18px]" strokeWidth={1.7} />
                           </button>
                           <button
                             type="button"
@@ -496,9 +519,9 @@ export default function EmployeesPage() {
                             data-veda-action="credentials"
                             data-veda-row-id={employee.id}
                             onClick={() => handleOpenCredentials(employee)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-50 text-amber-700 transition-colors hover:bg-amber-100 active:scale-95"
+                            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#FBEFE6] text-[#C2783B] transition-colors hover:bg-[#F5E4D6] active:scale-95"
                           >
-                            <KeyRound className="h-4 w-4" />
+                            <Wrench className="h-[18px] w-[18px]" strokeWidth={1.7} />
                           </button>
                           <button
                             type="button"
@@ -507,9 +530,9 @@ export default function EmployeesPage() {
                             data-veda-action="document"
                             data-veda-row-id={employee.id}
                             onClick={() => handleAddDocument(employee.id)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 transition-colors hover:bg-emerald-100 active:scale-95"
+                            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E8F6EC] text-[#2F8F4E] transition-colors hover:bg-[#D8EFE0] active:scale-95"
                           >
-                            <FileText className="h-4 w-4" />
+                            <FileText className="h-[18px] w-[18px]" strokeWidth={1.7} />
                           </button>
                         </div>
                       </TableCell>

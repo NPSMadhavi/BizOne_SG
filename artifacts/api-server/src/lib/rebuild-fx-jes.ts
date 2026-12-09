@@ -134,6 +134,7 @@ export async function rebuildForeignCurrencyJEs(
         gstAmount: inc.gstAmount,
         gstTreatment: inc.gstTreatment,
         accountId: inc.accountId,
+        paymentMethod: inc.paymentMethod,
         currency: inc.currency,
         exchangeRate: (inc as any).exchangeRate,
       }, userId, log);
