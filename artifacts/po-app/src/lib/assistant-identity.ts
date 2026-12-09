@@ -193,7 +193,10 @@ function consonants(key: string): string {
   return key.replace(/[aeiou]/g, "");
 }
 
-const GREETING_WORD = /^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh)$/;
+/** Words that may come right before her name when she is being spoken to. */
+const ADDRESS_LEAD = /^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh|said|so|and|then|now|well|right)$/;
+
+const GREETING_WORD =/^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh)$/;
 
 /**
  * Speech recognition spells a custom name many ways ("maya" → "mayaa", "maia", "maa ya"). At the
@@ -218,6 +221,11 @@ function fuzzyWakeAtStart(words: string[], identity: AssistantIdentity): { at: n
       // not shorter ("may" is not "maya", "mary" is not "maya").
       if (len === 1 && target.length >= 4 && heard.length >= target.length
         && consonants(heard) === consonants(target) && editDistance(heard, target) <= 1) return { at, len };
+      // A longer name heard with its vowels swapped ("shekar" → "shaker", "seeker"): same consonants
+      // in the same places, same length. Not for short names, where that is too loose.
+      if (len === 1 && heard.length === target.length && consonants(target).length >= 3
+        && consonants(heard) === consonants(target)
+        && [...heard].every((c, i) => c === target[i] || (/[aeiou]/.test(c) && /[aeiou]/.test(target[i])))) return { at, len };
     }
   }
   return null;
@@ -236,7 +244,17 @@ export function matchAssistantWake(raw: string, identity: AssistantIdentity = cu
     const follow = words.slice(fuzzy.at + fuzzy.len).join(" ").replace(/^(?:please|um|uh)\s+/, "").trim();
     return { hit: true, followOn: follow.length > 1 ? follow : undefined };
   }
-  re.lastIndex = 0;
+  // Her name inside a request ("open shekar traders", "open agent list") is data, not her being
+  // addressed: keep the whole sentence as the command. Addressed means at the start, after a
+  // filler ("i said veda open …"), or at the end ("close veda").
+  const m = wakePattern(identity).exec(t)!;
+  const before = t.slice(0, m.index).trim();
+  const after = t.slice(m.index + m[0].length).trim();
+  if (before && after) {
+    if (!ADDRESS_LEAD.test(before.split(" ").pop() || "")) return { hit: true, followOn: t };
+    // "i said veda open projects": what came before her name was not the command.
+    return { hit: true, followOn: after.replace(/^(?:please|um|uh)\s+/, "").trim() || undefined };
+  }
   let follow = t.replace(wakePattern(identity), " ").replace(/\s+/g, " ").trim();
   follow = follow.replace(/^(hey|hi|hello|ok|okay|please|um|uh|yo|oye)\s+/i, "").trim();
   const names = wakeTerms(identity).join("|");

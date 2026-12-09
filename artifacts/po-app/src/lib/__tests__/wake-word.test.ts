@@ -29,8 +29,16 @@ wakes("hey shekar open payroll", "open payroll");
 wakes("sekar open projects", "open projects");
 wakes("shikar show invoices", "show invoices");
 sleeps("open the payroll page");
-setAssistantIdentity({ agentName: "Shekar", aliases: ["shaker"] });
+// Vowels swapped by speech recognition, no alias needed.
 wakes("shaker open payroll", "open payroll");
+wakes("hey shaker");
+// Her name inside a request is data: the command keeps it.
+wakes("open shekar traders", "open shekar traders");
+wakes("close shekar", "close");
+setAssistantIdentity({ agentName: "Veda" });
+wakes("open agent list", "open agent list");
+wakes("i said veda open projects", "open projects");
+wakes("stop veda", "stop");
 
 setAssistantIdentity({ agentName: "Veda" });
 console.log("wake-word tests passed");
