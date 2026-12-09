@@ -1789,9 +1789,14 @@ async function streamChat(
   const reader = r.body!.getReader();
   const dec = new TextDecoder();
   let buf = "";
+  // A form the assistant submitted is saved by the page; refetch once the turn is over.
+  let submittedForm = false;
+  const refreshIfSubmitted = () => {
+    if (submittedForm) window.dispatchEvent(new CustomEvent("veda:data-changed", { detail: { tool: "submitCurrentForm" } }));
+  };
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) { refreshIfSubmitted(); break; }
     buf += dec.decode(value, { stream: true });
     const lines = buf.split("\n"); buf = lines.pop() ?? "";
     for (const line of lines) {
@@ -1804,16 +1809,20 @@ async function streamChat(
           const dedupKey = evTurnId || requestId;
           if (_processedSseTurnIds.size > 200) _processedSseTurnIds.clear();
           _processedSseTurnIds.add(dedupKey);
+          refreshIfSubmitted();
           return;
         }
         if (ev.type === "text" && ev.content) onText(ev.content);
         if (ev.type === "tool_call" && ev.name) {
           onTool(ev.name);
+          if (ev.name === "submitCurrentForm") submittedForm = true;
           // Organizations & Sites page refreshes its lists (it listens for this).
           if (ev.name === "updateOrganization" || ev.name === "updateSite" || ev.name === "updateSiteLevel") {
             window.dispatchEvent(new CustomEvent("veda:organizations-changed"));
           }
         }
+        // The assistant saved, created or deleted something: pages refetch what they show.
+        if (ev.type === "data_changed") window.dispatchEvent(new CustomEvent("veda:data-changed", { detail: { tool: ev.tool } }));
         if (ev.type === "plan" || ev.type === "progress" || ev.type === "verify") onOrchEvent?.(ev);
         if (ev.type === "navigate") {
           onNav(ev.path, ev.prefill, ev.reason || "", ev.key || undefined);
@@ -2734,6 +2743,12 @@ export function AgentPanel() {
   // The auth response includes fullName, but the generated User type omits it.
   const greeting = wakeGreeting(user && "fullName" in user && typeof user.fullName === "string" ? user.fullName : null);
   const queryClient = useQueryClient();
+  // After the assistant changes stored data, refetch what is on screen (no manual refresh needed).
+  useEffect(() => {
+    const refresh = () => { void queryClient.invalidateQueries(); };
+    window.addEventListener("veda:data-changed", refresh);
+    return () => window.removeEventListener("veda:data-changed", refresh);
+  }, [queryClient]);
   const { toast } = useToast();
 
   const resolveAgentPath = useCallback(() => {

@@ -88,6 +88,15 @@ export const READ_ONLY_TOOL_NAMES: Pick<ReadonlySet<string>, "has"> = {
 };
 
 /**
+ * Tools that change stored data: not a read (tools.readOnly) and not only a screen action
+ * (tools.uiActions). After one succeeds, the browser refreshes the data it shows.
+ */
+export function changesStoredData(name: string): boolean {
+  const lists = toolLists();
+  return !lists.readOnly.has(name) && !lists.uiActions.has(name);
+}
+
+/**
  * Safety metadata the AI Agent Engine reads (x_veda on each tool). The engine
  * strips it before the model sees the tools, and waits for the user's approval
  * before asking BizOne to run a tool that requires it.

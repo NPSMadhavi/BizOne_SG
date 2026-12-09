@@ -61,7 +61,7 @@ import {
   toolSucceeded,
   vedaBrainEnabled,
 } from "../lib/veda-brain.js";
-import { READ_ONLY_TOOL_NAMES } from "../lib/veda-tool-registry.js";
+import { READ_ONLY_TOOL_NAMES, changesStoredData } from "../lib/veda-tool-registry.js";
 import { isMemoryTool, memoryTools, runMemoryTool } from "../lib/veda-memory-tools.js";
 import { speakerContextForTurn, speakerPromptBlock } from "../lib/veda-speaker-context.js";
 import {
@@ -2282,6 +2282,13 @@ async function emitExecutedTool(
         }
         : {}),
     };
+  }
+
+  // Saved, created or deleted something: the page shows stale data until it refetches.
+  if (changesStoredData(tc.function.name) && !isMemoryTool(tc.function.name) && toolSucceeded(toolResult)) {
+    res.write(`data: ${JSON.stringify({ type: "data_changed", tool: tc.function.name })}
+
+`);
   }
 
   chatMessages.push({
