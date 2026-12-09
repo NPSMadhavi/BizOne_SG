@@ -40,6 +40,18 @@ const PAYROLL_FORM = [
 
 export const LIVE_DECISION_CASES: LiveCase[] = [
   {
+    id: "open-project-acts",
+    utterance: "open project",
+    path: "/dashboard",
+    expect: (t) => args(t, "navigateTo").some((a) => a.includes("project")) || "expected navigateTo projects (not a promise)",
+  },
+  {
+    id: "noisy-go-to-project-page-acts",
+    utterance: "go had to the project page open project based project page",
+    path: "/dashboard",
+    expect: (t) => args(t, "navigateTo").some((a) => a.includes("project")) || "expected navigateTo projects without asking",
+  },
+  {
     id: "pairol-nav",
     utterance: "open pairol",
     path: "/dashboard",
