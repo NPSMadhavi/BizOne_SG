@@ -3,7 +3,6 @@
  * Drives ask-one-field-at-a-time collection against EXISTING BizOne forms
  * (never generates new UI).
  */
-import { classifyFormUtterance } from "./veda-form-intent.js";
 export type FormFieldSnapshot = {
   name: string;
   label: string;
@@ -255,72 +254,6 @@ export function markFormSaveStatus(session: FormSession, saveStatus: FormSaveSta
   };
   store.set(keyOf(session.companyId, session.userId, session.sessionId), next);
   return next;
-}
-
-/** Apply utterance using conversational intent — never force meta speech into currentField. */
-export function applyUtteranceToFormSession(
-  session: FormSession | null,
-  utterance: string,
-): { session: FormSession | null; updatedField?: string; value?: string; handled: boolean; message?: string } {
-  if (!session || !session.fields.length) return { session, handled: false };
-  const text = String(utterance || "").replace(/\s+/g, " ").trim();
-  if (!text) return { session, handled: false };
-
-  const current = session.fields.find((f) => f.name === session.currentField) || null;
-  const intent = classifyFormUtterance(text, {
-    currentExpectedField: current ? { key: current.name, label: current.label } : null,
-    fields: session.fields.map((f) => ({ key: f.name, label: f.label })),
-    hasPendingChanges: Object.keys(session.collected).length > 0,
-  });
-
-  if (intent.intent === "CLARIFY_PREVIOUS_STATEMENT" || intent.awaitContinuation) {
-    return { session, handled: true, message: intent.clarifyAsk || "Okay — go ahead, I'm listening." };
-  }
-  if (intent.intent === "CANCEL_OPERATION" || intent.intent === "CLOSE_FORM") {
-    const next = markFormSaveStatus(session, "cancelled");
-    clearFormSession(session.companyId, session.userId, session.sessionId);
-    return { session: next, handled: true, message: "Cancelled." };
-  }
-  if (intent.intent === "CONFIRM_ACTION" || intent.intent === "REJECT_ACTION" || intent.intent === "SAVE_FORM") {
-    return { session, handled: false };
-  }
-  // "keep it as it is" / "skip" — leave this field, ask the next missing one.
-  if (intent.intent === "NAVIGATE_FORWARD") {
-    const order = session.fields.map((f) => f.name);
-    const at = Math.max(0, order.indexOf(session.currentField || ""));
-    const nextName = [...order.slice(at + 1), ...order.slice(0, at)]
-      .find((nm) => session.missingRequired.includes(nm) && nm !== session.currentField) || null;
-    const next = { ...session, currentField: nextName, updatedAt: Date.now() };
-    store.set(keyOf(session.companyId, session.userId, session.sessionId), next);
-    const ask = nextName ? nextFormQuestion(next) : "That's everything required. Shall I save?";
-    return { session: next, handled: true, message: `Okay, leaving it as it is. ${ask || ""}`.trim() };
-  }
-  // The low-confidence fallback ("What would you like to change?") is only a guess: let the model answer
-  // instead (e.g. "Create project" right after the New Project form opened).
-  if (intent.intent === "UNKNOWN_OR_AMBIGUOUS" && intent.clarifyAsk && intent.confidence >= 0.65) {
-    return { session, handled: true, message: intent.clarifyAsk };
-  }
-  if (
-    (intent.intent === "UPDATE_SPECIFIC_FIELD" || intent.intent === "CORRECT_PREVIOUS_ANSWER")
-    && intent.targetFieldKey
-    && intent.valueText
-  ) {
-    const next = setFormFieldValue(session, intent.targetFieldKey, intent.valueText);
-    return { session: next, updatedField: intent.targetFieldKey, value: intent.valueText, handled: true };
-  }
-  if (intent.intent === "UPDATE_SPECIFIC_FIELD" && intent.targetFieldKey && !intent.valueText) {
-    const next = { ...session, currentField: intent.targetFieldKey, updatedAt: Date.now() };
-    store.set(keyOf(session.companyId, session.userId, session.sessionId), next);
-    return { session: next, handled: true, message: nextFormQuestion(next) || undefined };
-  }
-
-  // Only answer current field when classifier says so
-  if (intent.intent === "ANSWER_CURRENT_FIELD" && session.currentField && intent.valueText) {
-    const next = setFormFieldValue(session, session.currentField, intent.valueText);
-    return { session: next, updatedField: session.currentField, value: intent.valueText, handled: true };
-  }
-
-  return { session, handled: false };
 }
 
 export function nextFormQuestion(session: FormSession | null): string | null {

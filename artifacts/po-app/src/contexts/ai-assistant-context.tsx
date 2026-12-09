@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { setVoiceControls } from "@/lib/voice-controls";
 import { useAuth } from "@/contexts/auth-context";
 import {
   DEFAULT_ASSISTANT,
@@ -23,6 +24,7 @@ export function AiAssistantProvider({ children }: { children: ReactNode }) {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
+        setVoiceControls(data.voiceControls);
         const next = setAssistantIdentity(data);
         setIdentity(next);
       })

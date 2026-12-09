@@ -56,6 +56,8 @@ export type VedaRuntimeConfig = {
     /** Changes data but is harmless enough to run without asking (agent engine only). */
     noApproval?: string[];
   };
+  /** Phrases the browser handles itself (stop, pause, shutdown, closePanel, interrupt); see po-app voice-controls.ts. */
+  voiceControls?: Record<string, string[]>;
   /** VEDA_BRAIN=engine settings (see veda-brain.ts). */
   brain?: {
     maxToolRounds?: number;

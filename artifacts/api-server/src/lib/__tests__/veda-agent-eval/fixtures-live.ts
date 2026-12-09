@@ -41,6 +41,58 @@ const PAYROLL_FORM = [
 
 export const LIVE_DECISION_CASES: LiveCase[] = [
   {
+    id: "create-purchase-order-opens-form",
+    utterance: "create a new purchase order",
+    path: "/dashboard",
+    expect: (t) => {
+      const a = [...args(t, "openForm"), ...args(t, "navigateTo")].join(" ");
+      return /purchase_order|purchase-orders\/new/.test(a) || "expected the new purchase order form";
+    },
+  },
+  {
+    id: "add-supplier-opens-vendor-form",
+    utterance: "add a new supplier",
+    path: "/dashboard",
+    expect: (t) => {
+      const open = t.calls.find((c) => c.name === "openForm" || c.name === "navigateTo");
+      if (!open) return "expected openForm vendor";
+      return /vendor/.test(JSON.stringify(open.args).toLowerCase()) || "expected the vendor form";
+    },
+  },
+  {
+    id: "form-fills-all-given-values-at-once",
+    utterance: "name Ravi Kumar, gender mail, department sales",
+    path: "/employees/new",
+    form: [
+      { name: "name", label: "Name", type: "text", value: "", required: true },
+      { name: "gender", label: "Gender", type: "select", value: "", options: ["Male", "Female", "Other"] },
+      { name: "department", label: "Department", type: "text", value: "" },
+      { name: "email", label: "Email", type: "text", value: "" },
+    ],
+    expect: (t) => {
+      const fills = args(t, "fillCurrentForm");
+      if (!fills.length) return "expected fillCurrentForm";
+      const all = fills.join(" ");
+      if (!all.includes("ravi") || !all.includes("\"male\"") || !all.includes("sales")) return "expected name, gender Male and department filled";
+      if (all.includes("@")) return "invented an email";
+      return true;
+    },
+  },
+  {
+    id: "data-question-on-form-page-reads",
+    utterance: "how many assets do we have",
+    path: "/assets/register/new",
+    form: [
+      { name: "type", label: "Asset Name", type: "text", value: "", required: true },
+      { name: "category", label: "Category", type: "text", value: "" },
+    ],
+    mock: { countRecords: { ok: true, count: 42 }, searchAssets: { ok: true, results: [], total: 42 } },
+    expect: (t) => {
+      if (args(t, "fillCurrentForm").length) return "filled the form with a question";
+      return /42/.test(t.text) || "expected the count from a read tool";
+    },
+  },
+  {
     id: "open-stock-report-acts",
     utterance: "open stock report",
     path: "/dashboard",

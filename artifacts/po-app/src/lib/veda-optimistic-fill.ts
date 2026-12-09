@@ -289,36 +289,3 @@ export function dispatchOptimisticGuidedFill(
   queueVedaFormFill(fields);
   return fields;
 }
-
-/** Hint appended to user turns so the model fills immediately. */
-export function guidedAnswerHint(path: string | undefined | null): string {
-  if (!isGuidedCreatePath(path) || /\/\d+\/edit\b/i.test(path || "")) return "";
-  // Assets / projects / licenses: ChatGPT-style — understand the full utterance, batch-fill.
-  if (/\/assets\/(?:register\/)?(?:new|\d+\/edit)/.test(path || "") || /\/(projects|licenses)\/(?:new|\d+\/edit)/.test(path || "")) {
-    return (
-      "\n\n[CONVERSATIONAL CREATE] If this turn is a DATA QUESTION (what/how many/list/do we have assets or other records), " +
-      "answer with countRecords/listRecords/searchAssets — do NOT continue creating and do NOT use prior employee names from chat. " +
-      "Otherwise listen to the full answer and call fillCurrentForm ONCE with every field you can extract " +
-      "(asset keys: type=name, category, serial, manufacturer, location, purchaseDate, cost, description, status, condition). " +
-      "Do NOT invent values. Do NOT walk fields one-by-one. " +
-      "Ask one natural clarifying question only if required fields are still missing. " +
-      "When ready, ask whether to save. Speak like a helpful colleague in 1–2 sentences."
-    );
-  }
-  if (path?.includes("/employees")) {
-    return (
-      "\n\n[GUIDED EMPLOYEE CREATE — SPEED CRITICAL] " +
-      "In this SAME turn: (1) FIRST call fillCurrentForm with ONLY the field just answered — use the user's exact words/numbers, never invent. " +
-      "(keys: employeeId, name, email, phone as 8 local digits no +65, address, department, " +
-      "salary, designation, nationality Singapore|PR|Foreigner, prStatus, joinDate YYYY-MM-DD, dateOfBirth, " +
-      "passportNumber, passportExpiry, visaType, visaNumber, visaExpiry, nricNumber, nricExpiry, status). " +
-      "(2) Then reply with ONLY the next unanswered field question (≤6 words). " +
-      "Ask every field one by one — do not skip. Do NOT confirm. Do NOT narrate. Do NOT wait."
-    );
-  }
-  return (
-    "\n\n[GUIDED CREATE — SPEED CRITICAL] " +
-    "In this SAME turn: FIRST call fillCurrentForm with the answered field using the user's exact answer, " +
-    "then ask ONLY the next field in ≤6 words. No confirmation, no narration, no invented values."
-  );
-}

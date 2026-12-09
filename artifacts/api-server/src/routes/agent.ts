@@ -43,8 +43,8 @@ import {
 } from "../lib/veda-entity-registry.js";
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
-import { TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
 import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
+import { OPEN_FORMS, OPEN_FORM_KEYS, findOpenForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
 import { sanitizeScreen, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
@@ -117,10 +117,6 @@ function tokenOr(col: any, raw: string): SQL {
   return conds.length === 1 ? conds[0] : or(...conds) as SQL;
 }
 
-/**
- * `path` is the canonical (General) route and is what RBAC checks; `manpowerPath` is where the
- * same page lives in the Manpower sidebar. Order matters: more specific phrases first.
- */
 /** The app's real pages (page keys and form routes), lower-case, without query strings. */
 let knownAppPathsCache: Set<string> | null = null;
 function knownAppPaths(): ReadonlySet<string> {
@@ -128,42 +124,14 @@ function knownAppPaths(): ReadonlySet<string> {
     const clean = (p: string) => (p.split("?")[0].replace(/\/+$/, "") || "/").toLowerCase();
     knownAppPathsCache = new Set([
       ...Object.values(NAV_KEY_TO_PATH).map(clean),
-      ...OPEN_FORM_ENTITY_MAP.flatMap((e) => [e.path, e.manpowerPath].filter((x): x is string => !!x)).map(clean),
+      ...OPEN_FORMS.flatMap((e) => [e.path, e.manpowerPath].filter((x): x is string => !!x)).map(clean),
     ]);
   }
   return knownAppPathsCache;
 }
 
-const OPEN_FORM_ENTITY_MAP: Array<{ keys: RegExp; entity: string; path: string; label: string; manpowerPath?: string }> = [
-  { keys: /\b(customer|client)\s*time\s*sheets?\b/i, entity: "customer_timesheet", path: "/manpower/customers/timesheets/new", label: "New Customer Timesheet" },
-  { keys: /\btime\s*sheets?\b/i, entity: "timesheet", path: "/manpower/suppliers/timesheets/new", label: "New Timesheet" },
-  { keys: /\b(vendor|supplier)\s*proforma(\s*invoices?)?\b/i, entity: "vendor_proforma_invoice", path: "/vendor-proforma-invoices/new", label: "New Vendor Proforma Invoice" },
-  { keys: /\b(customers?|clients?)\b/i, entity: "customer", path: "/customers?vedaNew=1", label: "New Customer" },
-  { keys: /\b(vendor\s*invoices?|supplier\s*invoices?|bills?)\b/i, entity: "vendor_invoice", path: "/vendor-invoices/new", manpowerPath: "/manpower/suppliers/vendor-invoices/new", label: "New Vendor Invoice" },
-  { keys: /\b(purchase\s*quotations?|supplier\s*quotations?|vendor\s*quotations?|pq)\b/i, entity: "purchase_quotation", path: "/purchase-quotations/new", manpowerPath: "/manpower/suppliers/quotations/new", label: "New Purchase Quotation" },
-  { keys: /\b(vendors?|suppliers?)\b/i, entity: "vendor", path: "/vendors?vedaNew=1", label: "New Vendor" },
-  { keys: /\b(proforma\s*invoices?|proforma|pi)\b/i, entity: "proforma_invoice", path: "/proforma-invoices/new", label: "New Proforma Invoice" },
-  { keys: /\b(payroll\s*config(?:uration)?|salary\s*config(?:uration)?|pay\s*config)\b/i, entity: "payroll_config", path: "/payroll/config/new", label: "New Payroll Configuration" },
-  { keys: /\b(multi\s*price\s*levels?|price\s*levels?)\b/i, entity: "multi_price_level", path: "/multi-price-level/new", label: "New Price Level" },
-  { keys: /\b(purchase\s*orders?|po)\b/i, entity: "purchase_order", path: "/purchase-orders/new", label: "New Purchase Order" },
-  { keys: /\b(sales\s*orders?|so)\b/i, entity: "sales_order", path: "/sales-orders/new", label: "New Sales Order" },
-  { keys: /\b(delivery\s*orders?|do)\b/i, entity: "delivery_order", path: "/delivery-orders/new", label: "New Delivery Order" },
-  { keys: /\b(credit\s*notes?|cn)\b/i, entity: "credit_note", path: "/credit-notes/new", label: "New Credit Note" },
-  { keys: /\b(debit\s*notes?|dn)\b/i, entity: "debit_note", path: "/debit-notes/new", label: "New Debit Note" },
-  { keys: /\b(grn|goods\s*received|goods\s*receipt)\b/i, entity: "grn", path: "/grn/new", label: "New GRN" },
-  { keys: /\b(invoices?)\b/i, entity: "invoice", path: "/invoices/new", label: "New Invoice" },
-  { keys: /\b(quotations?|quotes?)\b/i, entity: "quotation", path: "/quotations/new", label: "New Quotation" },
-  { keys: /\b(employees?|staff)\b/i, entity: "employee", path: "/employees/new", label: "New Employee" },
-  { keys: /\b(assets?|fixed\s*assets?)\b/i, entity: "asset", path: "/assets/new", label: "New Asset" },
-  { keys: /\b(licenses?)\b/i, entity: "license", path: "/licenses/new", label: "New License" },
-  { keys: /\b(projects?)\b/i, entity: "project", path: "/projects/new", label: "New Project" },
-  { keys: /\b(stock\s*items?|products?|items?)\b/i, entity: "stock_item", path: "/stock/new", label: "New Stock Item" },
-  { keys: /\b(expenses?)\b/i, entity: "expense", path: "/accounting/expenses/new", label: "New Expense" },
-  { keys: /\b(income)\b/i, entity: "income", path: "/accounting/income/new", label: "New Income" },
-  { keys: /\b(journal\s*entr(?:y|ies)|journals?|je)\b/i, entity: "journal", path: "/accounting/journal-entries/new", label: "New Journal Entry" },
-];
 
-const TIMESHEETS_UNAVAILABLE = TIMESHEETS_MSG;
+const TIMESHEETS_UNAVAILABLE = "Timesheets aren't stored on the server yet, so I can't look them up";
 
 /** Server-side data tools. Timesheets are stored in the browser, so only these can't serve them. */
 const SERVER_DATA_TOOLS = new Set(["countRecords", "listRecords", "getRecord", "searchRecords", "queryMetric"]);
@@ -1033,13 +1001,10 @@ async function executeTool(
     }
 
     case "openForm": {
-      const rawEntity = String(args.entity || "").replace(/[_-]+/g, " ").trim();
-      const hit = OPEN_FORM_ENTITY_MAP.find((e) => e.keys.test(rawEntity));
+      const hit = findOpenForm(args.entity);
       if (!hit) {
-        return {
-          unknownEntity: true,
-          message: "Which form should I open? Available forms: customer, vendor, invoice, quotation, proforma invoice, sales order, delivery order, credit note, debit note, purchase quotation, purchase order, vendor invoice, vendor proforma invoice, GRN, timesheet, employee, payroll configuration, asset, license, project, stock item, price level, expense, income, or journal.",
-        };
+        // Not one of the enum keys: give the model the valid keys so it can correct the call.
+        return { ok: false, error: "unknown_form", unknownEntity: true, valid_entities: OPEN_FORM_KEYS };
       }
       // Same mode rewrite + RBAC gate as navigateTo: manpower companies use
       // /manpower/... document routes, and opening a /new form needs "create".
@@ -2867,6 +2832,12 @@ router.post("/agent/history", async (req: any, res: any): Promise<void> => {
 router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const body = req.body || {};
+  // A voice control the browser handled itself ("stop", "close the panel"): logged, not stored.
+  if (body.action === "voice_control") {
+    req.log?.info?.({ control: String(body.control || "").slice(0, 20), text: String(body.text || "").slice(0, 80) }, "[veda-control]");
+    res.json({ ok: true });
+    return;
+  }
   recordUiAck({
     action: String(body.action || ""),
     ok: Boolean(body.ok),

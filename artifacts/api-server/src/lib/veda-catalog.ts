@@ -1,5 +1,6 @@
 /** Central Veda catalog: navigation map and tool schemas (data, not route logic). */
 import { ORGANIZATION_TOOLS } from "./veda-organization-catalog.js";
+import { OPEN_FORM_KEYS } from "./veda-form-targets.js";
 
 export const NAV_KEY_TO_PATH: Record<string, string> = {
   dashboard: "/dashboard",
@@ -596,11 +597,11 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "openForm",
-      description: "Open a New <entity> creation form (customer, vendor, invoice, quotation, purchase_order, sales_order, delivery_order, employee, asset, license, project, stock_item, expense, income, journal, etc.). Use whenever the user says 'create a customer form', 'add a vendor', 'open new invoice', etc.",
+      description: "Open a New <entity> creation form. Use whenever the user wants to create or add a record ('create a customer', 'add a vendor', 'new invoice').",
       parameters: {
         type: "object",
         properties: {
-          entity: { type: "string", description: "Entity name to create, e.g. customer, vendor, invoice, quotation, purchase order, employee, etc." },
+          entity: { type: "string", enum: OPEN_FORM_KEYS, description: "Which New form to open. Pick the key that matches what the user wants to create (\"add a supplier\" is vendor, \"new bill\" is vendor_invoice)." },
         },
         required: ["entity"],
       },

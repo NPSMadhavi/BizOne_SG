@@ -19,6 +19,7 @@ import {
   ASSISTANT_DEFAULTS,
 } from "../lib/ai-assistant.js";
 import { vedaBrainEnabled } from "../lib/veda-brain.js";
+import { getVedaRuntimeConfig } from "../lib/veda-config.js";
 import { getCachedAvailableVoices } from "../lib/veda-gateway.js";
 
 const router = Router();
@@ -66,7 +67,7 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
     config = await getCompanyAssistant(ids.companyId);
   } catch (err: any) {
     console.error("[ai-assistant] settings unavailable:", err?.message || err);
-    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true, agentBrain: vedaBrainEnabled() });
+    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true, agentBrain: vedaBrainEnabled(), voiceControls: getVedaRuntimeConfig().voiceControls ?? null });
     return;
   }
   // Samples saved while the speaker service was down are learnt now (one at a time).
@@ -82,7 +83,7 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
   const speakingVoices = getCachedAvailableVoices().map((v) => ({
     voiceId: v.voiceId, languageCode: v.languageCode, gender: v.gender, displayName: v.displayName, engine: v.engine,
   }));
-  res.json({ ...config, speakers, voices, voiceEngineReady, speakingVoices, agentBrain: vedaBrainEnabled() });
+  res.json({ ...config, speakers, voices, voiceEngineReady, speakingVoices, agentBrain: vedaBrainEnabled(), voiceControls: getVedaRuntimeConfig().voiceControls ?? null });
 });
 
 router.put("/ai-assistant", async (req, res): Promise<void> => {
