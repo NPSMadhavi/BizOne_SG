@@ -19,7 +19,7 @@ import {
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
 import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildGatewayToolProtocol, buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
-import { vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
+import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
 import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
@@ -54,6 +54,7 @@ import {
   brainMessage,
   brainOwner,
   brainTools,
+  claimsChange,
   driveBrainTurn,
   savePendingBrainRun,
   takePendingBrainRun,
@@ -2747,6 +2748,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const sessionId = engineSessionId(companyId, userId, agentSessionId);
         const owner = brainOwner(companyId, userId);
         const pending = takePendingBrainRun(req.session, owner);
+        // Set when a tool that changes data (not a read or a screen action) succeeded this turn.
+        let changedData = false;
         try {
           const outcome = await driveBrainTurn({
             owner,
@@ -2772,6 +2775,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     includeOperatingContract: false,
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
                   formCtxLine, memoryBlock, speakerLine,
+                  // Engine-only rules (config/veda/engine-guidance.md): act through tools; the app asks for approval.
+                  readVedaTextConfig("engine-guidance.md"),
                 ].filter(Boolean).join("\n\n"),
                 vedaGatewayConfig().systemPromptClipChars,
               ),
@@ -2819,14 +2824,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               if (typeof content === "string") { try { content = JSON.parse(content); } catch { /* keep text */ } }
               // Done only if the tool worked AND (for UI actions) the screen shows it.
               const ok = toolSucceeded(toolResult) && toolSucceeded(content);
+              if (ok && !READ_ONLY_TOOL_NAMES.has(call.name) && !isMemoryTool(call.name)) changedData = true;
               return { ok, content };
             },
           });
           const asking = outcome.kind === "ask";
           if (asking) savePendingBrainRun(req.session, outcome.pending);
-          const text = asking
+          let text = asking
             ? sanitizeSpokenReply(outcome.text)
             : guardModelText(sanitizeSpokenReply(outcome.text), grounding()) || (executedAnyTool ? brainMessage("doneFallback") : "");
+          // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
+          const notChanged = brainMessage("notChanged");
+          if (text && notChanged && !changedData && claimsChange(text)) {
+            req.log?.warn?.({ requestId, tools: toolsForMemory, text: text.slice(0, 160) }, "[veda-brain] change claimed without a change tool");
+            text = notChanged;
+          }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
           if (text) {
             emittedText = true;

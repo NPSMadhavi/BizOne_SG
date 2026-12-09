@@ -60,7 +60,11 @@ export type VedaRuntimeConfig = {
   /** VEDA_BRAIN=engine settings (see veda-brain.ts). */
   brain?: {
     maxToolRounds?: number;
-    messages?: Partial<Record<"askFallback" | "tooManySteps" | "lostConnection" | "doneFallback", string>>;
+    messages?: Partial<Record<"askFallback" | "tooManySteps" | "lostConnection" | "doneFallback" | "notChanged", string>>;
+    /** Regex (case-insensitive) for a reply that claims a change was made. */
+    changeClaimPattern?: string;
+    /** Words that mean yes / no when a run is waiting for the user's approval. */
+    approvalWords?: { yes?: string[]; no?: string[]; mixed?: string[]; maxWords?: number };
   };
 };
 

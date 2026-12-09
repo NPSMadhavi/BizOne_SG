@@ -6272,8 +6272,11 @@ export function AgentPanel() {
       }
     }
 
+    // Agent engine on: the model reads and decides every turn (no keyword shortcuts).
+    const shortcutsOff = brainTurn || isGuidedKickoff;
+
     // Sidebar menu: open the dropdown and ask which page (list pages only when asked).
-    const folder = brainTurn || isGuidedKickoff ? null : matchSidebarFolder(text.trim());
+    const folder = shortcutsOff ? null : matchSidebarFolder(text.trim());
     if (folder) {
       const folderMsg = openSidebarFolder(folder);
       setMessages(p => [...p,
@@ -6286,7 +6289,7 @@ export function AgentPanel() {
       return;
     }
 
-    const quick = brainTurn || isGuidedKickoff ? null : matchQuickNavigate(text.trim());
+    const quick = shortcutsOff ? null : matchQuickNavigate(text.trim());
     if (quick) {
       quick.path = resolveAccessiblePath(quick.path, hasModuleAccess);
       const access = checkPathAccess(quick.path, hasModuleAccess);

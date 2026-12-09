@@ -74,7 +74,15 @@
       "askFallback": "Could you tell me a bit more?",
       "tooManySteps": "That took more steps than I can do at once, so I stopped. Some of it may not be done.",
       "lostConnection": "I lost my connection partway through, so some of that may not be finished. Please check before trying again.",
-      "doneFallback": "Done."
+      "doneFallback": "Done.",
+      "notChanged": "Sorry, I didn't actually do that yet. Say it once more and I'll do it now."
+    },
+    "changeClaimPattern": "\\b(?:i(?:'ve|\\s+have)?|it(?:'s|\\s+(?:has\\s+been|is|was))|has\\s+been|have\\s+been)\\s+(?:now\\s+|successfully\\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|navigated|opened|filled|filtered|taken\\s+you|moved\\s+you)\\b",
+    "approvalWords": {
+      "yes": ["yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "go ahead", "do it", "proceed", "confirm", "confirmed", "approve", "approved", "save", "save it", "save this", "please do"],
+      "no": ["no", "nope", "nah", "don't", "do not", "cancel", "stop", "wait", "hold on", "not now", "never mind"],
+      "mixed": ["but", "change", "instead", "except", "first"],
+      "maxWords": 8
     }
   }
 }

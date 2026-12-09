@@ -22,11 +22,56 @@ import {
 import { getVedaRuntimeConfig } from "./veda-config.js";
 import { vedaToolMeta } from "./veda-tool-registry.js";
 
-type BrainMessageKey = "askFallback" | "tooManySteps" | "lostConnection" | "doneFallback";
+type BrainMessageKey = "askFallback" | "tooManySteps" | "lostConnection" | "doneFallback" | "notChanged";
 
 /** User-facing fallback wording lives in config/veda/agent-config.json ("brain.messages"). */
 export function brainMessage(key: BrainMessageKey): string {
   return String(getVedaRuntimeConfig().brain?.messages?.[key] || "").trim();
+}
+
+/**
+ * True when the reply says a change was made ("I've updated…", "it has been saved").
+ * Used only when no change tool succeeded this turn, so the claim cannot be true.
+ * The pattern is config "brain.changeClaimPattern"; without it this check is off.
+ */
+export function claimsChange(text: string): boolean {
+  const pattern = String(getVedaRuntimeConfig().brain?.changeClaimPattern || "").trim();
+  if (!pattern) return false;
+  try {
+    return new RegExp(pattern, "i").test(String(text || ""));
+  } catch {
+    return false;
+  }
+}
+
+function phraseIn(text: string, phrases: string[]): boolean {
+  return phrases.some((p) => {
+    const w = String(p || "").trim().toLowerCase();
+    if (!w) return false;
+    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    return new RegExp(`(?:^|[^a-z'])${esc}(?:$|[^a-z'])`, "i").test(text);
+  });
+}
+
+/**
+ * While a run waits for approval, turn a clear natural answer ("Yes, yes, bro, yes", "save this")
+ * into a plain "yes" (or "no"), so the engine is not left guessing. Anything mixed or unclear
+ * ("yes but change the code first") is passed through unchanged.
+ * Word lists are config "brain.approvalWords" (yes / no / mixed); without them nothing changes.
+ */
+export function normalizeApprovalReply(message: string, pendingStatus: string | undefined): string {
+  if (pendingStatus !== "awaiting_approval") return message;
+  const words = getVedaRuntimeConfig().brain?.approvalWords;
+  if (!words?.yes?.length && !words?.no?.length) return message;
+  const t = String(message || "").toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ").trim();
+  const maxWords = Number(words.maxWords) > 0 ? Number(words.maxWords) : Infinity;
+  if (!t || t.split(" ").length > maxWords) return message;
+  const yes = phraseIn(t, words.yes || []);
+  const no = phraseIn(t, words.no || []);
+  const mixed = phraseIn(t, words.mixed || []);
+  if (yes && !no && !mixed) return "yes";
+  if (no && !yes) return "no";
+  return message;
 }
 
 function brainMaxRounds(): number {
@@ -94,7 +139,8 @@ export async function driveBrainTurn(input: {
   if (input.pending) {
     try {
       view = await cont(input.pending.runId, {
-        owner: input.owner, pendingId: input.pending.pendingId, userInput: input.message, requestId: input.requestId,
+        owner: input.owner, pendingId: input.pending.pendingId,
+        userInput: normalizeApprovalReply(input.message, input.pending.status), requestId: input.requestId,
       });
     } catch (e) {
       // Expired, finished or already answered: treat what they said as a new request.
