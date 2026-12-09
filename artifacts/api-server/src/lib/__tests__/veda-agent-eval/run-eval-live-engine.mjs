@@ -19,6 +19,10 @@ const { readVedaTextConfig } = await import("../../veda-config.ts");
 const { AGENT_TOOLS } = await import("../../veda-catalog.ts");
 const { brainTools } = await import("../../veda-brain.ts");
 const { LIVE_DECISION_CASES } = await import("./fixtures-live.ts");
+const { TESTER_CASES } = await import("./fixtures-tester.ts");
+// EVAL_SET=live | tester picks one set; the default runs both.
+const SET = (process.env.EVAL_SET || "").trim();
+const ALL_CASES = SET === "tester" ? TESTER_CASES : SET === "live" ? LIVE_DECISION_CASES : [...LIVE_DECISION_CASES, ...TESTER_CASES];
 
 const systemPrompt = [buildVedaGrounding({ assistantName: "Veda" }), readVedaTextConfig("engine-guidance.md")]
   .filter(Boolean).join("\n\n");
@@ -67,7 +71,7 @@ let passed = 0;
 const rows = [];
 // EVAL_ONLY=id1,id2 runs just those cases.
 const only = (process.env.EVAL_ONLY || "").split(",").map((x) => x.trim()).filter(Boolean);
-const CASES = only.length ? LIVE_DECISION_CASES.filter((c) => only.includes(c.id)) : LIVE_DECISION_CASES;
+const CASES = only.length ? ALL_CASES.filter((c) => only.includes(c.id)) : ALL_CASES;
 for (const c of CASES) {
   let trace;
   let ok = false;
