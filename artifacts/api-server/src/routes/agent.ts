@@ -7,10 +7,8 @@ import {
   vendorInvoicesTable, grnTable, pool,
 } from "@workspace/db";
 import { eq, and, ilike, or, desc, SQL, ne } from "drizzle-orm";
-import { answerCardQuestion, answerRecordQuestion, cardMetricKey, guardModelText, metricAnswer, unavailable } from "../lib/veda-metric-answer.js";
-import { metricFunctions } from "../services/metrics.js";
-import { metricPage, showForTool, type ShowTarget } from "../lib/veda-show.js";
-import { directVedaRequest, vedaResultMessage } from "../lib/veda-routing.js";
+import { guardModelText, unavailable } from "../lib/veda-metric-answer.js";
+import { showForTool, type ShowTarget } from "../lib/veda-show.js";
 import {
   executeCountRecords,
   executeQueryMetric,
@@ -18,7 +16,7 @@ import {
   executeGetRecord,
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
-import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildGatewayToolProtocol, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
+import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
 import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
@@ -45,9 +43,9 @@ import {
 } from "../lib/veda-entity-registry.js";
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
-import { tryDeterministicReadTurn, TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
-import { focusPromptLine, parseFocusHint, resolveFocus, tryRecordFocusTurn } from "../lib/veda-record-focus.js";
-import { createAgentRun, isAgentEngineConfigured, runAgentEngine } from "../lib/agent-engine-client.js";
+import { TIMESHEETS_UNAVAILABLE as TIMESHEETS_MSG } from "../lib/veda-deterministic-turn.js";
+import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
+import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
 import { sanitizeScreen, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
 import {
@@ -65,20 +63,14 @@ import { READ_ONLY_TOOL_NAMES } from "../lib/veda-tool-registry.js";
 import { isMemoryTool, memoryTools, runMemoryTool } from "../lib/veda-memory-tools.js";
 import { speakerContextForTurn, speakerPromptBlock } from "../lib/veda-speaker-context.js";
 import {
-  agentEngineSystemAddon,
-  classifyIntent,
   engineHistoryFromMessages,
   engineSessionId,
-  publicAgentEngineFailure,
-  shouldRouteToAgentEngine,
-  type VedaIntent,
 } from "../lib/veda-agent-route.js";
 import { speechToText, ensureCompatibleFormat } from "@workspace/integrations-openai-ai-server/audio";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { adjustItemStockInWarehouse, resolveWarehouseId } from "../lib/inventory-service.js";
 import { recordStockPurchasePrice } from "../lib/stock-purchase-price.js";
 import {
-  accessDenied,
   authorizeTool,
   filterTools,
   hasModuleAccess,
@@ -86,22 +78,17 @@ import {
   permissionContextBlock,
   type AgentAuthContext,
 } from "../lib/agent-rbac.js";
-import { handleUiDesignTurn } from "../lib/veda-ui-sandbox.js";
-import { isUiDesignRequest } from "../lib/veda-ui-intent.js";
 import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
-import { recordUiAck, awaitUiAck } from "../lib/veda-ui-ack.js";
+import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import {
   syncFormSessionFromClient,
-  applyUtteranceToFormSession,
   formatFormSessionForPrompt,
-  markFormPendingConfirmation,
   type ClientFormSnapshot,
 } from "../lib/veda-form-session.js";
-import { classifyFormUtterance } from "../lib/veda-form-intent.js";
-import { AGENT_TOOLS, NAV_KEY_TO_PATH, NAV_ROUTE_KEYS } from "../lib/veda-catalog.js";
+import { AGENT_TOOLS, NAV_KEY_TO_PATH } from "../lib/veda-catalog.js";
 import { isOrganizationTool, runOrganizationTool } from "../lib/veda-organization-tools.js";
 
 const router: IRouter = Router();
@@ -205,9 +192,15 @@ async function executeTool(
   userId: number,
   auth: AgentAuthContext,
   currentPath?: string,
+  turn?: { screenState?: () => unknown },
 ): Promise<any> {
   const denied = authorizeTool(auth, name, args || {}, currentPath);
   if (denied) return denied;
+
+  // The screen as the browser last reported it: read, never guessed.
+  if (name === "getScreenState") {
+    return turn?.screenState ? turn.screenState() : { ok: false, reason: "screen_not_reported" };
+  }
 
   if (looksLikeTimesheetsRequest(name, args, currentPath)) {
     return { error: TIMESHEETS_UNAVAILABLE, denied: true, reason: "timesheets_local_only" };
@@ -1921,11 +1914,6 @@ function sanitizeSpokenReply(text: string): string {
     .trim();
 }
 
-function looksLikeBizoneAction(text: string): boolean {
-  return /\b(create|open|show|save|email|search|find|navigate|go\s*to|invoice|quotation|purchase|employee|employer|payroll|ir8a|ais|asset|assest|register|depreciation|disposal|manpower|timesheet|timeshhet|sales\s*persons?|sales\s*perosns?|trial\s*balance|trail\s*balance|balance\s*sheet|profit|loss|cash\s*flow|ledger|chart\s*of\s*accounts|year\s*-?\s*end|fill|confirm|void|customer|vendor|stock|journal|preview|download|update|edit|delete|list|income|revenue|expense|expenses|total|amount|balance|bank|receivable|payable|ar|ap|gst|tax|wht|voucher|vouchers|backup|backups|warehouse|warehouses|project|projects|pos|license|licenses|attendance|service\s*report|csr|grn|delivery|credit\s*note|debit\s*note|proforma|deposit|summary|report|stats|how\s+much|what\s+is|count|many|paid|unpaid|pending|overdue|access|permission)\b/i.test(
-    text || "",
-  );
-}
 
 function clipSystemPrompt(text: string, max = vedaGatewayConfig().systemPromptMaxChars): string {
   const t = String(text || "").trim();
@@ -1933,9 +1921,6 @@ function clipSystemPrompt(text: string, max = vedaGatewayConfig().systemPromptMa
   return `${t.slice(0, max)}\n\n[System prompt truncated for gateway size.]`;
 }
 
-function gatewayToolProtocol(tools: any[]): string {
-  return buildGatewayToolProtocol(toolCatalogForPrompt(tools));
-}
 
 function gatewayQaSystemPrompt(assistantName = "Veda"): string {
   return buildGatewayQaSystemPrompt(assistantName);
@@ -2286,7 +2271,9 @@ async function emitExecutedTool(
       screen: screen ?? "not reported by the browser",
       ...(outcome.confirmed === false
         ? {
+          ok: false,
           error: outcome.note,
+          ...(outcome.problems ? { problems: outcome.problems } : {}),
           ...("opened" in toolResult ? { opened: false } : {}),
           ...("navigated" in toolResult ? { navigated: false } : {}),
           ...("openedRecord" in toolResult ? { openedRecord: false } : {}),
@@ -2305,33 +2292,6 @@ async function emitExecutedTool(
 
 const _recentChatUtterances = new Map<string, number>();
 
-/**
- * Only what the user said. The app appends model instructions after a blank line
- * ("\n\n[CONVERSATIONAL CREATE] …") or wraps the turn ("[The New Asset form is now open … User said: "…"]").
- * Form-field logic must never read those instructions as the user's words.
- */
-export function spokenUtterance(text: string): string {
-  const raw = String(text || "");
-  const quoted = raw.match(/User said: "([^"]{1,400})"/);
-  if (/^\s*\[/.test(raw) && quoted) return quoted[1].trim();
-  return raw.split(/\n\s*\n\s*\[/)[0].trim();
-}
-
-/**
- * One utterance, several requests: return the last one when it is a data question
- * ("how many / show me / list / what…"). Otherwise the whole utterance.
- */
-export function lastQuestionClause(text: string): string {
-  const t = String(text || "").replace(/\s+/g, " ").trim();
-  const parts = t
-    .split(/(?:[?.!]\s+|\s+)(?=(?:(?:and\s+)?(?:can|could|would|will)\s+you\b|(?:and\s+)?(?:please\s+)?(?:show\s+me|tell\s+me|how\s+many|list)\b))/i)
-    .map((x) => x.trim())
-    .filter(Boolean);
-  if (parts.length < 2) return t;
-  const last = parts[parts.length - 1].replace(/^and\s+/i, "");
-  return /\b(?:how\s+many|number\s+of|count|list|show\s+me|what|which|who)\b/i.test(last) ? last : t;
-}
-
 router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
 
@@ -2348,7 +2308,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const auth = await loadAgentAuthContext(req, companyId);
   const allowedTools = filterTools(AGENT_TOOLS, auth);
   const viewer = {...auth, isAdmin:!!req.session.isAdmin};
-  const metricRange = req.body.dashboardRange?.companyId === companyId ? req.body.dashboardRange : undefined;
 
   if (!Array.isArray(messages)) { res.status(400).json({ error: "messages must be an array" }); return; }
   // The panel now restores past conversations; the model only needs the recent turns.
@@ -2420,84 +2379,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     emitDoneOnce();
     res.end();
   };
-  // VEDA_BRAIN=engine: the model reads every turn itself, so the keyword/regex shortcuts
-  // below step aside. With the flag off they work exactly as before.
+  // Every turn goes to the model with the screen and conversation; code never answers or acts on
+  // what the user said by itself. VEDA_BRAIN=engine picks the Agent Engine, else the gateway loop.
   const brainOn = vedaBrainEnabled();
-  // UI page generation is OFF on the normal voice/chat path.
-  // Sandbox code remains available only when VEDA_UI_SANDBOX=1 (explicit opt-in).
-  if (!brainOn && isUiDesignRequest(question)) {
-    if (String(process.env.VEDA_UI_SANDBOX || "").trim() === "1") {
-      const uiTurn = await handleUiDesignTurn({ text: question, companyId, userId });
-      if (uiTurn.handled) {
-        rememberFast(uiTurn.spoken, uiTurn.navigatePath ? ["navigateTo"] : []);
-        res.write(`data: ${JSON.stringify({ type: "text", content: uiTurn.spoken })}\n\n`);
-        if (uiTurn.navigatePath) {
-          res.write(`data: ${JSON.stringify({ type: "navigate", path: uiTurn.navigatePath, prefill: null, reason: "Preview" })}\n\n`);
-        }
-        res.write('data: {"type":"done"}\n\n');
-        res.end();
-        return;
-      }
-    } else {
-      const spoken =
-        "I operate the existing BizOne screens — I don't create new pages or change themes. Tell me which module to open or what record to create or edit, for example create a product, open invoices, or edit that customer.";
-      rememberFast(spoken, []);
-      res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-      res.write('data: {"type":"done"}\n\n');
-      res.end();
-      return;
-    }
-  }
   // The record the conversation is about: the panel's hint, re-read with company + access checks.
   const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
   const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw) ? verifiedFocusRaw : null;
-  const focusTurn = brainOn ? null : await tryRecordFocusTurn(
-    lastQuestionClause(spokenUtterance(question)), viewer, messages, verifiedFocusRaw,
-  ).catch((err) => {
-    req.log?.warn?.({ err: err?.message }, "[veda-record-focus] failed");
-    return null;
-  });
-  if (focusTurn) {
-    if (focusTurn.recordResults) {
-      res.write(`data: ${JSON.stringify({ type: "record_results", ...focusTurn.recordResults })}\n\n`);
-    }
-    if (focusTurn.openRecord) {
-      res.write(`data: ${JSON.stringify({ type: "open_record", ...focusTurn.openRecord, txnMode: null })}\n\n`);
-      screenMoved = true;
-    }
-    return sendAnswer(focusTurn.text, focusTurn.tools);
-  }
-  const cardAnswer = brainOn ? null : await answerCardQuestion(question,viewer,metricRange);
-  if (cardAnswer) {
-    show = metricPage(cardMetricKey(question) || "total_income");
-    return sendAnswer(cardAnswer, ["queryMetric"]);
-  }
-  // "Can you create an asset… can you show me how many assets we have": answer the newest request.
-  const readQuestion = lastQuestionClause(spokenUtterance(question));
-  const deterministic = brainOn ? null : await tryDeterministicReadTurn(readQuestion, viewer, messages);
-  if (deterministic) {
-    if (deterministic.openRecord) {
-      // The panel opens the record's dialog (navigating to its page first if needed).
-      res.write(`data: ${JSON.stringify({ type: "tool_call", name: "openRecord" })}\n\n`);
-      res.write(`data: ${JSON.stringify({ type: "open_record", ...deterministic.openRecord, txnMode: null })}\n\n`);
-      screenMoved = true;
-      if (deterministic.path) show = { path: deterministic.path, label: deterministic.path };
-      return sendAnswer(deterministic.text, deterministic.tools);
-    }
-    if (deterministic.path) {
-      show = { path: deterministic.path, label: deterministic.path };
-      if (deterministic.navigate) {
-        res.write(`data: ${JSON.stringify({ type: "navigate", path: deterministic.path, prefill: null, reason: "deterministic" })}\n\n`);
-        screenMoved = true;
-      }
-    }
-    return sendAnswer(deterministic.text, deterministic.tools);
-  }
-  const recordAnswer = brainOn ? null : await answerRecordQuestion(readQuestion,viewer);
-  if (recordAnswer) {
-    show = recordAnswer.show;
-    return sendAnswer(recordAnswer.text, ["countRecords", "listRecords"]);
-  }
   const safeArgs = (tc: GatewayToolCall) => {
     try { return JSON.parse(tc.function.arguments || "{}"); } catch { return {}; }
   };
@@ -2506,27 +2393,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     if (target === "moved") screenMoved = true;
     else if (target) show = target;
   };
-  // Unknown metrics (e.g. "employee_count") go through the normal tool loop so the model sees the error.
-  const isCardMetricCall = (tc: GatewayToolCall) => {
-    if (tc.function.name === "getFinancialStats") return true;
-    if (tc.function.name !== "queryMetric") return false;
-    try {
-      const metric = String(JSON.parse(tc.function.arguments || "{}").metric || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-      return Object.hasOwn(metricFunctions, metric);
-    } catch { return false; }
-  };
-  async function sendMetric(tc: GatewayToolCall) {
-    try {
-      const args = JSON.parse(tc.function.arguments || "{}");
-      const period = String(args.period || "this_month").replace(/-/g,"_");
-      const useRange = metricRange && ["this_month","custom","this_range"].includes(period);
-      const metric = tc.function.name==="getFinancialStats" ? "profit_loss" : args.metric;
-      const r = await executeQueryMetric(metric,
-        useRange ? "custom" : period,useRange ? {custom:metricRange} : args.filters,viewer.companyId,viewer);
-      show = metricPage(metric);
-      return sendAnswer(metricAnswer(r));
-    } catch { return sendAnswer(unavailable); }
-  }
   const today = new Date().toISOString().split("T")[0];
   const orch = new VedaOrchestrator(res, {
     companyId,
@@ -2537,7 +2403,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     auth,
     clientMemory: Array.isArray(memory) ? memory.map(String) : [],
   }, AGENT_TOOLS as any);
-  const { memoryBlock, goal: turnGoal } = await orch.begin(question);
+  const { memoryBlock } = await orch.begin(question);
 
   const clientSnap: ClientFormSnapshot | null = formSnapshot && typeof formSnapshot === "object"
     ? formSnapshot as ClientFormSnapshot
@@ -2555,124 +2421,29 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     snapshot: clientSnap,
     currentPath: String(currentPath || ""),
   });
-  // Brain on: the model fills and saves forms through its tools; no regex reading of field answers.
-  const formUtterance = brainOn
-    ? ({ handled: false } as ReturnType<typeof applyUtteranceToFormSession>)
-    : applyUtteranceToFormSession(activeFormSession, spokenUtterance(question));
-  if (formUtterance.handled && formUtterance.updatedField && formUtterance.value != null) {
-    activeFormSession = formUtterance.session;
-    // Emit fill directive so the open BizOne form stays in sync with conversation state
-    res.write(`data: ${JSON.stringify({
-      type: "fill_form",
-      fields: { [formUtterance.updatedField]: formUtterance.value },
-      summary: `Updated ${formUtterance.updatedField}`,
-    })}\n\n`);
-  } else if (formUtterance.handled) {
-    activeFormSession = formUtterance.session;
-    if (activeFormSession?.saveStatus === "cancelled") {
-      const spoken = "Cancelled. Nothing was saved.";
-      rememberFast(spoken, []);
-      await orch.finish(spoken, []);
-      res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-      res.write('data: {"type":"done"}\n\n');
-      res.end();
-      return;
-    }
-    // Clarification / retarget without a value — speak and stop (do not validate unrelated fields)
-    if (formUtterance.message && !formUtterance.updatedField) {
-      const spoken = formUtterance.message;
-      rememberFast(spoken, []);
-      await orch.finish(spoken, []);
-      res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-      res.write('data: {"type":"done"}\n\n');
-      res.end();
-      return;
-    }
-  }
+  // The open form's state goes to the model as context; it decides what the user's words mean.
   const formSessionBlock = formatFormSessionForPrompt(activeFormSession);
 
-  // "Yeah, create this project" / "save it" on an open create form: save now when every required field
-  // is filled (the model tends to ask for optional fields instead); otherwise name what is missing.
-  if (
-    !brainOn
-    && activeFormSession
-    && activeFormSession.fields.length
-    && activeFormSession.mode !== "view"
-    && (() => {
-      const said = classifyFormUtterance(spokenUtterance(question), { fields: [] }).intent;
-      // "yes" right after "shall I save?" is a save too.
-      return said === "SAVE_FORM" || (said === "CONFIRM_ACTION" && activeFormSession!.pendingConfirmation);
-    })()
-  ) {
-    const missing = activeFormSession.missingRequired
-      .map((nm) => activeFormSession!.fields.find((f) => f.name === nm)?.label || nm);
-    let spoken: string;
-    if (!missing.length) {
-      res.write(`data: ${JSON.stringify({ type: "form_action", action: "save", summary: "Save the open form" })}\n\n`);
-      spoken = "Saving it now.";
-    } else {
-      spoken = `Before I save, I still need the ${missing.slice(0, 3).join(", ").toLowerCase()}. What's the ${String(missing[0]).toLowerCase()}?`;
-    }
-    rememberFast(spoken, missing.length ? [] : ["submitCurrentForm"]);
-    await orch.finish(spoken, missing.length ? [] : ["submitCurrentForm"]);
-    res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-    res.write('data: {"type":"done"}\n\n');
-    res.end();
-    return;
-  }
-
-  // Fast conversational correction / field answer while a form is open
-  if (
-    formUtterance.handled
-    && formUtterance.updatedField
-    && activeFormSession
-    && !/\b(create|open|show|list|how many|navigate|go to)\b/i.test(spokenUtterance(question))
-  ) {
-    const fieldMeta = activeFormSession.fields.find((f) => f.name === formUtterance.updatedField);
-    const label = fieldMeta?.label || formUtterance.updatedField;
-    let spoken = `Okay — ${String(label).toLowerCase()} is ${formUtterance.value}.`;
-    if (activeFormSession.missingRequired.length) {
-      const nextName = activeFormSession.missingRequired[0];
-      const nextMeta = activeFormSession.fields.find((f) => f.name === nextName);
-      spoken += ` And what's the ${String(nextMeta?.label || nextName).toLowerCase()}?`;
-    } else if (activeFormSession.saveStatus === "ready" || activeFormSession.missingRequired.length === 0) {
-      spoken += " That covers the required fields — shall I save?";
-      activeFormSession = markFormPendingConfirmation(activeFormSession, true);
-    }
-    rememberFast(spoken, ["fillCurrentForm"]);
-    await orch.finish(spoken, ["fillCurrentForm"]);
-    res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-    res.write('data: {"type":"done"}\n\n');
-    res.end();
-    return;
-  }
-
-  if (!brainOn && turnGoal.needsClarification && turnGoal.clarificationAsk && turnGoal.missing.length &&!/\b(create|add|new)\b.+\b(for|named|called)\b/i.test(question)) {
-    // Only short-circuit when the utterance is clearly incomplete (heuristic already set missing).
-    if (/^(?:(?:please|veda)\s+)?(?:create|add|new)\s+(?:an?\s+)?(?:fixed\s+)?asset\.?$/i.test(question.trim())
-      || (turnGoal.missing.includes("customer or vendor name") && !turnGoal.slots.party)) {
-      rememberFast(turnGoal.clarificationAsk, []);
-      await orch.finish(turnGoal.clarificationAsk, []);
-      res.write(`data: ${JSON.stringify({ type: "text", content: turnGoal.clarificationAsk })}\n\n`);
-      res.write('data: {"type":"done"}\n\n');
-      res.end();
-      return;
-    }
-  }
-  const rememberThisTurn = (assistantText: string, tools: string[] = []) => {
-    rememberTurnAsync({
-      companyId,
-      userId,
-      sessionId: String(agentSessionId || ""),
-      kind: "turn",
-      user: rawQuestion.slice(0, 4000),
-      assistant: String(assistantText || "").slice(0, 8000),
-      tools,
+  // getScreenState: the browser's newest after-action report from this turn, else the screen it sent
+  // with the message. Both come from the browser itself; nothing here infers the page.
+  const turnStartedAt = Date.now();
+  const screenState = () => {
+    const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
+    if (ack?.screen && ack.at >= turnStartedAt) return { ok: true, source: "after_last_action", ...ack.screen };
+    return {
+      ok: true,
+      source: "start_of_turn",
       path: String(currentPath || ""),
-    });
+      title: String(screenContext?.pageTitle || req.body?.pageTitle || ""),
+      dialog: screenContext?.openDialog || req.body?.openDialog || null,
+      openForm: formContext?.openForm || null,
+      fields: Array.isArray(formContext?.fields) ? formContext.fields.slice(0, 60) : [],
+      screen: screenContext || null,
+    };
   };
+  const turnCtx = { screenState };
   const runTool = async (name: string, args: any) =>
-    orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath));
+    orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
   const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
   const systemPrompt = buildAgentSystemPrompt({
@@ -2705,14 +2476,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
   const assistant = getAssistantChat();
   const latestUserText = [...messages].reverse().find((m: any) => m?.role === "user")?.content || "";
-  const intent: VedaIntent = classifyIntent(String(latestUserText));
-  // A name, quantity, date or follow-up such as "the second one" may be
-  // the entire task input. Let the assistant interpret it in context.
-  // Infra monitoring uses the Agent Engine — do not attach BizOne ERP tools.
-  // ui_design is refused earlier; never strip ERP tools for form answers.
-  const toolsForTurn = intent === "chitchat" || intent === "infra_monitor" || !String(latestUserText).trim()
-    ? [] : allowedTools;
-  const gatewayNeedsTools = assistant.gateway && toolsForTurn.length > 0 && intent !== "chitchat" && intent !== "infra_monitor";
+  // Every tool this user may use, on every turn: the model decides what the words mean, so no
+  // keyword classifier may hide tools from it ("hello, change gender to male" still needs them).
+  const toolsForTurn = String(latestUserText).trim() ? allowedTools : [];
+  const gatewayNeedsTools = assistant.gateway && toolsForTurn.length > 0;
   const formCtxLine = formContext?.openForm
     ? `\nOpen form: ${formContext.openForm} (dirty: ${Boolean(formContext.isDirty)}). Fields: ${JSON.stringify((formContext.fields || []).slice(0, 20))}`
     : "";
@@ -2754,14 +2521,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const toolsForMemory: string[] = [];
   try {
     if (assistant.gateway) {
-      // Brain on: no keyword-matched direct routes; the model decides (RBAC still applies per tool).
-      const direct = brainOn ? null : directVedaRequest(String(latestUserText), String(currentPath || ""));
-      if (direct && !toolsForTurn.some(t => t.function.name === direct.name)) {
-        res.write(`data: ${JSON.stringify({ type: "text", content: "That action isn't available for your current company and role." })}\n\n`);
-        res.write('data: {"type":"done"}\n\n');
-        res.end();
-        return;
-      }
       // VEDA_BRAIN=engine: the Agent Engine plans the whole turn; tools still run here as this user.
       // Off by default. On any engine failure the turn falls through to the existing path below.
       if (brainOn && String(latestUserText).trim()) {
@@ -2836,7 +2595,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 toolResult = isMemoryTool(call.name)
                   ? await runMemoryTool(call.name, args, { companyId, userId, sessionId: String(agentSessionId || "") })
                   : await orch.wrapExecuteTool(call.name, args,
-                    (n, a) => executeTool(n, a, companyId, userId, auth, currentPath), { preApproved: call.approved });
+                    (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx), { preApproved: call.approved });
               } catch (e: any) {
                 toolResult = { error: e?.message || "Tool execution failed" };
               }
@@ -2893,216 +2652,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           // Nothing ran yet: fall through to the existing path.
         }
       }
-      const useEngine = isAgentEngineConfigured() && shouldRouteToAgentEngine(String(latestUserText), {
-        hasDirectRoute: Boolean(direct),
-        gatewayNeedsTools,
-      });
-      if (useEngine) {
-        const requestId = String(bodyRequestId || req.headers["x-request-id"] || `veda-${Date.now()}`);
-        const sessionId = engineSessionId(companyId, userId, agentSessionId);
-        const history = engineHistoryFromMessages(messages, 12);
-        const infra = intent === "infra_monitor";
-        try {
-          const parts = splitGatewayPrompt(chatMessages);
-          const agentRes = await runAgentEngine({
-            message: parts.message || String(latestUserText),
-            systemPrompt: clipSystemPrompt(`${agentEngineSystemAddon(assistantName)}\n\n${parts.systemPrompt}`, vedaGatewayConfig().systemPromptClipChars),
-            history,
-            sessionId,
-            requestId,
-            liveContext: {
-              companyName: String(req.body?.companyName || screenContext?.companyName || ""),
-              companyId,
-              financialYear: String(req.body?.financialYear || screenContext?.financialYear || ""),
-              userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
-              currentPath: String(currentPath || "/dashboard"),
-              pageTitle: String(req.body?.pageTitle || screenContext?.pageTitle || ""),
-              openForm: formContext || null,
-              openDialog: req.body?.openDialog || screenContext?.openDialog || null,
-              visibleRows: Array.isArray(screenContext?.visibleRows) ? screenContext.visibleRows.slice(0, 50) : [],
-              today,
-              ...(speakerContext ? { speaker: speakerContext } : {}),
-            },
-            tools: toolsForTurn,
-          });
-          if (Array.isArray(agentRes.tool_calls) && agentRes.tool_calls.length > 0) {
-            for (const rawTc of agentRes.tool_calls) {
-              const fnName = String(rawTc?.function?.name || rawTc?.name || "").trim();
-              if (!fnName) continue;
-              const rawArgs = rawTc?.function?.arguments ?? rawTc?.arguments ?? {};
-              const parsedArgs = typeof rawArgs === "string"
-                ? (() => { try { return JSON.parse(rawArgs); } catch { return {}; } })()
-                : (rawArgs && typeof rawArgs === "object" ? rawArgs : {});
-              const tc: GatewayToolCall = {
-                id: String(rawTc?.id || `eng-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
-                type: "function",
-                function: { name: fnName, arguments: JSON.stringify(parsedArgs) },
-              };
-              let toolResult: any;
-              try {
-                toolResult = await runTool(fnName, parsedArgs);
-              } catch (e: any) {
-                toolResult = { error: e?.message || "Tool execution failed" };
-              }
-              executedAnyTool = true;
-              toolsForMemory.push(fnName);
-              noteTool(fnName, parsedArgs, toolResult);
-              await emitExecutedTool(res, tc, toolResult, chatMessages, {
-                companyId, userId, sessionId,
-              });
-            }
-          }
-          if (agentRes.response && String(agentRes.response).trim()) {
-            emittedText = true;
-            // Infra answers are grounded by engine tools — do not apply ERP money guard.
-            const content = infra ? sanitizeSpokenReply(agentRes.response) : guardModelText(agentRes.response, grounding());
-            const engineTools = Array.isArray(agentRes.tools_used)
-              ? agentRes.tools_used.map((t: any) => typeof t === "string" ? t : String(t?.tool || "")).filter(Boolean)
-              : [];
-            const allTools = [...new Set([...toolsForMemory, ...engineTools])];
-            rememberThisTurn(content, allTools);
-            await orch.finish(content, allTools);
-            res.write(`data: ${JSON.stringify({ type: "text", content, requestId, sessionId, turnId })}\n\n`);
-            emitDoneOnce();
-            res.end();
-            return;
-          }
-        } catch (agentErr: any) {
-          req.log?.warn?.({ err: agentErr?.message, code: agentErr?.code, requestId }, "[veda-engine] failed");
-          if (infra) {
-            emittedText = true;
-            res.write(`data: ${JSON.stringify({ type: "text", content: publicAgentEngineFailure(agentErr, true), requestId, turnId })}\n\n`);
-            emitDoneOnce();
-            res.end();
-            return;
-          }
-          // Chitchat: soft-fail into BizOne gateway chat below.
-        }
-      }
       const gwCfg = vedaGatewayConfig();
       for (let iteration = 0; iteration < gwCfg.maxToolIterations; iteration++) {
         const parts = splitGatewayPrompt(chatMessages);
         console.info("[VEDA-DEBUG][LLM-REQ]", { iteration, gatewayNeedsTools, userText: String(latestUserText).slice(0, 120), msgLen: parts.message.length, sysLen: parts.systemPrompt.length });
-        const summarizing = direct && iteration > 0;
-        const reply = direct && iteration === 0
-          ? JSON.stringify({ tool_calls: [direct] })
-          : await vedaChat(summarizing ? vedaResultMessage(String(latestUserText), direct.name,
-            chatMessages[chatMessages.length - 1].content) : parts.message, {
-            systemPrompt: clipSystemPrompt(parts.systemPrompt, gwCfg.systemPromptClipChars),
-            timeoutMs: gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs,
-          });
+        const reply = await vedaChat(parts.message, {
+          systemPrompt: clipSystemPrompt(parts.systemPrompt, gwCfg.systemPromptClipChars),
+          timeoutMs: gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs,
+        });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
-        const metricCall = toolCalls.find(isCardMetricCall);
-        if (metricCall) return sendMetric(metricCall);
         const spoken = guardModelText(sanitizeSpokenReply(rawSpoken), grounding());
-        if (summarizing && (toolCalls.length || !spoken)) {
-          emittedText = true;
-          res.write(`data: ${JSON.stringify({ type: "text", content: "I couldn't summarize that result. Please try again." })}\n\n`);
-          break;
-        }
         if (process.env.VEDA_DEBUG === "1") {
-          console.info("[VEDA-TRACE]", { intent, toolCalls: toolCalls.map(t => t.function.name), spoken });
+          console.info("[VEDA-TRACE]", { toolCalls: toolCalls.map(t => t.function.name), spoken });
         }
         if (toolCalls.length === 0) {
-          if (spoken && !toolsForMemory.includes("openRecord")) {
-            const openIntent = /\b(?:i\s+have\s+opened|i\s+(?:will|shall)\s+open|i'?ll\s+open|let\s+me\s+open|i\s+am\s+(?:now\s+)?opening|i'm\s+(?:now\s+)?opening|i\s+am\s+(?:now\s+)?reopening|i'm\s+(?:now\s+)?reopening|opened|opening|reopening)\s+(?:the\s+)?(?:(employee|payroll|customer|vendor|invoice|quotation|sales\s+order|purchase\s+order|delivery\s+order|stock\s+item|asset)\s+)?(?:(?:record|form|profile|details|page)\b|(?:id|code|no\.?)\s+[A-Za-z0-9_-]+|\()/i.exec(spoken);
-            if (openIntent) {
-              const rawEntityWord = (openIntent[1] || "").toLowerCase();
-              const entityMap: Record<string, string> = {
-                employee: "employees",
-                payroll: "payroll",
-                customer: "customers",
-                vendor: "vendors",
-                invoice: "invoices",
-                quotation: "quotations",
-                "sales order": "sales_orders",
-                "purchase order": "purchase_orders",
-                "delivery order": "delivery_orders",
-                "stock item": "stock_items",
-                asset: "assets",
-              };
-              const routeStr = String(currentPath || "");
-              const inferredEntity = entityMap[rawEntityWord]
-                || (/\/customers\b/i.test(routeStr) ? "customers"
-                  : /\/vendors\b/i.test(routeStr) ? "vendors"
-                  : /\/employees\b/i.test(routeStr) ? "employees"
-                  : "employees");
-
-              const recentBlob = [
-                spoken,
-                ...messages.slice(-4).map((m: any) => String(m?.content ?? "")),
-              ].join(" \n ");
-              // If previous assistant turn disambiguated options with "(id N)" and user picked one (e.g. "nov 29")
-              let directDbId = 0;
-              const prevAsst = [...messages].reverse().find((m: any) => m?.role === "assistant")?.content;
-              if (typeof prevAsst === "string") {
-                const optionMatches = [...prevAsst.matchAll(/([^.!?\n]{0,80}?)\(id\s+(\d+)\)/gi)];
-                const userToks = String(latestUserText || "").toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
-                if (optionMatches.length >= 2 && userToks.length > 0) {
-                  const hitOpt = optionMatches.find((m) => {
-                    const seg = m[1].toLowerCase();
-                    return userToks.every((tok) => seg.includes(tok) || seg.includes(tok.slice(0, 3)));
-                  });
-                  if (hitOpt) directDbId = Number(hitOpt[2]);
-                }
-              }
-              const idFromRecent = recentBlob.match(/\bID\s+([A-Za-z0-9_-]{2,})\b/i)?.[1]?.trim();
-              const parenName = spoken.match(/\(([A-Za-z][A-Za-z0-9 .'-]{1,50})\)/)?.[1]?.trim();
-              const nameFromSpoken = spoken.match(
-                /\b(?:for|named)\s+(?:employee\s+)?(?:ID\s+)?['"]?([A-Za-z0-9][A-Za-z0-9 .'-]{1,50}?)['"]?(?:\s+(?:in\s+(?:edit|view)\s+mode|now|who|so\s+you|so\s+we)|\(|\.|,|;|$)/i,
-              )?.[1]?.trim();
-              const nameFromRecent = recentBlob.match(
-                /\b(?:for|named)\s+(?:employee\s+)?(?:ID\s+)?['"]?([A-Za-z0-9][A-Za-z0-9 .'-]{1,50}?)['"]?(?:\s+(?:in\s+(?:edit|view)\s+mode|now|who|so\s+you|so\s+we)|\(|\.|,|;|$)/i,
-              )?.[1]?.trim();
-              const codeFromRecent = recentBlob.match(/\b(EMP[A-Za-z0-9_-]{2,}|NPS-[A-Za-z0-9-]{2,})\b/i)?.[1]?.trim();
-              const candidate = idFromRecent || codeFromRecent || parenName || nameFromSpoken || nameFromRecent || "";
-
-              const userWantsEdit = /\b(?:edit|update|modify)\b/i.test(String(latestUserText)) && !/\b(?:view|show|display)\b/i.test(String(latestUserText));
-              const spokenWantsEdit = /\bedit\s+(?:mode|form|page)\b/i.test(spoken) && !/\bdetails\b/i.test(spoken);
-              const mode: "edit" | "view" = (userWantsEdit || spokenWantsEdit)
-                ? "edit"
-                : /\b(?:view|details|profile)\b/i.test(`${String(latestUserText)} ${spoken}`)
-                  ? "view"
-                  : "view";
-
-              if (directDbId > 0 || candidate) {
-                try {
-                  let hit: { id: number; name: string } | null = directDbId > 0
-                    ? { id: directDbId, name: parenName || nameFromSpoken || candidate }
-                    : null;
-                  if (!hit && (inferredEntity === "employees" || inferredEntity === "payroll")) {
-                    const byCode = await pool.query(
-                      `SELECT id, name FROM employees WHERE company_id = $1 AND LOWER(employee_id) = LOWER($2) LIMIT 1`,
-                      [companyId, candidate],
-                    );
-                    if (byCode.rows[0]?.id) hit = { id: Number(byCode.rows[0].id), name: String(byCode.rows[0].name || candidate) };
-                  }
-                  if (!hit) {
-                    let searchRes: any = await executeSearchRecords(candidate, inferredEntity, companyId, auth);
-                    if ((!searchRes?.matches || searchRes.matches.length === 0) && /^[A-Z]\s+(.{2,})$/.test(candidate)) {
-                      searchRes = await executeSearchRecords(candidate.replace(/^[A-Z]\s+/, ""), inferredEntity, companyId, auth);
-                    }
-                    const m = Array.isArray(searchRes?.matches) ? searchRes.matches[0] : null;
-                    if (m?.id) hit = { id: Number(m.id), name: String(m.name || candidate) };
-                  }
-                  if (hit?.id) {
-                    const { txnMode } = await loadCompanyTxnMode(companyId);
-                    const path = inferredEntity === "payroll" ? "/payroll" : openRecordPath(inferredEntity, hit.id, txnMode, mode);
-                    toolsForMemory.push("openRecord");
-                    res.write(`data: ${JSON.stringify({
-                      type: "open_record",
-                      entity: inferredEntity,
-                      id: hit.id,
-                      mode,
-                      name: hit.name,
-                      path,
-                    })}\n\n`);
-                  }
-                } catch { /* non-fatal: fall through to text */ }
-              }
-            }
-          }
           if (spoken) {
             emittedText = true;
             spokenForMemory = spoken;
@@ -3153,45 +2717,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           await emitExecutedTool(res, tc, toolResult, chatMessages, {
             companyId, userId, sessionId: String(agentSessionId || ""),
           });
-          if (
-            direct && iteration === 0
-            && (tc.function.name === "searchEmployees" || tc.function.name === "searchCustomers" || tc.function.name === "searchVendors")
-            && Array.isArray(toolResult?.matches) && toolResult.matches.length >= 1
-            && /\b(?:view|show|open|edit|update|modify)\b/i.test(String(latestUserText))
-          ) {
-            const qLower = String((direct as any)?.arguments?.query || "").trim().toLowerCase();
-            const matches = toolResult.matches as any[];
-            const exactHits = matches.filter((m) =>
-              m?.matchType === "exact"
-              || (qLower && String(m?.employeeId || "").trim().toLowerCase() === qLower)
-              || (qLower && String(m?.name || "").trim().toLowerCase() === qLower),
-            );
-            const hit = matches.length === 1 ? matches[0] : (exactHits.length === 1 ? exactHits[0] : null);
-            if (hit?.id) {
-              const wantsPayroll = /\bpayroll\b/i.test(String(latestUserText)) || /\/payroll\b/i.test(String(currentPath || ""));
-              const entity = tc.function.name === "searchCustomers"
-                ? "customers"
-                : tc.function.name === "searchVendors"
-                  ? "vendors"
-                  : wantsPayroll
-                    ? "payroll"
-                    : "employees";
-              const mode: "edit" | "view" = /\b(?:edit|update|modify)\b/i.test(String(latestUserText)) && !/\b(?:view|show|display)\b/i.test(String(latestUserText))
-                ? "edit"
-                : "view";
-              const { txnMode } = await loadCompanyTxnMode(companyId);
-              const path = entity === "payroll" ? "/payroll" : openRecordPath(entity, Number(hit.id), txnMode, mode);
-              toolsForMemory.push("openRecord");
-              res.write(`data: ${JSON.stringify({
-                type: "open_record",
-                entity,
-                id: Number(hit.id),
-                mode,
-                name: String(hit.name || ""),
-                path,
-              })}\n\n`);
-            }
-          }
         }
       }
     } else {
@@ -3225,8 +2750,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         }
 
         const calls = toolCalls.filter(Boolean);
-        const metricCall = calls.find(isCardMetricCall);
-        if (metricCall) return sendMetric(metricCall);
         if (calls.length === 0) {
           if (fullContent) return sendAnswer(guardModelText(fullContent, grounding()), toolsForMemory);
           break;
@@ -3252,9 +2775,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   } catch (e: any) {
     console.warn("[VEDA-DEBUG][FALLBACK] /agent/chat catch:", sanitizeGatewayError(e));
     req.log?.warn?.({ err: sanitizeGatewayError(e), status: e?.status, code: e?.code }, "assistant chat failed");
-    if (executedAnyTool && !emittedText) {
-      res.write(`data: ${JSON.stringify({ type: "text", content: "Done." })}\n\n`);
-    } else if (!emittedText) {
+    // Never claim "Done." for the model: say only that it could not be reached.
+    if (!emittedText) {
       res.write(`data: ${JSON.stringify({ type: "error", message: publicAiError(e) })}\n\n`);
     }
   }
@@ -3352,87 +2874,6 @@ router.post("/agent/transcribe", async (req: any, res: any): Promise<void> => {
     req.log?.error({ err: sanitizeGatewayError(e) }, "Transcription failed");
     res.status(500).json({ error: isVedaGatewayConfigured() ? publicAiError(e) : e.message });
   }
-});
-
-function regexExtractFormField(
-  transcript: string,
-  fields: Array<{ name: string; label: string; type: string }>,
-): { field: string | null; value: string | null } {
-  const clean = String(transcript || "").replace(/\s+/g, " ").trim();
-  if (!clean || fields.length === 0) return { field: null, value: null };
-  // Never treat questions or general chat as form fill
-  if (/^(what|who|when|where|why|how|can you|please tell|show me|open )\b/i.test(clean) && !/\b(set|fill|enter|put)\b/i.test(clean)) {
-    return { field: null, value: null };
-  }
-
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
-  const cleanNorm = norm(clean);
-
-  // Sort fields by longest label first so "company name" matches before "name"
-  const sorted = [...fields].sort((a, b) => (b.label || b.name).length - (a.label || a.name).length);
-  for (const f of sorted) {
-    const labelNorm = norm(f.label || f.name);
-    const nameNorm = norm(f.name.replace(/([A-Z])/g, " $1"));
-    const candidates = Array.from(new Set([labelNorm, nameNorm].filter((c) => c.length >= 2)));
-    for (const cand of candidates) {
-      const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-      const re = new RegExp(`^(?:(?:set|fill|enter|put|my|the)\\s+)*${escaped}(?:\\s+(?:is|as|to|:|=))?\\s+(.+)$`, "i");
-      const m = cleanNorm.match(re);
-      if (m && m[1]?.trim()) {
-        // Slice from original transcript to preserve casing/symbols (like @ in email)
-        const rawMatch = clean.match(new RegExp(`^(?:(?:set|fill|enter|put|my|the)\\s+)*${escaped}(?:\\s+(?:is|as|to|:|=))?\\s+(.+)$`, "i"));
-        const val = (rawMatch?.[1] || m[1]).trim();
-        if (val) return { field: f.name, value: val };
-      }
-    }
-  }
-  return { field: null, value: null };
-}
-
-router.post("/agent/extract-form-field", async (req: any, res: any): Promise<void> => {
-  if (!requireAuth(req, res)) return;
-  const { transcript, fields } = req.body || {};
-  const cleanTranscript = String(transcript || "").replace(/\s+/g, " ").trim();
-  const fieldList = Array.isArray(fields) ? fields.slice(0, 40) : [];
-  if (!cleanTranscript || fieldList.length === 0) {
-    res.json({ field: null, value: null });
-    return;
-  }
-
-  try {
-    if (isVedaGatewayConfigured()) {
-      const sys = `Extract a single form field assignment from the user's spoken transcript.
-Available fields: ${JSON.stringify(fieldList.map((f: any) => ({ name: f.name, label: f.label, type: f.type })))}
-Rules:
-- Reply with ONLY JSON: {"field":"<field name or null>","value":"<clean value or null>"}.
-- Strip filler words and the field label from the value (e.g. "company name Infosys" -> {"field":"name","value":"Infosys"}).
-- If the utterance is NOT a form-fill command (e.g. a question, greeting, or unrelated background speech), return {"field":null,"value":null}.`;
-
-      const raw = await vedaChat(`Transcript: "${cleanTranscript}"`, {
-        systemPrompt: sys,
-        timeoutMs: 8_000,
-      });
-      const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/```(?:json)?/gi, "").replace(/```/g, "").trim();
-      const start = cleaned.indexOf("{");
-      const end = cleaned.lastIndexOf("}");
-      if (start >= 0 && end > start) {
-        const parsed = JSON.parse(cleaned.slice(start, end + 1));
-        const field = parsed?.field ? String(parsed.field).trim() : null;
-        const value = parsed?.value != null && String(parsed.value).trim() !== "" ? String(parsed.value).trim() : null;
-        if (!field || field === "null" || !value || value === "null") {
-          res.json({ field: null, value: null });
-          return;
-        }
-        const matched = fieldList.find((f: any) => f.name === field || f.label?.toLowerCase() === field.toLowerCase());
-        res.json({ field: matched ? matched.name : field, value });
-        return;
-      }
-    }
-  } catch (e: any) {
-    console.warn("[veda/extract-form-field] LLM fallback to regex:", sanitizeGatewayError(e));
-  }
-
-  res.json(regexExtractFormField(cleanTranscript, fieldList));
 });
 
 router.post("/agent/speak", async (req: any, res: any): Promise<void> => {

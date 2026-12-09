@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { parseSingaporePhoneDigits } from "@/lib/singapore-phone";
 import { normalizeCurrency } from "@/lib/currencies";
-import { checkFieldValue, reportRejectedValue } from "@/lib/veda-field-value";
+import { checkFieldValue, recordFillProblem, fillProblemsSince, type FillProblem } from "@/lib/veda-field-value";
 
 const PENDING_KEY = "__vedaPendingFormFill";
 
@@ -188,7 +188,7 @@ function normalizeFields(fields: Record<string, unknown>): Record<string, unknow
     // Spoken lead-ins stripped, wrong kinds refused ("John" is never written into a date field).
     const check = checkFieldValue(key, rawVal);
     if (!check.ok) {
-      reportRejectedValue(check.reason);
+      recordFillProblem({ field: key, reason: check.reason, expected_type: check.expected_type, value: check.value });
       continue;
     }
     out[key] = coerceValue(key, check.value);
@@ -502,14 +502,6 @@ function resolveOwnLabelRaw(el: HTMLElement): string {
   return (el.getAttribute("placeholder") || realFieldName(el) || "").trim();
 }
 
-function getElementLabelText(el: HTMLElement): string {
-  return [
-    el.getAttribute("aria-label"),
-    realFieldName(el),
-    el.getAttribute("placeholder"),
-    resolveOwnLabel(el),
-  ].filter(Boolean).join(" ");
-}
 
 function setNativeReactValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, val: string) {
   const proto = el instanceof HTMLTextAreaElement
@@ -954,11 +946,11 @@ async function openListbox(trigger: HTMLElement): Promise<HTMLElement | null> {
 }
 
 /** Why the last control could not be operated (read right after operateControl returns false). */
-let lastControlProblem = "";
+let lastControlProblem: Omit<FillProblem, "field"> | null = null;
 
 /** Open a Radix Select / cmdk combobox and click the matching option, like a person. */
 async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<boolean> {
-  lastControlProblem = "";
+  lastControlProblem = null;
   const current = normalizeFieldKey(listboxDisplayValue(trigger));
   if (current && current === normalizeFieldKey(value)) return true;
 
@@ -967,7 +959,7 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const storedOption = Array.from(bubble?.options || []).find((option) => option.value === value);
   const popup = await openListbox(trigger);
   if (!popup) {
-    lastControlProblem = "the dropdown did not open";
+    lastControlProblem = { reason: "did_not_open", value };
     return false;
   }
   const options = (await waitFor(() => {
@@ -978,7 +970,7 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const option = pickOption(options, (o) => o.textContent || "", storedOption?.textContent?.trim() || value);
   if (!option) {
     const names = options.map((o) => textOf(o)).filter(Boolean).slice(0, 25);
-    lastControlProblem = `no option "${value}"${names.length ? ` (options: ${names.join(", ")})` : ""}`;
+    lastControlProblem = { reason: "no_option", value, ...(names.length ? { options: names } : {}) };
     pressKey(document, "Escape"); // close only the dropdown (Radix closes the top-most layer)
     return false;
   }
@@ -993,7 +985,7 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const chosen = normalizeFieldKey(option.textContent || "");
   if (isOpen()) pressKey(document, "Escape");
   const ok = Boolean(chosen && shown.includes(chosen));
-  if (!ok) lastControlProblem = `"${textOf(option)}" was clicked but the dropdown did not take it`;
+  if (!ok) lastControlProblem = { reason: "not_taken", value: textOf(option) };
   return ok;
 }
 
@@ -1017,7 +1009,7 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
         || pickOption(opts, (o) => o.value, strVal);
       if (!opt) {
         const names = opts.map((o) => o.textContent?.trim() || o.value).filter(Boolean).slice(0, 25);
-        lastControlProblem = `no option "${strVal}" (options: ${names.join(", ")})`;
+        lastControlProblem = { reason: "no_option", value: strVal, options: names };
         return false;
       }
       setNativeReactValue(select, opt.value);
@@ -1031,52 +1023,11 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
   }
 }
 
-export async function applyStructuredFormFill(
-  fieldName: string,
-  rawValue: string,
-): Promise<{ field: string; label: string; previousValue: string; newValue: string } | null> {
-  if (typeof document === "undefined") return null;
-  const root = getActiveFormRoot();
-  const match = findControlForKey(fieldName, getVisibleFormInputs(root));
-
-  if (!match) {
-    console.info("[VEDA-FORM-TARGET]", { fieldName, rawValue, resolved: null, inForm: false, activeElement: document.activeElement?.tagName });
-    return null;
-  }
-
-  // Blur global search and bring the actual target field into view
-  blurGlobalSearchInput();
-  try {
-    match.scrollIntoView({ behavior: "smooth", block: "center" });
-  } catch {}
-
-  const label = cleanElementLabel(match) || fieldName;
-  const kind = controlKind(match);
-  const check = kind === "listbox" || kind === "native-select"
-    ? { ok: true, value: rawValue.trim() }
-    : validateAndFormatFieldValue(fieldName, label, rawValue);
-  if (!check.ok) return null;
-
-  const previousValue = fieldValueFromDom(match) ?? "";
-  const report = await fillVisibleDomForm({ [fieldName]: check.value });
-  if (!report.filled.includes(fieldName)) return null;
-  console.info("[VEDA-FORM-TARGET]", {
-    fieldName,
-    label,
-    resolvedTag: match.tagName,
-    resolvedName: match.getAttribute("name") || match.getAttribute("id"),
-    inForm: isElementInsideActiveForm(match),
-    value: check.value,
-  });
-  return { field: fieldName, label, previousValue, newValue: check.value };
-}
 
 /**
  * Veda just asked about a field ("And what's their email address?"): scroll the open form to the
  * empty field her reply names (the last one named wins), so fields lower down come into view.
  */
-let lastAskedControl: HTMLElement | null = null;
-
 export function scrollToAskedField(reply: string): boolean {
   if (typeof document === "undefined" || !reply) return false;
   const text = reply.toLowerCase();
@@ -1108,7 +1059,6 @@ export function scrollToAskedField(reply: string): boolean {
     if (!best || at > best.at || (at === best.at && len > best.len)) best = { el, at, len };
   }
   if (!best) return false;
-  lastAskedControl = best.el;
   const r = best.el.getBoundingClientRect();
   if (r.top < 60 || r.bottom > window.innerHeight - 40) {
     try { best.el.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { /* ignore */ }
@@ -1116,53 +1066,12 @@ export function scrollToAskedField(reply: string): boolean {
   return true;
 }
 
-/** Handle explicit requests to reveal a dropdown before guided answers or navigation. */
-export async function showFormDropdown(command: string): Promise<string | null> {
-  const clean = command.trim().replace(/[.!?]+$/, "").replace(/^(?:(?:veda|please|can you|could you)\s*[, ]\s*)+/i, "");
-  const request = clean.match(/^(?:show(?:\s+me)?|open|expand|click|tap)\s+(?:the\s+)?(?:(.*?)\s+)?drop[\s-]*down(?:\s+(?:for|of|in)\s+(.+))?$/i)
-    || clean.match(/^show(?:\s+me)?\s+(?:the\s+)?(?:options|choices)(?:\s+for\s+(.+))?$/i);
-  if (!request) return null;
 
-  const controls = getVisibleFormInputs(getActiveFormRoot()).filter((el) =>
-    controlKind(el) === "listbox" || controlKind(el) === "native-select");
-  const label = (request[2] || request[1] || "").trim();
-  const focused = controls.find((el) => el === document.activeElement || el.getAttribute("aria-expanded") === "true");
-  const target = label
-    ? findControlForKey(label, controls)
-    : focused || (lastAskedControl && controls.includes(lastAskedControl) ? lastAskedControl : null)
-      || (controls.length === 1 ? controls[0] : null);
-  if (!target) {
-    const labels = [...new Set(controls.map(cleanElementLabel).filter(Boolean))];
-    if (label) return `I couldn't find the ${label} dropdown on this form.`;
-    return labels.length ? `Which dropdown? ${labels.slice(0, 6).join(", ")}.` : "I don't see a dropdown on this form.";
-  }
-
-  const name = cleanElementLabel(target) || label || "dropdown";
-  target.scrollIntoView({ block: "center" });
-  target.focus({ preventScroll: true });
-  if (target instanceof HTMLSelectElement) {
-    try {
-      if (typeof target.showPicker === "function") {
-        target.showPicker();
-        return `Opened ${name}.`;
-      }
-    } catch {
-      // Browsers can require a direct click to open the native picker.
-    }
-    const options = Array.from(target.options)
-      .filter((option) => option.value && !option.matches(":disabled"))
-      .map((option) => option.label);
-    return options.length ? `${name} options: ${options.join(", ")}.` : `${name} has no available options.`;
-  }
-  return await openListbox(target) ? `Opened ${name}.` : `I couldn't open ${name}.`;
-}
-
-export type DomFillReport = { filled: string[]; missed: string[]; problems?: string[] };
+export type DomFillReport = { filled: string[]; missed: string[]; problems?: FillProblem[] };
 
 /** What the last fill of the visible form could not do, for the server's screen check. */
-let lastFillProblems: { at: number; problems: string[] } = { at: 0, problems: [] };
-export function recentFillProblems(sinceMs: number): string[] {
-  return lastFillProblems.at >= sinceMs ? [...lastFillProblems.problems] : [];
+export function recentFillProblems(sinceMs: number): FillProblem[] {
+  return fillProblemsSince(sinceMs);
 }
 
 async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<DomFillReport> {
@@ -1177,7 +1086,7 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
     if (!match) {
       report.missed.push(rawKey);
       const names = [...new Set(controls.map(cleanElementLabel).filter(Boolean))].slice(0, 20);
-      (report.problems ||= []).push(`${rawKey}: no such field on this form (fields: ${names.join(", ")})`);
+      (report.problems ||= []).push({ field: rawKey, reason: "no_such_field", valid_fields: names });
       continue;
     }
     used.add(match);
@@ -1187,22 +1096,21 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
     if (controlKind(match) === "text") {
       const check = checkFieldValue(rawKey, rawVal, cleanElementLabel(match), (match as HTMLInputElement).type || "");
       if (!check.ok) {
-        reportRejectedValue(check.reason);
         report.missed.push(rawKey);
-        (report.problems ||= []).push(`${cleanElementLabel(match) || rawKey}: ${check.reason}`);
+        (report.problems ||= []).push({ field: cleanElementLabel(match) || rawKey, reason: check.reason, expected_type: check.expected_type, value: check.value });
         continue;
       }
       value = check.value;
     }
     let ok = false;
-    lastControlProblem = "";
+    lastControlProblem = null;
     try {
       ok = await operateControl(match, value);
     } catch {
       ok = false;
     }
     (ok ? report.filled : report.missed).push(rawKey);
-    if (!ok) (report.problems ||= []).push(`${cleanElementLabel(match) || rawKey}: ${lastControlProblem || "could not be set"}`);
+    if (!ok) (report.problems ||= []).push({ field: cleanElementLabel(match) || rawKey, ...(lastControlProblem || { reason: "could_not_set" as const }) });
   }
   if (report.filled.length || report.missed.length) console.info("[VEDA-DOM-FILL]", report);
   return report;
@@ -1228,7 +1136,7 @@ function fillVisibleDomForm(fields: Record<string, unknown>, retryMissed = false
       return { filled: [...report.filled, ...retry.filled], missed: retry.missed, problems: retry.problems };
     })
     .then((report) => {
-      lastFillProblems = { at: Date.now(), problems: report.problems || [] };
+      for (const p of report.problems || []) recordFillProblem(p);
       return report;
     });
   _domFillChain = run;

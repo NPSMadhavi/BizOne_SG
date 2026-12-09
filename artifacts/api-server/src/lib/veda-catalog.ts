@@ -609,6 +609,14 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "getScreenState",
+      description: "Read what is on the user's screen right now: page path and title, any open dialog, the open form's fields (key, label, type, current value, options for dropdowns, required) and visible buttons, plus any errors the form shows. The screen at the start of the turn is already in your context; call this after you acted (navigated, filled, clicked, saved) to see the result before you tell the user. Never guess the page or a field's value.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "goBack",
       description: "Navigate back to the previous page in browser history (e.g. when user says 'go back', 'back', 'previous page'). Never use closeDialog, cancelForm, or closePanel for 'go back'.",
       parameters: { type: "object", properties: {} },

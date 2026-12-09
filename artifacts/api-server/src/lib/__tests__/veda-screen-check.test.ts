@@ -53,10 +53,11 @@ assert.equal(screenOutcome({ editsForm: "save" }, { ...form, fieldErrors: [] } a
 assert.equal(screenOutcome({ path: "/employees/new" }, rejected as any).confirmed, true);
 assert.deepEqual(sanitizeScreen({ path: "/x", fieldErrors: ["a: b", 3, ""] })!.fieldErrors, ["a: b", "3"]);
 // A dropdown the browser could not set: the fill is not confirmed, and the options reach the model.
-const unfilled = sanitizeScreen({ ...form, fillProblems: ['Status: no option "paused" (options: Active, On Hold, Completed)'] })!;
+const unfilled = sanitizeScreen({ ...form, fillProblems: [{ field: "Status", reason: "no_option", value: "paused", options: ["Active", "On Hold", "Completed"] }, "junk", { reason: "x" }] })!;
+assert.equal(unfilled.fillProblems!.length, 1); // malformed entries are dropped
 const fillMiss = screenOutcome({ editsForm: "fill" }, unfilled);
 assert.equal(fillMiss.confirmed, false);
-assert.match(fillMiss.note || "", /On Hold/);
+assert.deepEqual(fillMiss.problems![0].options, ["Active", "On Hold", "Completed"]); // structured, for the model
 assert.equal(sanitizeScreen({ ...form })!.fillProblems, undefined);
 
 console.log("veda screen check: ok");

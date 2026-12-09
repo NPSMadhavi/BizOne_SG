@@ -1,0 +1,89 @@
+// LIVE decision eval against the Agent Engine (the real model), with the same system prompt,
+// per-turn context and tool list the chat route sends. Tools are mocked: nothing is executed,
+// the eval only checks what the model decides to do from noisy speech and the screen.
+//
+//   DATABASE_URL=postgres://x:x@127.0.0.1:1/x node --import tsx \
+//     src/lib/__tests__/veda-agent-eval/run-eval-live-engine.mjs
+// Needs AGENT_ENGINE_URL and AGENT_ENGINE_API_KEY (read from src/.env when present).
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const envFile = path.resolve(here, "../../../.env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+
+const { createAgentRun, continueAgentRun } = await import("../../agent-engine-client.ts");
+const { buildVedaGrounding, buildVedaLiveContextBlock } = await import("../../veda-system-prompt.ts");
+const { readVedaTextConfig } = await import("../../veda-config.ts");
+const { AGENT_TOOLS } = await import("../../veda-catalog.ts");
+const { brainTools } = await import("../../veda-brain.ts");
+const { LIVE_DECISION_CASES } = await import("./fixtures-live.ts");
+
+const systemPrompt = [buildVedaGrounding({ assistantName: "Veda" }), readVedaTextConfig("engine-guidance.md")]
+  .filter(Boolean).join("\n\n");
+const tools = brainTools(AGENT_TOOLS);
+
+function contextFor(c) {
+  const live = buildVedaLiveContextBlock({
+    companyId: 1, assistantName: "Veda", userRole: "admin", currentPath: c.path,
+    openForm: c.form ? { openForm: c.path, fields: c.form, isDirty: false } : null,
+    screenContext: null, today: "2026-12-09", timezone: "Asia/Singapore",
+  });
+  const formLine = c.form ? `Open form: ${c.path} (dirty: false). Fields: ${JSON.stringify(c.form)}` : "";
+  return [live, formLine].filter(Boolean).join("\n\n");
+}
+
+/** Run one case: follow the model's tool calls with mocked results until it answers or asks. */
+async function runCase(c) {
+  // The engine treats a repeated request_id as a retry and returns the earlier run: keep them unique.
+  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const trace = { calls: [], text: "", status: "" };
+  let view = await createAgentRun({
+    owner: "eval", message: c.utterance, systemPrompt, context: contextFor(c),
+    history: c.history || [], sessionId: `eval-${c.id}-${stamp}`, requestId: `eval-${c.id}-${stamp}`,
+    tools, timeoutMs: 120_000,
+  });
+  for (let round = 0; round < 6 && view.status === "awaiting_tool_execution"; round++) {
+    const results = [];
+    for (const call of view.tool_calls || []) {
+      trace.calls.push({ name: call.name, args: call.arguments || {} });
+      // Unlisted searches find nothing; other unlisted tools succeed.
+      const mock = c.mock?.[call.name] ?? (/^(search|find|list|get)/.test(call.name) ? { ok: true, results: [] } : { ok: true });
+      results.push({ id: call.id, ok: mock.ok !== false, content: mock });
+    }
+    view = await continueAgentRun(view.run_id, {
+      owner: "eval", pendingId: String(view.pending_id), toolResults: results, requestId: `eval-${c.id}-${stamp}-${round}`,
+      timeoutMs: 120_000,
+    });
+  }
+  for (const a of view.approval_for || []) trace.calls.push({ name: a.name, args: a.arguments || {}, approval: true });
+  trace.status = view.status;
+  trace.text = String(view.response || view.question || "").trim();
+  return trace;
+}
+
+let passed = 0;
+const rows = [];
+for (const c of LIVE_DECISION_CASES) {
+  let trace;
+  let ok = false;
+  let why = "";
+  try {
+    trace = await runCase(c);
+    const verdict = c.expect(trace);
+    ok = verdict === true;
+    why = ok ? "" : String(verdict || "expectation not met");
+  } catch (e) {
+    why = `error: ${e?.message || e}`;
+  }
+  if (ok) passed += 1;
+  const calls = trace ? trace.calls.map((k) => `${k.name}${k.approval ? "(approval)" : ""} ${JSON.stringify(k.args)}`).join(" → ") : "";
+  rows.push({ id: c.id, ok, why, calls, text: trace?.text || "" });
+  console.log(`${ok ? "PASS" : "FAIL"} ${c.id}`);
+  console.log(`     said: ${JSON.stringify(c.utterance)} on ${c.path}`);
+  console.log(`     tools: ${calls || "(none)"}`);
+  console.log(`     reply: ${trace?.text || "(none)"}${why ? `\n     why: ${why}` : ""}`);
+}
+console.log(`\nlive decision eval: ${passed}/${LIVE_DECISION_CASES.length} passed`);
+process.exit(passed === LIVE_DECISION_CASES.length ? 0 : 1);

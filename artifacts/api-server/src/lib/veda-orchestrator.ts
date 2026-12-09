@@ -4,7 +4,9 @@
  */
 import type { Response } from "express";
 import { VedaAgentRun } from "./veda-agent-run.js";
-import { parseGoalHeuristic, planFromGoal, goalNeedsApproval, type VedaGoal } from "./veda-goal.js";
+import { goalFromTurn, planFromGoal, type VedaGoal } from "./veda-goal.js";
+import { checkConfirmation } from "./veda-confirm-gate.js";
+import { randomUUID } from "node:crypto";
 import { observeToolResult, type ToolObservation } from "./veda-observe.js";
 import { evaluateGoalProgress } from "./veda-evaluate.js";
 import { planRecovery } from "./veda-recover.js";
@@ -42,6 +44,8 @@ export class VedaOrchestrator {
   observations: ToolObservation[] = [];
   registry: Map<string, RegisteredTool>;
   retryCount = 0;
+  /** This user turn; a confirmation for a save/send tool must come from a later turn. */
+  private turnId: string;
   private ctx: OrchContext;
   private res: Response;
 
@@ -50,7 +54,8 @@ export class VedaOrchestrator {
     this.ctx = ctx;
     this.run = new VedaAgentRun({ companyId: ctx.companyId, userId: ctx.userId });
     this.registry = buildToolRegistry(tools);
-    this.goal = parseGoalHeuristic("");
+    this.goal = goalFromTurn("");
+    this.turnId = ctx.requestId || randomUUID();
   }
 
   writeEvent(type: string, payload: Record<string, unknown> = {}): void {
@@ -60,7 +65,7 @@ export class VedaOrchestrator {
   }
 
   async begin(userText: string): Promise<{ memoryBlock: string; goal: VedaGoal }> {
-    this.goal = parseGoalHeuristic(userText);
+    this.goal = goalFromTurn(userText);
     await this.run.begin({
       sessionId: this.ctx.sessionId,
       requestId: this.ctx.requestId,
@@ -135,20 +140,18 @@ export class VedaOrchestrator {
       await this.run.recordTool(name, validated.args, denied, false);
       return denied;
     }
-    // preApproved: the user already confirmed this exact call (VEDA_BRAIN=engine approval step).
-    if (tool.consequential && !opts?.preApproved && goalNeedsApproval(this.goal) && this.goal.risk === "high") {
-      // Still allow when user already confirmed in the utterance
-      const uttered = this.goal.objective;
-      if (!/\b(confirm|yes|go ahead|please (?:void|pay|send|save))\b/i.test(uttered)) {
-        const ask = {
-          error: "Confirmation required",
-          needsConfirmation: true,
-          message: `Please confirm you want me to run ${name}.`,
-        };
-        const obs = observeToolResult(name, ask);
+    // Saves, submits, deletes, posts and sends (tools.requiresApproval) run only after the user has
+    // answered a confirmation. preApproved: the agent engine's own approval step already asked them.
+    if (tool.consequential && !opts?.preApproved) {
+      const gate = checkConfirmation(
+        { companyId: this.ctx.companyId, userId: this.ctx.userId, sessionId: this.ctx.sessionId },
+        name, this.turnId,
+      );
+      if (!gate.allowed) {
+        const obs = observeToolResult(name, gate.refusal);
         this.observations.push(obs);
-        await this.run.recordTool(name, validated.args, ask, false);
-        return ask;
+        await this.run.recordTool(name, validated.args, gate.refusal, false);
+        return gate.refusal;
       }
     }
     try {

@@ -14,8 +14,63 @@ export type ScreenInfo = {
   /** Validation messages the form shows next to its fields. */
   fieldErrors: string[];
   /** Values the browser could not put in after a fill ("Status: no option "x" (options: …)"). */
-  fillProblems?: string[];
+  fillProblems?: FillProblemInfo[];
+  /** The open form's fields as they are now (getScreenState). */
+  fields?: ScreenField[];
+  /** Labels of the buttons a person could press. */
+  buttons?: string[];
 };
+
+/** A value the browser could not put in: data for the model, never a sentence for the user. */
+export type FillProblemInfo = {
+  field: string;
+  reason: string;
+  value?: string;
+  expected_type?: string;
+  options?: string[];
+  valid_fields?: string[];
+};
+
+function sanitizeProblems(raw: unknown): FillProblemInfo[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const list = raw.slice(0, 8).flatMap((p): FillProblemInfo[] => {
+    if (!p || typeof p !== "object") return [];
+    const r = p as Record<string, unknown>;
+    const field = clip(r.field, 80);
+    const reason = clip(r.reason, 30);
+    if (!field || !reason) return [];
+    const list = (v: unknown, n: number) => (Array.isArray(v) && v.length ? v.slice(0, n).map((o) => clip(o, 60)).filter(Boolean) : undefined);
+    return [{
+      field,
+      reason,
+      ...(r.value != null ? { value: clip(r.value, 120) } : {}),
+      ...(r.expected_type ? { expected_type: clip(r.expected_type, 20) } : {}),
+      ...(list(r.options, 40) ? { options: list(r.options, 40) } : {}),
+      ...(list(r.valid_fields, 40) ? { valid_fields: list(r.valid_fields, 40) } : {}),
+    }];
+  });
+  return list.length ? list : undefined;
+}
+
+export type ScreenField = { key: string; label: string; type: string; value: string; options?: string[]; required?: boolean };
+
+function sanitizeFields(raw: unknown): ScreenField[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  return raw.slice(0, 60).flatMap((f): ScreenField[] => {
+    if (!f || typeof f !== "object") return [];
+    const r = f as Record<string, unknown>;
+    const key = clip(r.key ?? r.name, 80);
+    if (!key) return [];
+    return [{
+      key,
+      label: clip(r.label, 80) || key,
+      type: clip(r.type, 20) || "text",
+      value: clip(r.value, 200),
+      ...(Array.isArray(r.options) && r.options.length ? { options: r.options.slice(0, 40).map((o) => clip(o, 60)).filter(Boolean) } : {}),
+      ...(r.required === true ? { required: true } : {}),
+    }];
+  });
+}
 
 /**
  * What the action asked for: a page, and/or that a form (page or dialog) is showing.
@@ -40,9 +95,11 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     formFields: Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 500) : 0,
     fieldLabels: Array.isArray(r.fieldLabels) ? r.fieldLabels.slice(0, 8).map((l) => clip(l, 40)).filter(Boolean) : [],
     fieldErrors: Array.isArray(r.fieldErrors) ? r.fieldErrors.slice(0, 8).map((l) => clip(l, 160)).filter(Boolean) : [],
-    ...(Array.isArray(r.fillProblems) && r.fillProblems.length
-      ? { fillProblems: r.fillProblems.slice(0, 8).map((l) => clip(l, 400)).filter(Boolean) }
+    ...(sanitizeFields(r.fields) ? { fields: sanitizeFields(r.fields) } : {}),
+    ...(Array.isArray(r.buttons) && r.buttons.length
+      ? { buttons: r.buttons.slice(0, 30).map((b) => clip(b, 40)).filter(Boolean) }
       : {}),
+    ...(sanitizeProblems(r.fillProblems) ? { fillProblems: sanitizeProblems(r.fillProblems) } : {}),
   };
 }
 
@@ -83,14 +140,15 @@ export function screenIntentFor(raw: any): ScreenIntent | null {
  * confirmed: true when the screen shows what was asked, false when it clearly does not,
  * null when there is no report (the browser did not answer in time).
  */
-export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): { confirmed: boolean | null; note?: string } {
+export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): { confirmed: boolean | null; note?: string; problems?: FillProblemInfo[] } {
   if (!screen) return { confirmed: null };
   // The form rejected values: a save did not happen, a fill left invalid fields. Say which and why,
   // so the model corrects those fields (with the form's own allowed values) instead of asking again.
   if (intent.editsForm === "fill" && screen.fillProblems?.length) {
     return {
       confirmed: false,
-      note: `These fields were NOT filled: ${screen.fillProblems.join("; ")}. For a dropdown, call fillCurrentForm again with one of the listed options exactly as written, choosing the one that matches what the user meant. If none fits, tell the user the choices and ask. Do not say these fields are filled.`,
+      problems: screen.fillProblems,
+      note: "Some fields were NOT filled (see problems). no_option: retry fillCurrentForm with one of the listed options exactly as written, the one matching what the user meant; if none fits, ask. wrong_type: send a value of expected_type (dates YYYY-MM-DD, numbers as digits) or ask the user for it. no_such_field: use one of valid_fields. Never say these fields are filled.",
     };
   }
   if (intent.editsForm && screen.fieldErrors?.length) {

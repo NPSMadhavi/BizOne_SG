@@ -62,8 +62,11 @@ export function sanitizeGatewayError(err: unknown): string {
 export function publicAiError(err: unknown): string {
   const raw = sanitizeGatewayError(err);
   if (raw) console.warn("[veda-gateway] error:", raw);
-  return "I didn't quite get that — could you say it again?";
+  return AI_UNREACHABLE;
 }
+
+/** The only thing said when the model cannot be reached: nothing is guessed or done in its place. */
+export const AI_UNREACHABLE = "I can't reach the AI right now.";
 
 let modelLookup: Promise<string> | null = null;
 let modelLookupAt = 0;

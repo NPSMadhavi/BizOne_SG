@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { classifyIntent } from "../veda-agent-route.ts";
 import {
   isUiApplyToApp,
   isUiDesignRequest,
@@ -31,9 +30,6 @@ assert.equal(isUiApplyToApp("apply to app"), true);
 assert.equal(isUiApplyToApp("please apply to the app"), true);
 assert.equal(isUiApplyToApp("apply"), false);
 
-assert.equal(classifyIntent("Create a modern inventory dashboard"), "ui_design");
-assert.equal(classifyIntent("Create invoice"), "navigate");
-assert.equal(classifyIntent("Open the fixed assets page"), "navigate");
 
 const dashboard = buildPreviewSource("Create a modern inventory dashboard");
 assert.equal(validatePreviewSource(dashboard), null);

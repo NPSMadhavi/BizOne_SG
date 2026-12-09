@@ -44,36 +44,6 @@ export function claimsChange(text: string): boolean {
   }
 }
 
-function phraseIn(text: string, phrases: string[]): boolean {
-  return phrases.some((p) => {
-    const w = String(p || "").trim().toLowerCase();
-    if (!w) return false;
-    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-    return new RegExp(`(?:^|[^a-z'])${esc}(?:$|[^a-z'])`, "i").test(text);
-  });
-}
-
-/**
- * While a run waits for approval, turn a clear natural answer ("Yes, yes, bro, yes", "save this")
- * into a plain "yes" (or "no"), so the engine is not left guessing. Anything mixed or unclear
- * ("yes but change the code first") is passed through unchanged.
- * Word lists are config "brain.approvalWords" (yes / no / mixed); without them nothing changes.
- */
-export function normalizeApprovalReply(message: string, pendingStatus: string | undefined): string {
-  if (pendingStatus !== "awaiting_approval") return message;
-  const words = getVedaRuntimeConfig().brain?.approvalWords;
-  if (!words?.yes?.length && !words?.no?.length) return message;
-  const t = String(message || "").toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ").trim();
-  const maxWords = Number(words.maxWords) > 0 ? Number(words.maxWords) : Infinity;
-  if (!t || t.split(" ").length > maxWords) return message;
-  const yes = phraseIn(t, words.yes || []);
-  const no = phraseIn(t, words.no || []);
-  const mixed = phraseIn(t, words.mixed || []);
-  if (yes && !no && !mixed) return "yes";
-  if (no && !yes) return "no";
-  return message;
-}
-
 function brainMaxRounds(): number {
   const n = Number(getVedaRuntimeConfig().brain?.maxToolRounds);
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 50) : 12;
@@ -140,7 +110,7 @@ export async function driveBrainTurn(input: {
     try {
       view = await cont(input.pending.runId, {
         owner: input.owner, pendingId: input.pending.pendingId,
-        userInput: normalizeApprovalReply(input.message, input.pending.status), requestId: input.requestId,
+        userInput: input.message, requestId: input.requestId,
       });
     } catch (e) {
       // Expired, finished or already answered: treat what they said as a new request.
