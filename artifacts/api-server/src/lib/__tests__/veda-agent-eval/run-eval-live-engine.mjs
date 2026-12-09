@@ -65,7 +65,10 @@ async function runCase(c) {
 
 let passed = 0;
 const rows = [];
-for (const c of LIVE_DECISION_CASES) {
+// EVAL_ONLY=id1,id2 runs just those cases.
+const only = (process.env.EVAL_ONLY || "").split(",").map((x) => x.trim()).filter(Boolean);
+const CASES = only.length ? LIVE_DECISION_CASES.filter((c) => only.includes(c.id)) : LIVE_DECISION_CASES;
+for (const c of CASES) {
   let trace;
   let ok = false;
   let why = "";
@@ -85,5 +88,5 @@ for (const c of LIVE_DECISION_CASES) {
   console.log(`     tools: ${calls || "(none)"}`);
   console.log(`     reply: ${trace?.text || "(none)"}${why ? `\n     why: ${why}` : ""}`);
 }
-console.log(`\nlive decision eval: ${passed}/${LIVE_DECISION_CASES.length} passed`);
-process.exit(passed === LIVE_DECISION_CASES.length ? 0 : 1);
+console.log(`\nlive decision eval: ${passed}/${CASES.length} passed`);
+process.exit(passed === CASES.length ? 0 : 1);

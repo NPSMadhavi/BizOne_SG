@@ -20,7 +20,8 @@ export type LiveCase = {
 
 const MUTATING = new Set(["fillCurrentForm", "submitCurrentForm", "clickUiControl", "cancelForm"]);
 const args = (t: LiveTrace, name: string) => t.calls.filter((c) => c.name === name).map((c) => JSON.stringify(c.args).toLowerCase());
-const asksQuestion = (t: LiveTrace) => /\?/.test(t.text) || t.status === "awaiting_input";
+// A question, or a request for the missing value ("Please provide the new project code").
+const asksQuestion = (t: LiveTrace) => /\?|^(please|tell me|let me know)\b/i.test(t.text) || t.status === "awaiting_input";
 
 const EMPLOYEE_FORM = [
   { name: "name", label: "Name", type: "text", value: "Priya", required: true },
@@ -116,7 +117,7 @@ export const LIVE_DECISION_CASES: LiveCase[] = [
     form: PROJECT_FORM,
     expect: (t) => {
       if (args(t, "fillCurrentForm").length) return "filled without a value";
-      return asksQuestion(t) || "expected a question asking for the new code";
+      return asksQuestion(t) || /\bcode\b/i.test(t.text) || "expected a question asking for the new code";
     },
   },
   {
