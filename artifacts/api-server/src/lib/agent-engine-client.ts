@@ -201,7 +201,10 @@ async function enginePost(path: string, body: unknown, timeoutMs?: number): Prom
 export function createAgentRun(params: {
   owner: string;
   message: string;
+  /** Instructions that stay the same from request to request (the engine's model server caches them). */
   systemPrompt?: string;
+  /** What is true for this request only: screen, open form, memory, today. */
+  context?: string;
   history?: Array<{ role: string; content: string }>;
   sessionId?: string;
   requestId?: string;
@@ -215,6 +218,7 @@ export function createAgentRun(params: {
     owner: params.owner,
     message: params.message,
     system_prompt: params.systemPrompt,
+    ...(params.context ? { context: params.context } : {}),
     history: params.history ?? [],
     session_id: params.sessionId,
     request_id: params.requestId,

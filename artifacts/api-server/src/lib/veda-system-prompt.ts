@@ -167,7 +167,16 @@ export function buildGatewayToolProtocol(toolCatalog: string): string {
   return template.replaceAll("{{TOOL_CATALOG}}", toolCatalog);
 }
 
-export function buildVedaSystemPrompt(ctx: VedaTurnContext): string {
+/** BizOne knowledge that is the same for every request of a company (cacheable by the model server). */
+export function buildVedaGrounding(ctx: Pick<VedaTurnContext, "assistantName">): string {
+  return interpolateContract(
+    readVedaTextConfig("bizone-grounding.md") || DEFAULT_BIZONE_GROUNDING,
+    String(ctx.assistantName || vedaAgentName()),
+  );
+}
+
+/** What is true for this request only: company, page, open form, visible rows, today. */
+export function buildVedaLiveContextBlock(ctx: VedaTurnContext): string {
   const today = ctx.today || new Date().toISOString().slice(0, 10);
   const tz = ctx.timezone || vedaTimezone();
   const currency = vedaCurrency();
@@ -180,20 +189,21 @@ export function buildVedaSystemPrompt(ctx: VedaTurnContext): string {
   const screenFilter = ctx.screenContext?.activeFilter
     ? `\n- Active screen filter: "${ctx.screenContext.activeFilter}"`
     : "";
-  const grounding = interpolateContract(
-    readVedaTextConfig("bizone-grounding.md") || DEFAULT_BIZONE_GROUNDING,
-    String(ctx.assistantName || vedaAgentName()),
-  );
-
   return [
-    ...(ctx.includeOperatingContract === false ? [] : [vedaOperatingContractBlock(ctx.assistantName), ""]),
-    grounding,
-    "",
     "LIVE CONTEXT:",
     `- Company: ${ctx.companyName || `#${ctx.companyId}`} | FY: ${ctx.financialYear || "Current"} | User Role: ${ctx.userRole || "user"}`,
     `- Route: ${ctx.currentPath || "/dashboard"}${ctx.pageTitle ? ` (${ctx.pageTitle})` : ""}`,
     `- ${formInfo}`,
     `- Open dialog: ${ctx.openDialog || "none"}${screenRows}${screenFilter}`,
     `- Today: ${today} (${tz}) | Currency: ${currency}`,
+  ].join("\n");
+}
+
+export function buildVedaSystemPrompt(ctx: VedaTurnContext): string {
+  return [
+    ...(ctx.includeOperatingContract === false ? [] : [vedaOperatingContractBlock(ctx.assistantName), ""]),
+    buildVedaGrounding(ctx),
+    "",
+    buildVedaLiveContextBlock(ctx),
   ].join("\n");
 }

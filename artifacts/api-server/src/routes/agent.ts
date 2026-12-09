@@ -18,7 +18,7 @@ import {
   executeGetRecord,
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
-import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildGatewayToolProtocol, buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
+import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildGatewayToolProtocol, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt, vedaOperatingContractBlock } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
 import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
@@ -2760,11 +2760,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             start: () => createAgentRun({
               owner,
               message: String(latestUserText),
-              // BizOne knowledge and live screen context, without the old ask-first contract:
-              // the engine asks the user for approval itself when the model calls a tool.
+              // BizOne knowledge, without the old ask-first contract: the engine asks the user for
+              // approval itself when the model calls a tool. Only what is the same on every request goes
+              // here, so the engine's model server can cache it with the tools (much faster turns).
               systemPrompt: clipSystemPrompt(
                 [
-                  `${buildVedaSystemPrompt({
+                  buildVedaGrounding({ assistantName }),
+                  // Engine-only rules (config/veda/engine-guidance.md): act through tools; the app asks for approval.
+                  readVedaTextConfig("engine-guidance.md"),
+                ].filter(Boolean).join("\n\n"),
+                vedaGatewayConfig().systemPromptClipChars,
+              ),
+              // What is true for this request only: the screen, the open form, memory, today.
+              context: clipSystemPrompt(
+                [
+                  `${buildVedaLiveContextBlock({
                     companyId,
                     assistantName,
                     userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
@@ -2773,11 +2783,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     screenContext: screenContext || null,
                     today,
                     timezone: vedaTimezone(),
-                    includeOperatingContract: false,
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
                   formCtxLine, memoryBlock, speakerLine,
-                  // Engine-only rules (config/veda/engine-guidance.md): act through tools; the app asks for approval.
-                  readVedaTextConfig("engine-guidance.md"),
                 ].filter(Boolean).join("\n\n"),
                 vedaGatewayConfig().systemPromptClipChars,
               ),
