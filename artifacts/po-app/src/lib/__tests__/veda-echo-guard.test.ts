@@ -8,6 +8,7 @@ import {
   ECHO_OVERLAP_WINDOW_MS,
   ECHO_TAIL_MS,
   clearSpokenLines,
+  isPieceOfRecentSpeech,
   isRepeatOfRecentSpeech,
   isWakeOnlyUtterance,
   overlapsSpokenText,
@@ -240,6 +241,24 @@ function speakPhase(
   clearSpokenLines();
   rememberSpokenLine("Shall I create a new invoice for Acme?");
   assert.equal(isRepeatOfRecentSpeech("yes create a new invoice for acme"), false);
+  clearSpokenLines();
+}
+
+// Tester log: a piece from the middle of her line, numbers split differently by recognition.
+{
+  const her = "Dashboard opened. Here it is — current FY 2026-2028, showing Total Income, Expenses, Net Profit, and outstanding balances all at zero so far. What would you like to do?";
+  clearSpokenLines();
+  rememberSpokenLine(her);
+  // Caught while she spoke (barge-in): her own voice.
+  assert.equal(isPieceOfRecentSpeech("fy20 262028 showing total income"), true);
+  assert.equal(isPieceOfRecentSpeech("net profit and outstanding balances"), true);
+  // Real interruptions are kept.
+  assert.equal(isPieceOfRecentSpeech("stop"), false);
+  assert.equal(isPieceOfRecentSpeech("open the payroll page"), false);
+  assert.equal(isPieceOfRecentSpeech("show me last year's income"), false);
+  // Just after she finished: the same piece is dropped as overlap.
+  assert.equal(overlapsSpokenText("fy20 262028 showing total income", her), true);
+  assert.equal(overlapsSpokenText("show total income for this year", her), false);
   clearSpokenLines();
 }
 

@@ -50,6 +50,7 @@ import {
   classifyEchoDrop,
   ECHO_TAIL_MS as ECHO_TAIL_MS_SHARED,
   isRepeatOfRecentSpeech,
+  isPieceOfRecentSpeech,
   isWakeOnlyUtterance,
   overlapsSpokenText,
 } from "@/lib/veda-echo-guard";
@@ -3036,7 +3037,9 @@ export function AgentPanel() {
           continue;
         }
         // Her own words heard back ("I'm here, what should I do?") — on every path, barge-in included.
-        if (isRepeatOfRecentSpeech(command)) {
+        // Caught while she was speaking: any piece of her line, from its middle too
+        // ("fy20 262028 showing total income"), is her own voice.
+        if (isRepeatOfRecentSpeech(command) || (fromBargeIn && isPieceOfRecentSpeech(command))) {
           voiceTimelineMark("transcript_dropped", { reason: "repeat_of_own_speech", text: command.slice(0, 80) });
           continue;
         }

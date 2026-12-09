@@ -106,6 +106,31 @@ function soundsLikeStartOf(heard: string[], line: string[]): boolean {
   return prev[r.length] >= 4 && prev[r.length] / t.length >= 0.75;
 }
 
+/**
+ * What was heard is, letter for letter, a piece of her line once spaces and punctuation are gone:
+ * recognition splits words its own way ("FY 2026-2028, showing" → "fy20 262028 showing").
+ */
+function sameCharsInside(heard: string, spoken: string): boolean {
+  const a = heard.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const b = spoken.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return a.length >= 12 && heard.trim().split(/\s+/).length >= 3 && b.includes(a);
+}
+
+/**
+ * For what the mic caught WHILE she was speaking (a barge-in): any piece of a line she said in the
+ * last 30 s, from her first word or from the middle, is her own voice. After she has finished, part
+ * of her offer said back is an answer, so this is only for barge-ins.
+ */
+export function isPieceOfRecentSpeech(transcript: string, now = Date.now()): boolean {
+  if (echoWords(transcript).length < 3) return false;
+  for (const line of RECENT_LINES) {
+    if (now - line.at > 30_000) continue;
+    const said = line.words.join(" ");
+    if (sameCharsInside(transcript, said) || soundsLikeHerWords(transcript, said)) return true;
+  }
+  return false;
+}
+
 export function wordOverlapRatio(transcript: string, spoken: string): number {
   const tw = normalizeEchoText(transcript).split(" ").filter((w) => w.length >= 2);
   const rw = normalizeEchoText(spoken).split(" ").filter((w) => w.length >= 2);
@@ -141,6 +166,7 @@ export function overlapsSpokenText(transcript: string, spoken: string): boolean 
   if (t.length >= 6 && (r.startsWith(t) || t.startsWith(r) || r.includes(t) || t.includes(r))) {
     return true;
   }
+  if (sameCharsInside(t, r)) return true;
   if (longestSharedRun(t, r) >= Math.max(3, Math.ceil(tWords.length * 0.7))) return true;
   // Her own sentence heard back through the speakers and mis-recognised: "Madhu, your BizOne
   // assistant" → "matthew you re biz". Same sounds, same order, most of the transcript.
