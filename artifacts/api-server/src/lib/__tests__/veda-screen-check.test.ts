@@ -52,6 +52,12 @@ assert.equal(screenOutcome({ editsForm: "fill" }, rejected as any).confirmed, fa
 assert.equal(screenOutcome({ editsForm: "save" }, { ...form, fieldErrors: [] } as any).confirmed, true);
 assert.equal(screenOutcome({ path: "/employees/new" }, rejected as any).confirmed, true);
 assert.deepEqual(sanitizeScreen({ path: "/x", fieldErrors: ["a: b", 3, ""] })!.fieldErrors, ["a: b", "3"]);
+// A dropdown the browser could not set: the fill is not confirmed, and the options reach the model.
+const unfilled = sanitizeScreen({ ...form, fillProblems: ['Status: no option "paused" (options: Active, On Hold, Completed)'] })!;
+const fillMiss = screenOutcome({ editsForm: "fill" }, unfilled);
+assert.equal(fillMiss.confirmed, false);
+assert.match(fillMiss.note || "", /On Hold/);
+assert.equal(sanitizeScreen({ ...form })!.fillProblems, undefined);
 
 console.log("veda screen check: ok");
 

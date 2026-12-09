@@ -98,7 +98,7 @@ import {
   preloadEntityNames,
 } from "@/lib/veda-stt-names";
 import { markHistoryCleared, useVedaHistorySync } from "@/lib/veda-history-sync";
-import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm, scrollToAskedField, showFormDropdown } from "@/hooks/useVedaFormFill";
+import { queueVedaFormFill, dispatchVedaFormFill, clearVedaFormFillQueue, waitForVedaFormFill, recentFillProblems, scanVisibleFormFields, applyStructuredFormFill, blurGlobalSearchInput, isElementInsideActiveForm, scrollToAskedField, showFormDropdown } from "@/hooks/useVedaFormFill";
 import { getActiveVedaForm } from "@/hooks/useVedaForm";
 import { executeVedaRecordAction, queueVedaRecordAction, type VedaRecordMode } from "@/hooks/useVedaActions";
 import { queueVedaFormAction, dispatchVedaFormAction } from "@/hooks/useVedaFormActions";
@@ -2552,8 +2552,15 @@ const SCREEN_CHANGING_EVENTS = new Set([
 ]);
 
 function reportScreenAfter(eventType: string) {
-  void settledScreen().then((screen) => {
-    postVedaUiAck({ action: "screen", ok: true, after: eventType, screen, at: Date.now() });
+  const startedAt = Date.now();
+  // A fill opens dropdowns one by one: report the screen once it has finished, with what did not take.
+  const filling = eventType === "fill_form" ? waitForVedaFormFill() : Promise.resolve();
+  void filling.then(() => settledScreen()).then((screen) => {
+    const fillProblems = eventType === "fill_form" ? recentFillProblems(startedAt) : [];
+    postVedaUiAck({
+      action: "screen", ok: true, after: eventType, at: Date.now(),
+      screen: fillProblems.length ? { ...screen, fillProblems } : screen,
+    });
   }).catch(() => { /* non-fatal: the server then says the screen was not confirmed */ });
 }
 

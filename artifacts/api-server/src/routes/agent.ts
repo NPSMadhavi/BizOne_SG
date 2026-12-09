@@ -2257,7 +2257,8 @@ async function emitExecutedTool(
 
   if (screenIntent && ackScope && toolResult && typeof toolResult === "object") {
     // The browser reports the settled screen (page, heading, dialog, form) after acting.
-    const ack = await awaitUiAck(ackScope, "screen", { timeoutMs: 4000, since: uiStart });
+    // A fill opens dropdowns one by one before the browser reports; give it longer.
+    const ack = await awaitUiAck(ackScope, "screen", { timeoutMs: screenIntent.editsForm === "fill" ? 10000 : 4000, since: uiStart });
     const screen = ack?.screen ?? null;
     const outcome = screenOutcome(screenIntent, screen);
     toolResult = {

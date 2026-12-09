@@ -13,6 +13,8 @@ export type ScreenInfo = {
   fieldLabels: string[];
   /** Validation messages the form shows next to its fields. */
   fieldErrors: string[];
+  /** Values the browser could not put in after a fill ("Status: no option "x" (options: …)"). */
+  fillProblems?: string[];
 };
 
 /**
@@ -38,6 +40,9 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     formFields: Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 500) : 0,
     fieldLabels: Array.isArray(r.fieldLabels) ? r.fieldLabels.slice(0, 8).map((l) => clip(l, 40)).filter(Boolean) : [],
     fieldErrors: Array.isArray(r.fieldErrors) ? r.fieldErrors.slice(0, 8).map((l) => clip(l, 160)).filter(Boolean) : [],
+    ...(Array.isArray(r.fillProblems) && r.fillProblems.length
+      ? { fillProblems: r.fillProblems.slice(0, 8).map((l) => clip(l, 400)).filter(Boolean) }
+      : {}),
   };
 }
 
@@ -82,6 +87,12 @@ export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): 
   if (!screen) return { confirmed: null };
   // The form rejected values: a save did not happen, a fill left invalid fields. Say which and why,
   // so the model corrects those fields (with the form's own allowed values) instead of asking again.
+  if (intent.editsForm === "fill" && screen.fillProblems?.length) {
+    return {
+      confirmed: false,
+      note: `These fields were NOT filled: ${screen.fillProblems.join("; ")}. For a dropdown, call fillCurrentForm again with one of the listed options exactly as written, choosing the one that matches what the user meant. If none fits, tell the user the choices and ask. Do not say these fields are filled.`,
+    };
+  }
   if (intent.editsForm && screen.fieldErrors?.length) {
     const what = intent.editsForm === "save" ? "Not saved: the form shows errors" : "The form shows errors after filling";
     return {

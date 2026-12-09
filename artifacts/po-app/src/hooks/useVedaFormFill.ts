@@ -673,12 +673,53 @@ function listboxDisplayValue(el: HTMLElement): string {
   return textOf(el);
 }
 
-/** Options of a Radix Select, read from its hidden native <select> when one is rendered. */
+/** Options of a Radix Select: its hidden native <select>, or (outside a <form>, where Radix renders
+ *  none) the items declared in the Select's own React children. */
 function listboxKnownOptions(el: HTMLElement): string[] | undefined {
   const bubble = el.parentElement?.querySelector<HTMLSelectElement>('select[aria-hidden="true"]');
-  if (!bubble) return undefined;
-  const opts = Array.from(bubble.options).map((o) => o.textContent?.trim() || o.value).filter(Boolean);
+  const opts = bubble
+    ? Array.from(bubble.options).map((o) => o.textContent?.trim() || o.value).filter(Boolean)
+    : listboxOptionsFromReact(el);
   return opts.length ? opts : undefined;
+}
+
+function reactNodeText(node: any, depth = 0): string {
+  if (node == null || typeof node === "boolean" || depth > 6) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map((n) => reactNodeText(n, depth + 1)).join(" ");
+  return reactNodeText(node.props?.children, depth + 1);
+}
+
+/** Walk up from the trigger to the Select root (the fiber with onValueChange) and list its items. */
+/** Exported for tests. */
+export function listboxOptionsFromReact(trigger: HTMLElement): string[] {
+  try {
+    const key = Object.keys(trigger).find((k) => k.startsWith("__reactFiber$"));
+    let fiber: any = key ? (trigger as any)[key] : null;
+    let root: any = null;
+    for (let i = 0; fiber && i < 25; i++, fiber = fiber.return) {
+      const p = fiber.memoizedProps;
+      if (p && typeof p.onValueChange === "function" && p.children) { root = p; break; }
+    }
+    if (!root) return [];
+    const out: string[] = [];
+    const walk = (node: any, depth: number) => {
+      if (!node || depth > 8 || out.length >= 60) return;
+      if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+      if (typeof node !== "object" || !node.props) return;
+      // An item: a non-input element with a string value (component names are not kept in builds).
+      if (typeof node.props.value === "string" && node.props.value && node.type !== "input" && node.type !== "textarea") {
+        const t = reactNodeText(node.props.children).replace(/\s+/g, " ").trim() || node.props.value;
+        if (t && !out.includes(t)) out.push(t);
+        return;
+      }
+      walk(node.props.children, depth + 1);
+    };
+    walk(root.children, 0);
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function fieldValueFromDom(el: HTMLElement): string | null {
@@ -912,8 +953,12 @@ async function openListbox(trigger: HTMLElement): Promise<HTMLElement | null> {
   return waitFor(() => (isOpen() ? popupForTrigger(trigger) : null), 800);
 }
 
+/** Why the last control could not be operated (read right after operateControl returns false). */
+let lastControlProblem = "";
+
 /** Open a Radix Select / cmdk combobox and click the matching option, like a person. */
 async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<boolean> {
+  lastControlProblem = "";
   const current = normalizeFieldKey(listboxDisplayValue(trigger));
   if (current && current === normalizeFieldKey(value)) return true;
 
@@ -921,7 +966,10 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const bubble = trigger.parentElement?.querySelector<HTMLSelectElement>('select[aria-hidden="true"]');
   const storedOption = Array.from(bubble?.options || []).find((option) => option.value === value);
   const popup = await openListbox(trigger);
-  if (!popup) return false;
+  if (!popup) {
+    lastControlProblem = "the dropdown did not open";
+    return false;
+  }
   const options = (await waitFor(() => {
     const found = Array.from(popup.querySelectorAll<HTMLElement>('[role="option"], [cmdk-item]'))
       .filter((o) => o.getAttribute("aria-disabled") !== "true" && !isDataDisabled(o));
@@ -929,6 +977,8 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   }, 800)) || [];
   const option = pickOption(options, (o) => o.textContent || "", storedOption?.textContent?.trim() || value);
   if (!option) {
+    const names = options.map((o) => textOf(o)).filter(Boolean).slice(0, 25);
+    lastControlProblem = `no option "${value}"${names.length ? ` (options: ${names.join(", ")})` : ""}`;
     pressKey(document, "Escape"); // close only the dropdown (Radix closes the top-most layer)
     return false;
   }
@@ -942,7 +992,9 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   const shown = normalizeFieldKey(listboxDisplayValue(trigger));
   const chosen = normalizeFieldKey(option.textContent || "");
   if (isOpen()) pressKey(document, "Escape");
-  return Boolean(chosen && shown.includes(chosen));
+  const ok = Boolean(chosen && shown.includes(chosen));
+  if (!ok) lastControlProblem = `"${textOf(option)}" was clicked but the dropdown did not take it`;
+  return ok;
 }
 
 async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean> {
@@ -963,7 +1015,11 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
       const opts = Array.from(select.options);
       const opt = opts.find((o) => o.value === strVal) || pickOption(opts, (o) => `${o.textContent || ""}`, strVal)
         || pickOption(opts, (o) => o.value, strVal);
-      if (!opt) return false;
+      if (!opt) {
+        const names = opts.map((o) => o.textContent?.trim() || o.value).filter(Boolean).slice(0, 25);
+        lastControlProblem = `no option "${strVal}" (options: ${names.join(", ")})`;
+        return false;
+      }
       setNativeReactValue(select, opt.value);
       return true;
     }
@@ -1101,7 +1157,13 @@ export async function showFormDropdown(command: string): Promise<string | null> 
   return await openListbox(target) ? `Opened ${name}.` : `I couldn't open ${name}.`;
 }
 
-export type DomFillReport = { filled: string[]; missed: string[] };
+export type DomFillReport = { filled: string[]; missed: string[]; problems?: string[] };
+
+/** What the last fill of the visible form could not do, for the server's screen check. */
+let lastFillProblems: { at: number; problems: string[] } = { at: 0, problems: [] };
+export function recentFillProblems(sinceMs: number): string[] {
+  return lastFillProblems.at >= sinceMs ? [...lastFillProblems.problems] : [];
+}
 
 async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<DomFillReport> {
   const report: DomFillReport = { filled: [], missed: [] };
@@ -1114,6 +1176,8 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
     const match = findControlForKey(rawKey, controls, used);
     if (!match) {
       report.missed.push(rawKey);
+      const names = [...new Set(controls.map(cleanElementLabel).filter(Boolean))].slice(0, 20);
+      (report.problems ||= []).push(`${rawKey}: no such field on this form (fields: ${names.join(", ")})`);
       continue;
     }
     used.add(match);
@@ -1125,17 +1189,20 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
       if (!check.ok) {
         reportRejectedValue(check.reason);
         report.missed.push(rawKey);
+        (report.problems ||= []).push(`${cleanElementLabel(match) || rawKey}: ${check.reason}`);
         continue;
       }
       value = check.value;
     }
     let ok = false;
+    lastControlProblem = "";
     try {
       ok = await operateControl(match, value);
     } catch {
       ok = false;
     }
     (ok ? report.filled : report.missed).push(rawKey);
+    if (!ok) (report.problems ||= []).push(`${cleanElementLabel(match) || rawKey}: ${lastControlProblem || "could not be set"}`);
   }
   if (report.filled.length || report.missed.length) console.info("[VEDA-DOM-FILL]", report);
   return report;
@@ -1158,7 +1225,11 @@ function fillVisibleDomForm(fields: Record<string, unknown>, retryMissed = false
       await sleep(180);
       if (location !== window.location.href) return report;
       const retry = await fillVisibleDomFormNow(Object.fromEntries(report.missed.map((key) => [key, fields[key]])));
-      return { filled: [...report.filled, ...retry.filled], missed: retry.missed };
+      return { filled: [...report.filled, ...retry.filled], missed: retry.missed, problems: retry.problems };
+    })
+    .then((report) => {
+      lastFillProblems = { at: Date.now(), problems: report.problems || [] };
+      return report;
     });
   _domFillChain = run;
   return run;
