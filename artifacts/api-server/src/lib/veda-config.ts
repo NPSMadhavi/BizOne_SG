@@ -12,7 +12,6 @@ export type VedaRuntimeConfig = {
     defaultTimeoutMs?: number;
     minTimeoutMs?: number;
     maxTimeoutMs?: number;
-    chatPath?: string;
   };
   gateway?: {
     chatTimeoutMs?: number;

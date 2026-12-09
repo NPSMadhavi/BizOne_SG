@@ -6,8 +6,7 @@
   "engine": {
     "defaultTimeoutMs": 60000,
     "minTimeoutMs": 5000,
-    "maxTimeoutMs": 180000,
-    "chatPath": "/api/v1/agent/run"
+    "maxTimeoutMs": 180000
   },
   "gateway": {
     "chatTimeoutMs": 180000,
