@@ -55,6 +55,8 @@ import {
   claimsChange,
   promisesAction,
   actNowMessage,
+  BrainTurnSuperseded,
+  claimBrainTurn,
   driveBrainTurn,
   savePendingBrainRun,
   takePendingBrainRun,
@@ -2268,6 +2270,10 @@ const _recentChatUtterances = new Map<string, number>();
 
 router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
+  // Old panels send a "ping" to warm the model when they open. It is not a request from the user:
+  // running it made a full turn on the one model, which threw away the user's cached prompt and
+  // queued beside (or, one turn at a time, replaced) their real command.
+  if (req.body?.warm === true) { res.status(204).end(); return; }
 
   const { messages, memory, currentPath, selectedCompanyId, formContext, screenContext, formSnapshot, agentSessionId, requestId: bodyRequestId } = req.body;
   const pageCatalog = sanitizePageCatalog(req.body?.pageCatalog);
@@ -2511,6 +2517,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const sessionId = engineSessionId(companyId, userId, agentSessionId);
         const owner = brainOwner(companyId, userId);
         const pending = takePendingBrainRun(req.session, owner);
+        // One turn at a time per user: a newer message (or the browser leaving) stops this one from
+        // running tools or asking the engine for more. Two at once on one model slow both badly.
+        const turnIsNewest = claimBrainTurn(owner);
+        let browserLeft = false;
+        res.on("close", () => { if (!res.writableEnded) browserLeft = true; });
+        const isCurrent = () => turnIsNewest() && !browserLeft;
         // Set when a tool that acts (changes data or the screen, not a read or memory) succeeded this turn.
         let changedData = false;
         try {
@@ -2519,6 +2531,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             message: turnMessage,
             pending: turnPending,
             requestId: turnRequestId,
+            isCurrent,
             start: () => createAgentRun({
               owner,
               message: turnMessage,
@@ -2631,6 +2644,15 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           res.end();
           return;
         } catch (brainErr: any) {
+          if (brainErr instanceof BrainTurnSuperseded) {
+            // The user has moved on; the newer turn answers. Nothing to say here, and no fallback.
+            req.log?.info?.({ requestId, browserLeft }, "[veda-brain] turn superseded");
+            if (!browserLeft) res.write(`data: ${JSON.stringify({ type: "superseded", turnId })}\n\n`);
+            await orch.finish("", orch.run.toolsUsed);
+            emitDoneOnce();
+            if (!res.writableEnded) res.end();
+            return;
+          }
           if (pending) savePendingBrainRun(req.session, pending); // keep their pause; the engine may come back
           req.log?.warn?.({ err: brainErr?.message, code: brainErr?.code, requestId }, "[veda-brain] failed");
           if (executedAnyTool) {

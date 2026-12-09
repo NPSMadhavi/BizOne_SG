@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { AgentEngineError, AgentRunConflict, type AgentRunView } from "../agent-engine-client.ts";
 import {
+  BrainTurnSuperseded,
   brainOwner,
+  claimBrainTurn,
   brainTools,
   driveBrainTurn,
   savePendingBrainRun,
@@ -148,6 +150,38 @@ async function main() {
     const nudge = actNowMessage("open project", "I will navigate to the Projects section for you.");
     assert.ok(nudge.startsWith("open project"));
     assert.ok(nudge.includes("called no tool"));
+  }
+  // One turn at a time per user: a newer turn takes over; the older one runs no tool and asks the
+  // engine for nothing more (two turns at once on one model make both several times slower).
+  {
+    const isCurrent = claimBrainTurn(OWNER);
+    const executed: string[] = [];
+    let continued = 0;
+    const older = driveBrainTurn({
+      owner: OWNER, message: "open payroll", pending: null, requestId: "old", isCurrent,
+      start: async () => {
+        claimBrainTurn(OWNER); // a newer message arrives while the engine is thinking
+        return view({ status: "awaiting_tool_execution", pending_id: "p1", tool_calls: [{ id: "c1", name: "navigateTo", arguments: { key: "payroll" } }] });
+      },
+      execute: async (call) => { executed.push(call.name); return { ok: true, content: {} }; },
+      continueRun: async () => { continued++; return view({ status: "completed", response: "x" }); },
+    });
+    await assert.rejects(older, BrainTurnSuperseded);
+    assert.deepEqual(executed, []);
+    assert.equal(continued, 0);
+
+    // The newest turn runs normally; another user is not affected.
+    const mine = claimBrainTurn(OWNER);
+    const other = claimBrainTurn(brainOwner(1, 8));
+    assert.equal(mine(), true);
+    assert.equal(other(), true);
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "open payroll", pending: null, requestId: "new", isCurrent: mine,
+      start: async () => view({ status: "awaiting_tool_execution", pending_id: "p1", tool_calls: [{ id: "c1", name: "navigateTo", arguments: {} }] }),
+      execute: async () => ({ ok: true, content: {} }),
+      continueRun: async () => view({ status: "completed", response: "Opened Payroll." }),
+    });
+    assert.equal(out.text, "Opened Payroll.");
   }
   console.log("veda-brain tests passed");
 }

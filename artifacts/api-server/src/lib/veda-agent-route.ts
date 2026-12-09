@@ -34,5 +34,19 @@ export function engineHistoryFromMessages(
       break;
     }
   }
-  return withoutLatestUser.slice(-Math.max(2, cap));
+  return stableTail(withoutLatestUser, Math.max(2, cap));
+}
+
+/**
+ * The recent part of a conversation that only ever grows at its end between turns. The model
+ * server reuses what it has already read only when the new prompt starts exactly like the last
+ * one; a "last 12" window drops the oldest message on every turn, so every turn was read again
+ * from the tools on (13–14 s on the 27B instead of 1–3 s). Here the start moves forward `cap`
+ * messages at a time: between `cap` and `2*cap - 1` messages are kept, and the prompt keeps its
+ * start for `cap / 2` turns at a stretch. The engine applies the same rule.
+ */
+export function stableTail<T>(items: T[], cap: number): T[] {
+  if (items.length <= cap) return items;
+  const start = Math.floor((items.length - cap) / cap) * cap;
+  return items.slice(start);
 }

@@ -1199,22 +1199,8 @@ export async function warmVoiceServices(opts?: { wakeGreeting?: string }): Promi
   try {
     out.wakeGreeting = await prepareWakeGreeting(opts?.wakeGreeting || _wakeGreetingPhrase);
   } catch { /* ignore */ }
-  // Tiny LLM warm (non-streaming short chat) — soft fail
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 8000);
-    await fetch(`${BASE}/api/agent/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({
-        messages: [{ role: "user", content: "ping" }],
-        warm: true,
-      }),
-      signal: ctrl.signal,
-    }).catch(() => null);
-    clearTimeout(t);
-  } catch { /* ignore */ }
+  // No model warm-up: the model server keeps the model loaded, and a "ping" turn only pushed the
+  // user's cached prompt out and queued next to their first real command (13–28 s turns).
   voiceTimelineMark("warmup_done", out);
   return out;
 }

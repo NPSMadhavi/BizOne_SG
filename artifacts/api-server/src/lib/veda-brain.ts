@@ -111,6 +111,28 @@ export type BrainOutcome =
 
 type ContinueFn = typeof continueAgentRun;
 
+/** A newer turn from the same user took over (or their browser left): this one stops quietly. */
+export class BrainTurnSuperseded extends Error {
+  constructor() {
+    super("superseded by a newer turn");
+    this.name = "BrainTurnSuperseded";
+  }
+}
+
+/**
+ * One turn at a time per user. Two turns at once (her own voice heard as a second command, a
+ * double send) take turns on the one model and each throws away what the other had ready, so
+ * both become several times slower. The newest turn wins; an older one, still running, asks the
+ * engine for nothing more.
+ */
+const CURRENT_TURN = new Map<string, symbol>();
+
+export function claimBrainTurn(owner: string): () => boolean {
+  const mine = Symbol(owner);
+  CURRENT_TURN.set(owner, mine);
+  return () => CURRENT_TURN.get(owner) === mine;
+}
+
 /**
  * One chat turn: continue the user's paused run with what they just said, or
  * start a new one; execute every tool the engine asks for; stop when the run
@@ -125,8 +147,13 @@ export async function driveBrainTurn(input: {
   execute: BrainExecutor;
   maxRounds?: number;
   continueRun?: ContinueFn;
+  /** False once a newer turn took over: then no tool runs and the engine is asked for nothing more. */
+  isCurrent?: () => boolean;
 }): Promise<BrainOutcome> {
   const cont = input.continueRun ?? continueAgentRun;
+  const stillMine = () => {
+    if (input.isCurrent && !input.isCurrent()) throw new BrainTurnSuperseded();
+  };
   let view: AgentRunView;
   if (input.pending) {
     try {
@@ -149,6 +176,7 @@ export async function driveBrainTurn(input: {
   for (let round = 0; view.status === "awaiting_tool_execution" && round < maxRounds; round++) {
     const results: Array<{ id: string; ok: boolean; content: unknown }> = [];
     for (const call of view.tool_calls || []) {
+      stillMine(); // the user has moved on: do not act on the screen or the data for an old request
       let out: { ok: boolean; content: unknown };
       try {
         out = await input.execute({
@@ -159,6 +187,7 @@ export async function driveBrainTurn(input: {
       }
       results.push({ id: call.id, ...out });
     }
+    stillMine();
     try {
       view = await cont(view.run_id, {
         owner: input.owner, pendingId: String(view.pending_id), toolResults: results, requestId: input.requestId,

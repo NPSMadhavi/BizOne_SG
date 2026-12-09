@@ -1737,7 +1737,7 @@ async function streamChat(
   onUiEvent?: (ev: { type: string; direction?: string; path?: string; entity?: string; label?: string }) => void,
   onRecordEvent?: (ev: { type: string; entity?: string; matches?: any[]; record?: any; id?: number; mode?: VedaRecordMode; name?: string; path?: string; label?: string }) => void,
   onOrchEvent?: (ev: { type: string; [k: string]: unknown }) => void,
-) {
+): Promise<"superseded" | void> {
   const formSnapshot = typeof document !== "undefined" ? collectFormSnapshot(currentPath || undefined) : null;
   const fields = formSnapshot?.fields?.length
     ? formSnapshot.fields
@@ -1802,6 +1802,8 @@ async function streamChat(
           refreshIfSubmitted();
           return;
         }
+        // A newer message from this user took over on the server: this turn ends with no reply.
+        if (ev.type === "superseded") { refreshIfSubmitted(); return "superseded"; }
         if (ev.type === "text" && ev.content) onText(ev.content);
         if (ev.type === "tool_call" && ev.name) {
           onTool(ev.name);
@@ -3768,7 +3770,7 @@ export function AgentPanel() {
       // The user's words go to the model unchanged; form rules live in config/veda/engine-guidance.md.
       const userContent = answerText;
       console.info("[VEDA-DEBUG][LLM-REQ]", { path: fromVoice ? "mic_voice" : "typed_chat", agentPath, userContent, historyLen: history.length });
-      await streamChat(
+      const streamStatus = await streamChat(
         [...history, { role: "user", content: userContent }],
         memory,
         chunk => {
@@ -3812,7 +3814,10 @@ export function AgentPanel() {
           }
         },
       );
-      if (!full.trim()) {
+      if (!full.trim() && (streamStatus === "superseded" || !_responseGen.isCurrent(genId))) {
+        // A newer turn took over (the user spoke again): it answers; this one leaves no bubble behind.
+        setMessages(p => p.filter(m => m.id !== aid));
+      } else if (!full.trim()) {
         // No words came back from the model: say so plainly; never guess a form to open instead.
         console.warn("[VEDA-DEBUG][FALLBACK] send() empty reply:", { fromVoice, answerText });
         const msg = AI_UNREACHABLE;
