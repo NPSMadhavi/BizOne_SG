@@ -192,6 +192,12 @@ async function assistantNameFor(companyId: number): Promise<string> {
   try { return (await getCompanyAssistant(companyId)).agentName || "Veda"; } catch { return "Veda"; }
 }
 
+/** Same screen: same path, ignoring query string, trailing slash and case. */
+function samePagePath(a: unknown, b: unknown): boolean {
+  const norm = (p: unknown) => String(p ?? "").split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase() || "/";
+  return typeof a === "string" && a.startsWith("/") && norm(a) === norm(b);
+}
+
 async function executeTool(
   name: string,
   args: any,
@@ -205,6 +211,20 @@ async function executeTool(
 
   if (looksLikeTimesheetsRequest(name, args, currentPath)) {
     return { error: TIMESHEETS_UNAVAILABLE, denied: true, reason: "timesheets_local_only" };
+  }
+
+  // "Open X" while the user is already on X: nothing to open. Say so, as a person would,
+  // instead of reloading the page and announcing it again.
+  if (name === "navigateTo" && currentPath && !args?.__checkedSamePage) {
+    const result = await executeTool(name, { ...(args || {}), __checkedSamePage: true }, companyId, userId, auth, currentPath);
+    if (result?._navigate && !result.prefill && samePagePath(result.path, currentPath)) {
+      return {
+        alreadyThere: true,
+        path: result.path,
+        note: "The user is already on this page, so nothing was opened. Tell them briefly that they are already here and ask what they want to do on it.",
+      };
+    }
+    return result;
   }
 
   // Projects > Organizations & Sites (company-scoped; access already checked above)
