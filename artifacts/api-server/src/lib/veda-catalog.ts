@@ -558,12 +558,13 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "pageAction",
-      description: "Use the current page's own Export, Import or Print feature: 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. Presses the page's button (and the format, when a menu offers several). Import opens the page's import window; the person then picks the file themselves. If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
+      description: "Use the current page's own Export, Import or Print feature: 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. Presses the page's button (and the format, when a menu offers several). Import opens the page's import window; the person then picks the file themselves. With source 'sample' ('import sample employees', 'use the sample CSV') the page's built-in sample file is loaded into the import preview instead, with no file window (the Employees page has one); then press 'Import (N)' with clickUiControl to add the rows. If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["export", "import", "print"] },
           format: { type: "string", enum: ["excel", "csv", "pdf"], description: "For export: the file type asked for, if any." },
+          source: { type: "string", enum: ["file", "sample"], description: "For import: \"sample\" loads the page's built-in sample file (when the user asks for sample / demo / test data); otherwise the person picks a file." },
           summary: { type: "string", description: "Optional one-line summary, e.g. 'Exporting stock items to Excel'" },
         },
         required: ["action"],

@@ -2167,7 +2167,7 @@ async function streamChat(
         }
         if (ev.type === "page_action" && ev.action) {
           // The page's own Export / Import / Print button; the server waits for what really happened.
-          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined)
+          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined, ev.source === "sample" ? "sample" : undefined)
             .then((r) => postVedaUiAck({ action: "page_action", ok: r.ok, detail: r, at: Date.now() }))
             .catch(() => postVedaUiAck({ action: "page_action", ok: false, detail: { clicked: [], note: "The page action failed in the browser." }, at: Date.now() }));
         }

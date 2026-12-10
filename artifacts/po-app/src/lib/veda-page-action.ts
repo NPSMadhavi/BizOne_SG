@@ -7,6 +7,30 @@ import { noteFilePickerOpened } from "./veda-voice-text";
 
 export type PageActionKind = "export" | "import" | "print";
 export type PageActionFormat = "excel" | "csv" | "pdf";
+/** Where an import's rows come from: the computer's file window, or the page's built-in sample. */
+export type PageActionSource = "file" | "sample";
+
+/** A page's built-in sample import: loads the sample into its import preview. */
+export type SampleImportResult = { ok: boolean; rows: number; label: string; note?: string };
+type SampleImportHandler = () => Promise<SampleImportResult>;
+let _sampleImport: SampleImportHandler | null = null;
+
+/** The mounted page offers a built-in sample import. Returns the unregister function. */
+export function registerSampleImport(handler: SampleImportHandler): () => void {
+  _sampleImport = handler;
+  return () => { if (_sampleImport === handler) _sampleImport = null; };
+}
+
+export function hasSampleImport(): boolean {
+  return _sampleImport !== null;
+}
+
+/** What the assistant is told after a sample import (pure, for tests). */
+export function sampleImportNote(r: SampleImportResult): string {
+  if (!r.ok) return r.note || "The sample file could not be loaded into the import preview.";
+  return `Loaded the built-in ${r.label} (${r.rows} rows) into the import preview; no file window was opened and nothing is saved yet. `
+    + `To add them, press "Import (${r.rows})" with clickUiControl (ask first unless save access is on).`;
+}
 
 export type PageActionResult = {
   ok: boolean;
@@ -103,7 +127,18 @@ function press(el: HTMLElement): void {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function runPageAction(action: PageActionKind, format?: PageActionFormat): Promise<PageActionResult> {
+export async function runPageAction(action: PageActionKind, format?: PageActionFormat, source?: PageActionSource): Promise<PageActionResult> {
+  if (action === "import" && source === "sample") {
+    if (!_sampleImport) {
+      return { ok: false, action, clicked: [], note: "This page has no built-in sample file. Open the Employees page (its Import offers a sample), or import a file the person picks." };
+    }
+    try {
+      const r = await _sampleImport();
+      return { ok: r.ok, action, clicked: r.ok ? ["Use Sample Employee CSV"] : [], note: sampleImportNote(r) };
+    } catch {
+      return { ok: false, action, clicked: [], note: "The sample file could not be loaded into the import preview." };
+    }
+  }
   const controls = pageControls();
   const i = choosePageControl(action, format, controls.map((c) => c.label));
   if (i < 0) {

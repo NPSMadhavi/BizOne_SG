@@ -927,11 +927,17 @@ async function executeTool(
       const format = ["excel", "csv", "pdf"].includes(String(args.format || "").toLowerCase()) ? String(args.format).toLowerCase() : undefined;
       // Only what the user asked now: not again for an e-mail request, not twice in a row.
       const owner = brainOwner(companyId, userId);
-      const check = checkPageAction(owner, action, format, String(currentPath || ""), turn?.userText?.() || "");
+      // Import from the page's built-in sample file: no file window opens.
+      const source = action === "import" && String(args.source || "").toLowerCase() === "sample" ? "sample" : undefined;
+      const kind = source ? `${action}:${source}` : action;
+      const check = checkPageAction(owner, kind, format, String(currentPath || ""), turn?.userText?.() || "");
       if (!check.ok) return { error: check.error, notRun: true, note: check.note };
-      notePageAction(owner, action, format, String(currentPath || ""));
-      if (action === "import") noteFileWindow(owner);
-      return { _pageAction: true, action, format, summary: args.summary || `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}` };
+      notePageAction(owner, kind, format, String(currentPath || ""));
+      if (action === "import" && !source) noteFileWindow(owner);
+      return {
+        _pageAction: true, action, format, ...(source ? { source } : {}),
+        summary: args.summary || (source ? "Loading the sample file into the import preview" : `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}`),
+      };
     }
 
     case "clickControl":
@@ -2316,7 +2322,7 @@ async function emitExecutedTool(
 
   if (toolResult && toolResult._pageAction) {
     // The browser presses the page's own Export / Import / Print button and reports what it did.
-    res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null, source: toolResult.source || null })}\n\n`);
     const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: 4000 }) : null;
     const detail = (ack?.detail || {}) as Record<string, unknown>;
     toolResult = ack
@@ -2324,6 +2330,7 @@ async function emitExecutedTool(
         ok: ack.ok,
         action: toolResult.action,
         ...(toolResult.format ? { format: toolResult.format } : {}),
+        ...(toolResult.source ? { source: toolResult.source } : {}),
         pressed: Array.isArray(detail.clicked) ? detail.clicked : [],
         ...(Array.isArray(detail.available) ? { buttonsOnThisPage: detail.available } : {}),
         note: String(detail.note || ""),
