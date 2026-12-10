@@ -58,6 +58,7 @@ import {
   isWakeOnlyUtterance,
   overlapsSpokenText,
 } from "@/lib/veda-echo-guard";
+import { isDuplicateNotice, lateTurnEventAllowed } from "@/lib/veda-turn-guard";
 
 installVoiceTimelineGlobals();
 // Any file window (Upload Statement, Import…) arms the "open = pick the file yourself" answer;
@@ -635,6 +636,15 @@ function hasUnsavedFormChanges(): boolean {
   });
 }
 
+
+/** Developer mode (localStorage vedaDebug = "1" or window.__VEDA_DEBUG__): shows internals in chat. */
+function vedaDebugOn(): boolean {
+  try {
+    return Boolean((typeof window !== "undefined" && (window as any).__VEDA_DEBUG__) || localStorage.getItem("vedaDebug") === "1");
+  } catch {
+    return false;
+  }
+}
 
 function logNavTrace(payload: Record<string, unknown>) {
   try {
@@ -1713,6 +1723,8 @@ function listenForBargeIn(
         const raw = normalizeVoiceTranscript(text);
         // Her own reply coming back through the speaker is never an interruption.
         if (isLikelyEcho(raw, spokenNow())) return;
+        // Any line she said in the last seconds (a notice, the previous reply) coming back.
+        if (isRepeatOfRecentSpeech(raw) || isPieceOfRecentSpeech(raw)) return;
         // The end of their own request, heard again by a listener that just opened.
         if (!heard && opts?.ownCommand && repeatsOwnCommand(raw, opts.ownCommand)) return;
         const words = bargeInWords(raw, spokenNow());
@@ -3875,14 +3887,15 @@ export function AgentPanel() {
     const requested = path && normalizeNavPath(path);
     const normalized = resolveAccessiblePath(requested && matchesAppRoute(requested) ? requested : entry?.path || requested, hasModuleAccess);
     if (!matchesAppRoute(normalized)) {
-      setMessages(p => [...p, { id: `missing-page-${Date.now()}`, role: "assistant", content: "I couldn't find that page in BizOne.", complete: true }]);
+      const missing = "I couldn't find that page in BizOne.";
+      setMessages(p => isDuplicateNotice(p, missing) ? p : [...p, { id: `missing-page-${Date.now()}`, role: "assistant", content: missing, complete: true }]);
       return;
     }
     const access = checkPathAccess(normalized, hasModuleAccess);
     if (!access.allowed) {
       const deniedMsg = `You don't have access to ${access.label || "that module"}.`;
       logNavTrace({ resolver: "denied", key, targetPath: normalized });
-      setMessages(p => [...p, { id: `denied-${Date.now()}`, role: "assistant", content: deniedMsg, complete: true }]);
+      setMessages(p => isDuplicateNotice(p, deniedMsg) ? p : [...p, { id: `denied-${Date.now()}`, role: "assistant", content: deniedMsg, complete: true }]);
       return;
     }
     unlockVedaModules();
@@ -4153,6 +4166,9 @@ export function AgentPanel() {
     // Voice turns: the user may talk over her while she is still working, not only while she speaks.
     if (fromVoice) speaker?.listenNow();
     let full = "";
+    // This turn's own abort signal: a newer turn replaces abortRef, so check this one.
+    const turnSignal = abortRef.current.signal;
+    const turnLive = () => lateTurnEventAllowed({ current: _responseGen.isCurrent(genId), aborted: turnSignal.aborted });
     try {
       // The user's words go to the model unchanged; form rules live in config/veda/engine-guidance.md.
       const userContent = answerText;
@@ -4162,7 +4178,8 @@ export function AgentPanel() {
         [...history, { role: "user", content: userContent }],
         memory,
         chunk => {
-          if (!_responseGen.isCurrent(genId)) return;
+          // Interrupted or replaced: late chunks of this run are dropped.
+          if (!turnLive()) return;
           full += chunk;
           setMessages(p => p.map(m => m.id === aid ? { ...m, content: full } : m));
           speaker?.push(chunk);
@@ -4172,7 +4189,10 @@ export function AgentPanel() {
           setMessages(p => p.map(m => m.id === aid ? { ...m, toolCalls: [...(m.toolCalls ?? []), tool] } : m));
         },
         (path, prefill, reason) => {
-          if (!_responseGen.isCurrent(genId)) return;
+          if (!turnLive()) {
+            voiceTimelineMark("late_turn_event_dropped", { kind: "navigate", path: String(path || "").slice(0, 60) });
+            return;
+          }
           if (isGuidedCreatePath(path)) guidedFormPathRef.current = path;
           handleNavigate(path, prefill, reason);
         },
@@ -4204,7 +4224,7 @@ export function AgentPanel() {
       );
       // They cut in: hand their words on before this turn ends (the voice loop runs them next).
       if (speaker?.interrupting) await speaker.waitForInterrupt();
-      if (!full.trim() && (streamStatus === "superseded" || !_responseGen.isCurrent(genId))) {
+      if (!full.trim() && (streamStatus === "superseded" || !turnLive())) {
         // The user spoke again before she answered: the newer turn answers. This one stays as a quiet
         // "Interrupted" (and as the interrupted marker in the history, so its request is not lost).
         setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, interrupted: true, content: "" } : m));
@@ -4225,10 +4245,10 @@ export function AgentPanel() {
         else if (qt) { setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, docRef: { number: qt[1], path: "/quotations" } } : m)); appendMemory(`Created quotation ${qt[1]}`); }
         else {
           // Cut off after she had started answering: keep her words, marked as interrupted.
-          const cutOff = streamStatus === "superseded" || !_responseGen.isCurrent(genId);
+          const cutOff = streamStatus === "superseded" || !turnLive();
           setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, ...(cutOff ? { interrupted: true } : {}) } : m));
         }
-        if (shouldSpeak && !isSilentReply(full)) {
+        if (shouldSpeak && !isSilentReply(full) && turnLive()) {
           lastAssistantReplyRef.current = full;
           isSpeakingRef.current = true;
           const p = speaker ? speaker.flush() : speak(isGuidedCreatePath(agentPath) ? full.slice(0, 120) : full, abortRef.current?.signal);
@@ -4241,7 +4261,7 @@ export function AgentPanel() {
         }
       }
     } catch (e: any) {
-      if (e.name === "AbortError") {
+      if (e.name === "AbortError" || !turnLive()) {
         // Barge-in aborted the stream — keep whatever text we have and continue chat.
         // Their words are still being captured: wait for them (the voice loop takes them next).
         if (!(await speaker?.waitForInterrupt())) speaker?.stop();
@@ -4584,7 +4604,8 @@ export function AgentPanel() {
                     </span>
                   ))}
 
-                  {msg.planSteps && msg.planSteps.length > 0 && (
+                  {/* Plan and Verified are for developers (vedaDebug = 1); end users see only the reply and actions. */}
+                  {vedaDebugOn() && msg.planSteps && msg.planSteps.length > 0 && (
                     <div className="text-[11px] text-muted-foreground space-y-0.5 rounded-md border border-border px-2 py-1.5">
                       <div className="font-medium text-foreground">Plan</div>
                       {msg.planSteps.slice(0, 4).map((s) => (
@@ -4598,7 +4619,7 @@ export function AgentPanel() {
                       {msg.progressNote}
                     </span>
                   )}
-                  {msg.complete && msg.verifyClaim && (
+                  {vedaDebugOn() && msg.complete && msg.verifyClaim && (
                     <span className={cn(
                       "text-[11px] rounded-full px-2 py-0.5 border",
                       msg.verified

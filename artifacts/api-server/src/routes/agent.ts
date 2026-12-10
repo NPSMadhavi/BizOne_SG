@@ -89,7 +89,7 @@ import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
-import { asksPermissionToSave, hasSaveAccess, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
+import { hasSaveAccess, shouldSaveInsteadOfAsking, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
 import { interruptedContextLine } from "../lib/veda-interrupt.js";
 import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
 import { explainStop, isWhyQuestion, lastStopReason, saveStopReason, stopReasonFor, type StepResult } from "../lib/veda-stop-reason.js";
@@ -2947,7 +2947,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             outcome = await drive(doItNowMessage(yesTo), `${requestId}-yes`, null);
           }
           // "Shall I save it?" although the user said not to ask (save access is on): save, don't ask.
-          if (outcome.kind === "answer" && hasSaveAccess(owner) && asksPermissionToSave(outcome.text)) {
+          if (shouldSaveInsteadOfAsking(outcome, hasSaveAccess(owner))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked to save with save access on; saving");
             outcome = await drive(saveNowMessage(String(latestUserText)), `${requestId}-save`, null);
           }

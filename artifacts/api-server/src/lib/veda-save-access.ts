@@ -63,9 +63,25 @@ export function asksToSaveNow(text: string): boolean {
 /** The reply asks permission to save ("I've filled in Sample Construction — shall I save it?"). */
 export function asksPermissionToSave(reply: string): boolean {
   const t = String(reply || "");
-  return /\b(?:shall|should|can|may) i\b[^?]{0,80}\b(?:save|submit|post|create|add)\b[^?]*\?/i.test(t)
+  // Any "shall I save it / this … / the …", with or without a question mark.
+  return /\bshall i save (?:it|this|the)\b/i.test(t)
+    || /\b(?:shall|should|can|may) i\b[^?]{0,80}\b(?:save|submit|post|create|add)\b[^?]*\?/i.test(t)
     || /\b(?:do you )?want me to\b[^?]{0,80}\b(?:save|submit|post|create|add)\b[^?]*\?/i.test(t)
     || /\bready to (?:save|submit|post)\b[^?]*\?/i.test(t);
+}
+
+/**
+ * Save access is on and the reply only asks to save: send the model back to save instead. Covers
+ * a plain answer and a run paused for the user's input (the engine returns "Shall I save this
+ * warehouse?" as awaiting_input), not a tool waiting for approval.
+ */
+export function shouldSaveInsteadOfAsking(
+  outcome: { kind: string; status?: string; text?: string },
+  saveAccessOn: boolean,
+): boolean {
+  if (!saveAccessOn) return false;
+  if (!(outcome.kind === "answer" || outcome.status === "awaiting_input")) return false;
+  return asksPermissionToSave(String(outcome.text || ""));
 }
 
 /** Sent back to the model when it asked to save although the user said not to ask. */

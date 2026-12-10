@@ -61,7 +61,7 @@ console.log("veda-save-access phrases passed");
 assert.equal(saveAccessIntent("dont ask me shall i save this save it dont ask me i am giving acess for now"), "on");
 
 // "Shall I save it?" while save access is on is caught (the route then saves instead of asking).
-import { asksPermissionToSave, saveNowMessage } from "../veda-save-access.ts";
+import { asksPermissionToSave, saveNowMessage, shouldSaveInsteadOfAsking } from "../veda-save-access.ts";
 for (const ask of ["I've filled in Sample Construction. Shall I save it?", "Do you want me to save this project?",
   "Should I post the journal now?", "Ready to save?", "Want me to create the customer?"]) {
   assert.equal(asksPermissionToSave(ask), true, ask);
@@ -70,4 +70,17 @@ for (const no of ["Saved Sample Construction.", "Which customer should this be f
   assert.equal(asksPermissionToSave(no), false, no);
 }
 assert.match(saveNowMessage("fill all modules"), /submitCurrentForm/);
+// Any "Shall I save it / this … / the …" phrasing (the warehouse trace).
+for (const ask of ["All fields are filled in. Shall I save this warehouse?", "Shall I save this invoice?",
+  "Shall I save the record?", "Shall I save it?", "Shall I save this warehouse."]) {
+  assert.equal(asksPermissionToSave(ask), true, ask);
+}
+// The route saves instead of asking for a plain answer and for a run paused for input…
+const ask = "All fields are filled in. Shall I save this warehouse?";
+assert.equal(shouldSaveInsteadOfAsking({ kind: "answer", status: "completed", text: ask }, true), true);
+assert.equal(shouldSaveInsteadOfAsking({ kind: "ask", status: "awaiting_input", text: ask }, true), true);
+// …not with save access off, not for a tool waiting for approval, not for other questions.
+assert.equal(shouldSaveInsteadOfAsking({ kind: "answer", status: "completed", text: ask }, false), false);
+assert.equal(shouldSaveInsteadOfAsking({ kind: "ask", status: "awaiting_approval", text: ask }, true), false);
+assert.equal(shouldSaveInsteadOfAsking({ kind: "ask", status: "awaiting_input", text: "What is the warehouse code?" }, true), false);
 console.log("veda-save-access re-drive passed");
