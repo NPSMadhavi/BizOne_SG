@@ -30,4 +30,32 @@ block("The total is S$1,316.00.");
 // No amount at all: left alone.
 pass("I found 3 air conditioners.");
 
+// A filled form read back: phone numbers, dates, emails and ids are not amounts. The salary
+// figures pass when they are on the live screen (the grounding includes the screen state).
+const { maskNonAmounts } = await import("./veda-metric-answer.ts");
+const screen = JSON.stringify({ ok: true, fields: [
+  { name: "employeeId", value: "EMP3" }, { name: "phone", value: "+65 91234556" },
+  { name: "dateOfBirth", value: "1992-05-15" }, { name: "monthlySalary", value: "6500" },
+  { name: "annualSalary", value: "78000.00" }, { name: "employeeType", value: null },
+] });
+const readBack = "Here is the form: Employee ID: EMP3, Name: Priya Sharma, Email: priya.sharma@example.com, "
+  + "Phone: +65 9123 4556, Date of Birth: 15/05/1992 (15 May 1992), Joining Date: 10/12/2026, "
+  + "Monthly Salary: 6,500, Annual Salary: 78,000.00. Still blank: Employee Type, FIN, FIN Expiry.";
+assert.equal(guardModelText(readBack, `2026-12-10 ${screen}`), readBack);
+// Without the screen the salary figures are unverified: still refused.
+assert.equal(guardModelText(readBack, "2026-12-10"), unavailable);
+// A salary not on the screen is refused.
+assert.equal(guardModelText("Monthly Salary: 9,900", `2026-12-10 ${screen}`), unavailable);
+// What is masked, and what is not.
+const masked = maskNonAmounts(readBack);
+for (const gone of ["EMP3", "9123 4556", "15/05/1992", "15 May 1992", "10/12/2026", "priya.sharma@example.com"]) {
+  assert.ok(!masked.includes(gone), gone);
+}
+assert.ok(masked.includes("6,500") && masked.includes("78,000.00"));
+assert.ok(maskNonAmounts("Salary SGD6500").includes("6500"));
+assert.ok(maskNonAmounts("Paid S$450 on 3 March 2026").includes("450"));
+assert.ok(!maskNonAmounts("Paid S$450 on 3 March 2026").includes("2026"));
+assert.ok(!maskNonAmounts("FIN S1234567A").includes("1234567"));
+assert.ok(!maskNonAmounts("mobile: 9123 4556").includes("4556"));
+
 console.log("veda-metric-answer tests passed");

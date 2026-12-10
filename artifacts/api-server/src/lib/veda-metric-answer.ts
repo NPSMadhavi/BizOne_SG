@@ -135,8 +135,29 @@ const MONEY_BEFORE = /(?:\b(?:SGD|USD|INR|MYR|EUR|GBP)|[$€£₹])\s*-?$/i;
  * 100 and over. List numbering ("1. FA-0013"), counts ("3 assets"), days and tag digits are not:
  * they need not appear in the tool results, and checking them blocked correct answers.
  */
+const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+/**
+ * Blank out what holds digits but is never an amount: emails, phone numbers, dates, codes and
+ * ids (EMP3, Asset-15, INV-2026001, S1234567A). A form read-back ("Phone +65 9123 4556, born
+ * 15 May 1992, Monthly Salary 6500") was refused because the phone and the year counted as
+ * unchecked amounts. Real amounts (after a currency, with decimals, salaries) are still checked.
+ */
+export function maskNonAmounts(text:string) {
+  const blank = (m:string) => " ".repeat(m.length);
+  return String(text || "")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, blank)
+    .replace(/\+\s?\d{1,3}[\s-]*\(?\d[\d\s()-]{5,}\d/g, blank)
+    .replace(/\b(?:phone|mobile|tel(?:ephone)?|contact(?:\s+(?:no|number))?|whatsapp|fax)\b[^\d\n]{0,20}[\d][\d\s()-]{5,}\d/gi, blank)
+    .replace(/\b\d{1,4}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/g, blank)
+    .replace(new RegExp(`\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}\\.?,?\\s+\\d{4}\\b`, "gi"), blank)
+    .replace(new RegExp(`\\b${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`, "gi"), blank)
+    .replace(new RegExp(`\\b${MONTH}\\.?\\s+\\d{4}\\b`, "gi"), blank)
+    .replace(/\b[STFGM]\d{7}[A-Z]\b/gi, blank)
+    .replace(/\b(?!(?:SGD|USD|INR|MYR|EUR|GBP|RM|S)\s?\d)[A-Za-z]{1,10}[-_]?\d+[A-Za-z]?\b/gi, blank);
+}
+
 function amountsIn(text:string) {
-  const body = text.replace(/^\s*(?:[-*•]\s*)?\d{1,3}[.)]\s+/gm, "");
+  const body = maskNonAmounts(text).replace(/^\s*(?:[-*•]\s*)?\d{1,3}[.)]\s+/gm, "");
   const out:number[] = [];
   for (const m of body.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
     const raw = m[0];

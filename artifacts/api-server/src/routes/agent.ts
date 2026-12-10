@@ -91,7 +91,7 @@ import { listConversation, saveConversationMessages } from "../lib/veda-conversa
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
 import { normalizeDateArgs } from "../lib/veda-date-args.js";
-import { asksFormCompleteness, checkFormFirstMessage, readLiveScreen } from "../lib/veda-form-question.js";
+import { asksAboutLiveForm, checkFormFirstMessage, readLiveScreen } from "../lib/veda-form-question.js";
 import { hasSaveAccess, shouldSaveInsteadOfAsking, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
 import { interruptedContextLine } from "../lib/veda-interrupt.js";
 import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
@@ -2784,8 +2784,23 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     ...recentTurns,
   ];
 
+  // What the reply's amounts may come from: today, the conversation, this turn's tool results, and
+  // the live screen (the open form's values). Without the screen, reading a filled form back
+  // ("Monthly Salary 6500, Annual Salary 78000.00") was refused as made-up amounts.
+  const screenGrounding = () => {
+    try { return JSON.stringify(screenState()); } catch { return ""; }
+  };
   const grounding = () => [today, ...recentTurns.map((m: any) => String(m?.content ?? "")),
-    ...chatMessages.filter(m => m.role === "tool").map(m => String(m.content ?? ""))].join(" ");
+    ...chatMessages.filter(m => m.role === "tool").map(m => String(m.content ?? "")),
+    screenGrounding()].join(" ");
+  // The amount check, logged when it refuses a reply (so a wrong refusal can be traced).
+  const guardReply = (text: string) => {
+    const out = guardModelText(text, grounding());
+    if (out === unavailable && text && text !== unavailable) {
+      req.log?.warn?.({ text: text.slice(0, 200) }, "[veda] reply refused: an amount is not in the tool results or on screen");
+    }
+    return out;
+  };
   let executedAnyTool = false;
   let emittedText = false;
   let spokenForMemory = "";
@@ -2946,7 +2961,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             },
           });
           // "Have I filled all the necessary details?": only the live form can answer that.
-          const formQuestion = asksFormCompleteness(String(latestUserText));
+          const formQuestion = asksAboutLiveForm(String(latestUserText));
           let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : String(latestUserText), requestId, pending);
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
@@ -2978,7 +2993,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking
             ? sanitizeSpokenReply(outcome.text)
-            : guardModelText(sanitizeSpokenReply(outcome.text), grounding()) || (executedAnyTool ? brainMessage("doneFallback") : "");
+            : guardReply(sanitizeSpokenReply(outcome.text)) || (executedAnyTool ? brainMessage("doneFallback") : "");
           // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
           const notChanged = brainMessage("notChanged");
           if (text && notChanged && !changedData && promisesAction(text)) {
@@ -3040,7 +3055,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
-        const spoken = guardModelText(sanitizeSpokenReply(rawSpoken), grounding());
+        const spoken = guardReply(sanitizeSpokenReply(rawSpoken));
         if (process.env.VEDA_DEBUG === "1") {
           console.info("[VEDA-TRACE]", { toolCalls: toolCalls.map(t => t.function.name), spoken });
         }
@@ -3131,7 +3146,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
         const calls = toolCalls.filter(Boolean);
         if (calls.length === 0) {
-          if (fullContent) return sendAnswer(guardModelText(fullContent, grounding()), toolsForMemory);
+          if (fullContent) return sendAnswer(guardReply(fullContent), toolsForMemory);
           break;
         }
 
