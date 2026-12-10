@@ -39,6 +39,9 @@ const CLAIMS_CHANGE = new RegExp([
   // Doing it now: "Sending INV11 to … now", "I'm saving the invoice". Only at the start of a
   // sentence or after "I'm", so "before sending it, please confirm" is not a claim.
   String.raw`(?:^|[.!?]\s+|\bi(?:'m|\s+am)\s+)(?:now\s+)?(?:sending|emailing|saving|submitting|posting|creating|updating|deleting|voiding|confirming|recording)\b`,
+  // Announced as done: "Saved! Priya is now in your employee list.", "Sent.", "All saved:".
+  String.raw`(?:^|[.!?]\s+)(?:all\s+|done[,!.]?\s+)?(?:saved|sent|created|posted|submitted|updated|deleted|emailed|added)\s*[!.](?!\d)`,
+  String.raw`\bis\s+now\s+(?:in|on|part\s+of)\s+(?:your|the)\b[^.!?]{0,40}\b(?:list|records?|register)\b`,
   // About to, as if it will happen without another step: "I'll send it now", "let me save it".
   String.raw`\b(?:i(?:'ll|\s+will|'m\s+going\s+to|\s+am\s+going\s+to)|let\s+me)\s+(?:now\s+)?(?:send|email|save|submit|post|create|update|delete|void|confirm|record)\b`,
 ].join("|"), "i");

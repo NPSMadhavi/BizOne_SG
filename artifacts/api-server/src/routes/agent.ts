@@ -102,7 +102,9 @@ import {
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
-import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage } from "../lib/veda-confirm-loop.js";
+import { emptyReplyText, honestReply, type TurnStep } from "../lib/veda-turn-reply.js";
+import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes } from "../lib/veda-confirm-loop.js";
+import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
 import { instantReply, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
@@ -2809,6 +2811,20 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     return out;
   };
   let executedAnyTool = false;
+  // Fallback gateway loop (engine off or failed): what its tools really did, for its last word.
+  const fallbackSteps: TurnStep[] = [];
+  const fallbackChanged = { screen: false, stored: false };
+  const noteFallbackStep = (name: string, result: unknown) => {
+    const sent = chatMessages[chatMessages.length - 1];
+    let content: unknown = sent?.role === "tool" ? sent.content : result;
+    if (typeof content === "string") { try { content = JSON.parse(content); } catch { /* keep text */ } }
+    const ok = toolSucceeded(result) && toolSucceeded(content);
+    const errOf = (v: any) => (v && typeof v === "object" ? String(v.error || v.message || "") : "");
+    fallbackSteps.push({ tool: name, ok, error: ok ? undefined : (errOf(result) || errOf(content) || undefined) });
+    if (ok && !READ_ONLY_TOOL_NAMES.has(name) && !isMemoryTool(name)) fallbackChanged.screen = true;
+    if (ok && !isReadOnlyTool(name) && !isMemoryTool(name)) fallbackChanged.stored = true;
+  };
+  const fallbackReply = (text: string) => honestReply(text, fallbackChanged, brainMessage("notChanged"));
   let emittedText = false;
   let spokenForMemory = "";
   const toolsForMemory: string[] = [];
@@ -2832,7 +2848,16 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const turnApproves = turnPreApproval(owner, String(latestUserText));
         // "yes" to Veda's own "Shall I send INV13, QT13, PO30 and DO10 …?": that is the approval. If the
         // engine asks it again this turn, the yes answers it (every item at once) instead of the user.
-        const yesTo = confirmedQuestion(messages, String(latestUserText));
+        // The items that question named (kept in the session too, in case the chat history lost it).
+        const sessionBatch = (req.session as any)?.vedaPendingBatch as PendingBatch | undefined;
+        let yesTo = confirmedQuestion(messages, String(latestUserText));
+        if (!yesTo && isPlainYes(String(latestUserText)) && batchStillPending(sessionBatch)) yesTo = sessionBatch.question;
+        const yesBatch: PendingBatch | null = yesTo
+          ? (pendingBatchFromQuestion(yesTo) || (batchStillPending(sessionBatch) ? sessionBatch : null))
+          : null;
+        if (yesTo && req.session) delete (req.session as any).vedaPendingBatch;
+        // This turn's tool calls, to see which of the approved items are done.
+        const batchCalls: BatchCall[] = [];
         // "Why?" / "what happened?" right after a request that stopped short: answer from what really
         // stopped it (kept below at the end of that turn), not from a fresh look at the screen.
         const stopped = isWhyQuestion(String(latestUserText)) ? lastStopReason(req.session) : null;
@@ -2959,6 +2984,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               if (ok && !READ_ONLY_TOOL_NAMES.has(call.name) && !isMemoryTool(call.name)) changedData = true;
               if (ok && !isReadOnlyTool(call.name) && !isMemoryTool(call.name)) changedStoredData = true;
               const errOf = (v: any) => (v && typeof v === "object" ? String(v.error || v.message || "") : "");
+              batchCalls.push({ name: call.name, args, result: content, ok });
               stepResults.push({
                 tool: call.name, ok,
                 error: ok ? undefined : (errOf(toolResult) || errOf(content) || undefined),
@@ -2990,6 +3016,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked again after the user's yes; acting on it");
             outcome = await drive(doItNowMessage(yesTo), `${requestId}-yes`, null);
           }
+          // The yes approved several items (INV13, QT13, PO30, DO10) and only some went out: finish
+          // the rest one after another, never ask again (at most twice more, then report as it is).
+          for (let pass = 0; yesBatch && pass < 2 && outcome.kind !== "ask"; pass++) {
+            const left = itemsLeft(yesBatch, batchCalls);
+            if (!left.length || left.length === yesBatch.items.length && !asksConfirmation(outcome.text) && !executedAnyTool) break;
+            req.log?.warn?.({ requestId, left }, "[veda-brain] approved items still not done; finishing them");
+            outcome = await drive(finishBatchMessage(yesBatch, left), `${requestId}-batch${pass}`, null);
+          }
           // "Shall I save it?" although the user said not to ask (save access is on): save, don't ask.
           if (shouldSaveInsteadOfAsking(outcome, hasSaveAccess(owner))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked to save with save access on; saving");
@@ -3000,7 +3034,15 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking
             ? sanitizeSpokenReply(outcome.text)
-            : guardReply(sanitizeSpokenReply(outcome.text)) || (executedAnyTool ? brainMessage("doneFallback") : "");
+            : guardReply(sanitizeSpokenReply(outcome.text)) || emptyReplyText(stepResults, brainMessage("doneFallback") || "Done.");
+          // "Shall I send INV13, QT13, PO30 and DO10 …?": keep the items, so the next "yes" does all of them.
+          {
+            const asked = asksConfirmation(text) ? pendingBatchFromQuestion(text) : null;
+            if (req.session) {
+              if (asked) (req.session as any).vedaPendingBatch = asked;
+              else if (!yesTo) delete (req.session as any).vedaPendingBatch;
+            }
+          }
           // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
           const notChanged = brainMessage("notChanged");
           if (text && notChanged && !changedData && promisesAction(text)) {
@@ -3067,14 +3109,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           console.info("[VEDA-TRACE]", { toolCalls: toolCalls.map(t => t.function.name), spoken });
         }
         if (toolCalls.length === 0) {
-          if (spoken) {
+          const said = fallbackReply(spoken);
+          const last = said || (!emittedText ? emptyReplyText(fallbackSteps) : "");
+          if (last) {
             emittedText = true;
-            spokenForMemory = spoken;
-            res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
-          } else if (executedAnyTool && !emittedText) {
-            emittedText = true;
-            spokenForMemory = "Done.";
-            res.write(`data: ${JSON.stringify({ type: "text", content: "Done." })}\n\n`);
+            spokenForMemory = last;
+            res.write(`data: ${JSON.stringify({ type: "text", content: last })}\n\n`);
           }
           break;
         }
@@ -3116,9 +3156,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           executedAnyTool = true;
           toolsForMemory.push(tc.function.name);
           noteTool(tc.function.name, safeArgs(tc), toolResult);
+          // The screen must show it (a save closes the form): same check as the engine path.
           await emitExecutedTool(res, tc, toolResult, chatMessages, {
             companyId, userId, sessionId: String(agentSessionId || ""),
-          });
+          }, { verifyScreen: true });
+          noteFallbackStep(tc.function.name, toolResult);
         }
       }
     } else {
@@ -3153,7 +3195,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
         const calls = toolCalls.filter(Boolean);
         if (calls.length === 0) {
-          if (fullContent) return sendAnswer(guardReply(fullContent), toolsForMemory);
+          if (fullContent) return sendAnswer(fallbackReply(guardReply(fullContent)), toolsForMemory);
           break;
         }
 
@@ -3168,9 +3210,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           }
           toolsForMemory.push(tc.function.name);
           noteTool(tc.function.name, safeArgs(tc), toolResult);
+          // The screen must show it (a save closes the form): same check as the engine path.
           await emitExecutedTool(res, tc, toolResult, chatMessages, {
             companyId, userId, sessionId: String(agentSessionId || ""),
-          });
+          }, { verifyScreen: true });
+          noteFallbackStep(tc.function.name, toolResult);
         }
       }
     }

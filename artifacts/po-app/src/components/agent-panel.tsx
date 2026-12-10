@@ -4320,9 +4320,24 @@ export function AgentPanel() {
         (dt, id, recipients, docNumber) => { void handleVedaEmail(dt, id, recipients, docNumber); },
         agentPath,
         selectedCompany?.id,
-        handleUiEvent,
-        (ev) => ev.type === "show" ? showOnScreen(ev, aid, fromVoice) : handleRecordEvent(ev, aid),
+        // Interrupted or replaced: a late page change, record view or status line of this run is
+        // dropped too (it used to open a page or add a bubble after "Interrupted").
         (ev) => {
+          if (!turnLive()) {
+            voiceTimelineMark("late_turn_event_dropped", { kind: `ui:${ev.type}` });
+            return;
+          }
+          return handleUiEvent(ev);
+        },
+        (ev) => {
+          if (!turnLive()) {
+            voiceTimelineMark("late_turn_event_dropped", { kind: `record:${ev.type}` });
+            return;
+          }
+          return ev.type === "show" ? showOnScreen(ev, aid, fromVoice) : handleRecordEvent(ev, aid);
+        },
+        (ev) => {
+          if (!turnLive()) return;
           if (ev.type === "plan" && Array.isArray(ev.steps)) {
             setMessages(p => p.map(m => m.id === aid ? { ...m, planSteps: ev.steps as Message["planSteps"] } : m));
           }
