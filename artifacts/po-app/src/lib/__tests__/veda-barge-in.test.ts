@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   BargeInGate, DEFAULT_BARGE_IN_VAD, evaluateBargeInFrame, newBargeInVadState,
   echoSimilarity, isLikelyEcho, worthInterruptingThinking, INTERRUPTED_MARKER, MIC_CONSTRAINTS,
+  sttCutAllowed, repeatsOwnCommand, isSilentReply, speakingWatchdogMs,
 } from "../veda-voice-engine.ts";
 
 // Mic stays open with the browser's echo cancellation, noise suppression and gain control.
@@ -83,4 +84,35 @@ for (const w of ["okay", "ok thanks", "hmm", "yes", "thank you", "alright"]) ass
 for (const w of ["stop", "wait", "cancel that", "actually open payroll", "open payroll instead", "no", "never mind"]) assert.equal(worthInterruptingThinking(w), true, w);
 
 assert.equal(INTERRUPTED_MARKER, "[Previous response interrupted by user]");
+
+// ── Sustained speech: 250 ms, and the first moments of playback are ignored ──
+assert.equal(DEFAULT_BARGE_IN_VAD.holdMs, 250);
+// A 150 ms click (speaker start-up transient, a cough) never counts.
+assert.deepEqual(feed([...frames(0, 800, 0.01), ...frames(800, 950, 0.2), ...frames(950, 1500, 0.01)]), []);
+// Loud output right as playback starts (inside the guard) never counts.
+assert.deepEqual(feed([...frames(0, DEFAULT_BARGE_IN_VAD.guardMs - 20, 0.3), ...frames(DEFAULT_BARGE_IN_VAD.guardMs, 900, 0.01)]), []);
+
+// Words only cut her off when the mic heard real speech (an onset) since the listener opened.
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 0, now: 3000, startedAt: 0 }), false, "words with no speech energy: echo or re-heard request");
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 2000, now: 3000, startedAt: 0 }), true);
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 500, now: 9000, startedAt: 0 }), false, "onset too old");
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 900, now: 1000, startedAt: 1000 - 300 }), false, "inside the opening guard");
+assert.equal(sttCutAllowed({ energyActive: false, lastOnsetAt: 0, now: 3000, startedAt: 0 }), true, "no Web Audio: words still count");
+assert.equal(sttCutAllowed({ energyActive: false, lastOnsetAt: 0, now: 200, startedAt: 0 }), false);
+
+// The user's own request heard again by the thinking-time listener is not an interruption.
+assert.equal(repeatsOwnCommand("open new project", "Open new project"), true);
+assert.equal(repeatsOwnCommand("hello", "hello hello"), true);
+assert.equal(repeatsOwnCommand("project", "open new project"), true);
+assert.equal(repeatsOwnCommand("cancel that", "open new project"), false);
+assert.equal(repeatsOwnCommand("open payroll instead", "open new project"), false);
+assert.equal(repeatsOwnCommand("anything", ""), false);
+
+// ── Speaking state safety ──
+for (const t of ["", "   ", "\n\t", null, undefined]) assert.equal(isSilentReply(t as any), true);
+assert.equal(isSilentReply("Done."), false);
+assert.equal(speakingWatchdogMs(""), 4000);
+assert.equal(speakingWatchdogMs("Done."), 4000);
+assert.ok(speakingWatchdogMs("x".repeat(200)) > speakingWatchdogMs("x".repeat(50)));
+assert.equal(speakingWatchdogMs("x".repeat(5000)), 60000);
 console.log("veda-barge-in tests passed");

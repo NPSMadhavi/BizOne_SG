@@ -89,6 +89,10 @@ import {
   evaluateBargeInFrame,
   newBargeInVadState,
   isLikelyEcho,
+  sttCutAllowed,
+  repeatsOwnCommand,
+  isSilentReply,
+  speakingWatchdogMs,
   worthInterruptingThinking,
   adaptiveEndpointMs,
   ENDPOINT_CUT_OFF_MS,
@@ -1176,6 +1180,8 @@ function createSentenceSpeaker(
   // Called the moment the user is confirmed talking over her (before their sentence is finished):
   // the turn stops its request at once so nothing more runs on the server for it.
   onCut?: () => void,
+  // The request this reply answers (filtered out of what the listener hears).
+  ownCommand?: string,
 ) {
   let buf = "";
   let queue = Promise.resolve();
@@ -1219,6 +1225,7 @@ function createSentenceSpeaker(
       // Voice Match: checked once the user has finished speaking (the clip is then their voice);
       // only then is her work cancelled. Another person's voice only stops her talking.
       ...(plan.verifyWhenDone ? { verifySpeaker: assertSpeakerForVoice, onVerified: () => { try { onCut?.(); } catch { /* ignore */ } } } : {}),
+      ownCommand,
     });
     handled = heardPromise.then(async (heard) => {
       // Listener done (interrupt captured or reply over): let the normal listener have the mic.
@@ -1554,7 +1561,10 @@ function resumeAllSpeech(): void {
  * Returns a stop function. Does nothing where Web Audio or the mic stream is unavailable
  * (speech-to-text still cuts her off then, a little later).
  */
-function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () => void, onResume: () => void): () => void {
+/** What the energy meter saw: is it running, and when did it last hear sustained speech. */
+type BargeInMeter = { active: boolean; lastOnsetAt: number };
+
+function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () => void, onResume: () => void, meter?: BargeInMeter): () => void {
   let stopped = false;
   let raf = 0;
   let ctx: AudioContext | null = null;
@@ -1579,6 +1589,7 @@ function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () =
       const data = new Uint8Array(analyser.fftSize);
       const startedAt = Date.now();
       let vad = newBargeInVadState();
+      if (meter) meter.active = true;
       const tick = () => {
         if (stopped || signal.aborted) return;
         analyser.getByteTimeDomainData(data);
@@ -1587,6 +1598,7 @@ function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () =
         const now = Date.now();
         const r = evaluateBargeInFrame(vad, Math.sqrt(sum / data.length), now, startedAt);
         vad = r.state;
+        if (r.onset && meter) meter.lastOnsetAt = now;
         if (r.onset && gate.onset(now, isSpeakingNow() || _isSpeakingTts) === "hold") onHold();
         if (gate.tick(now) === "resume") onResume();
         raf = requestAnimationFrame(tick);
@@ -1617,14 +1629,19 @@ function listenForBargeIn(
     // talking by then, so the clip is their voice). Not them: the words resolve as "" (ignored).
     verifySpeaker?: () => Promise<boolean>;
     onVerified?: () => void;
+    // The request the user just sent: the listener that opens while she works re-hears its end.
+    ownCommand?: string;
   },
 ): Promise<string> {
   const spokenNow = () => (typeof spokenText === "function" ? spokenText() : spokenText);
   return new Promise(resolve => {
     const gate = new BargeInGate();
+    const listenStartedAt = Date.now();
+    const meter: BargeInMeter = { active: false, lastOnsetAt: 0 };
     const stopEnergy = watchBargeInEnergy(gate, signal,
       () => { if (holdAllSpeech()) logEchoDebug("barge-in hold", {}); },
-      () => { logEchoDebug("barge-in resume (not the user)", {}); resumeAllSpeech(); });
+      () => { logEchoDebug("barge-in resume (not the user)", {}); resumeAllSpeech(); },
+      meter);
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     let rec: any = null;
     let heard = "";
@@ -1696,8 +1713,16 @@ function listenForBargeIn(
         const raw = normalizeVoiceTranscript(text);
         // Her own reply coming back through the speaker is never an interruption.
         if (isLikelyEcho(raw, spokenNow())) return;
+        // The end of their own request, heard again by a listener that just opened.
+        if (!heard && opts?.ownCommand && repeatsOwnCommand(raw, opts.ownCommand)) return;
         const words = bargeInWords(raw, spokenNow());
         if (!words) return;
+        // Words alone never cut her off: the mic must have heard someone talk (250 ms of speech
+        // energy since the listener opened). Otherwise it is her voice, a speaker click, or noise.
+        if (!heard && !sttCutAllowed({ energyActive: meter.active, lastOnsetAt: meter.lastOnsetAt, now: Date.now(), startedAt: listenStartedAt })) {
+          logEchoDebug("barge-in words ignored: no sustained speech", { words });
+          return;
+        }
         if (!heard && opts?.accept && !opts.accept(words)) return;
         if (heard === words && !final) return;
         // Words that are not her own: stop her now. The speaker check (Voice Match) waits until
@@ -2894,6 +2919,39 @@ export function AgentPanel() {
   /** runTurn (defined further down), so the voice loop can hand a turn to the agent engine. */
   const runTurnRef = useRef<((text: string, fromVoice?: boolean) => Promise<void>) | null>(null);
   const isSpeakingRef = useRef(false);
+  // "Speaking…" safety net: it never stays up without sound. Nothing playing for 1.5 s → back to
+  // Listening (or idle). Still "playing" past the line's length (a clip or device voice that
+  // never reported its end) → stop it and reset.
+  useEffect(() => {
+    if (convState !== "speaking") return;
+    const began = Date.now();
+    let quietSince = 0;
+    const reset = (why: string) => {
+      voiceTimelineMark("speaking_watchdog_reset", { why });
+      isSpeakingRef.current = false;
+      _isSpeakingTts = false;
+      setConvState(convActiveRef.current ? "listening" : "idle");
+      setConvText(convActiveRef.current ? "Listening…" : "");
+    };
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const playing = isSpeakingNow() || _isSpeakingTts || isSpeakingRef.current
+        || Boolean(window.speechSynthesis?.speaking);
+      if (playing) quietSince = 0;
+      else if (!quietSince) quietSince = now;
+      if (quietSince && now - quietSince >= 1500 && now - began >= 1500) {
+        reset("nothing_playing");
+        return;
+      }
+      const lineStarted = Math.max(began, _lastTtsSpokenAt || 0);
+      if (playing && now - lineStarted > speakingWatchdogMs(_lastTtsSpokenText) + ECHO_TAIL_MS_SHARED) {
+        runtimeCancelSpeak("speaking_watchdog");
+        try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+        reset("over_time");
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [convState]);
   const lastAssistantReplyRef = useRef<string>("");
   const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
   const pendingDiscardBackRef = useRef(false);
@@ -3587,6 +3645,11 @@ export function AgentPanel() {
           setConvText((prev) => (prev && prev !== "" ? prev : "Listening…"));
         }
         if (phase === "THINKING") setConvState("processing");
+        // Voice finished outside a conversation: never leave "Speaking…" up.
+        if (phase === "IDLE" || phase === "LISTENING") {
+          setConvState((s) => (s === "speaking" && !isSpeakingRef.current && !_isSpeakingTts
+            ? (convActiveRef.current ? "listening" : "idle") : s));
+        }
       },
       onWake: (followOn) => {
         const identity = getAssistantIdentity();
@@ -4086,7 +4149,7 @@ export function AgentPanel() {
         try { abortRef.current?.abort(); } catch { /* ignore */ }
         setConvState("listening");
         setConvText("Listening…");
-      }) : null;
+      }, answerText) : null;
     // Voice turns: the user may talk over her while she is still working, not only while she speaks.
     if (fromVoice) speaker?.listenNow();
     let full = "";
@@ -4165,7 +4228,7 @@ export function AgentPanel() {
           const cutOff = streamStatus === "superseded" || !_responseGen.isCurrent(genId);
           setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, ...(cutOff ? { interrupted: true } : {}) } : m));
         }
-        if (shouldSpeak && full) {
+        if (shouldSpeak && !isSilentReply(full)) {
           lastAssistantReplyRef.current = full;
           isSpeakingRef.current = true;
           const p = speaker ? speaker.flush() : speak(isGuidedCreatePath(agentPath) ? full.slice(0, 120) : full, abortRef.current?.signal);

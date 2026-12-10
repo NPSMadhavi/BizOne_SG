@@ -7,6 +7,7 @@ import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
+import { isSilentReply, speakingWatchdogMs } from "@/lib/veda-voice-engine";
 import {
   classifyEchoDrop,
   ECHO_TAIL_MS as ECHO_TAIL_MS_SHARED,
@@ -454,7 +455,9 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
   const cached = _ttsAudioCache.get(cacheKey);
   voiceTimelineMark("tts_gateway_request", { textPreview: text.slice(0, 60), cached: Boolean(cached) });
 
-  const playSrc = async (src: string): Promise<void> => {
+  // Every ending (finished, error, play() refused, aborted, stalled) settles exactly once, so
+  // "Speaking…" can never outlive the sound. A watchdog sized to the clip ends a stall.
+  const playSrc = async (src: string, forText: string = text): Promise<void> => {
     if (signal.aborted) return;
     await new Promise<void>((resolve, reject) => {
       if (signal.aborted) {
@@ -463,39 +466,68 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
       }
       const audio = new Audio(src);
       _gatewayAudio = audio;
+      let started = false;
+      let settled = false;
+      let watch: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         if (_gatewayAudio === audio) _gatewayAudio = null;
       };
+      const settle = (err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watch);
+        signal.removeEventListener("abort", onAbort);
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+      // Not started within 8 s: the clip never played (the device voice may try instead).
+      // Started: the clip's own length (or an estimate from the words) plus slack.
+      const arm = () => {
+        clearTimeout(watch);
+        const d = audio.duration;
+        const left = Number.isFinite(d) && d > 0 ? Math.max(0, d - (audio.currentTime || 0)) * 1000 + 3000 : speakingWatchdogMs(forText);
+        const ms = started ? left : 8000;
+        watch = setTimeout(() => {
+          voiceTimelineMark("tts_gateway_watchdog", { started, ms });
+          try { audio.pause(); audio.src = ""; } catch { /* ignore */ }
+          settle(started ? undefined : new Error("audio never started"));
+        }, ms);
+      };
+      const onAbort = () => {
+        try { audio.pause(); audio.src = ""; } catch { /* ignore */ }
+        settle();
+      };
       audio.onplay = () => {
+        started = true;
         _gatewayPlayedGen = _speakGen;
         if (signal.aborted) {
           try { audio.pause(); audio.src = ""; } catch { /* ignore */ }
-          cleanup();
-          resolve();
+          settle();
           return;
         }
         if (messageId) {
           if (_gatewayPlayedMessageIds.size > 200) _gatewayPlayedMessageIds.clear();
           _gatewayPlayedMessageIds.add(messageId);
         }
+        arm();
         voiceTimelineMark("tts_gateway_audio_play");
       };
+      audio.onloadedmetadata = () => { if (started) arm(); };
+      // Paused for a possible barge-in: the clock stops until she resumes (or is cut).
+      audio.onpause = () => { if (started && !settled && !audio.ended) clearTimeout(watch); };
       audio.onplaying = () => voiceTimelineMark("tts_gateway_audio_playing");
-      audio.onended = () => { cleanup(); voiceTimelineMark("tts_gateway_audio_ended"); resolve(); };
-      audio.onerror = () => { cleanup(); reject(new Error("audio error")); };
-      signal.addEventListener("abort", () => {
-        try { audio.pause(); audio.src = ""; } catch { /* ignore */ }
-        cleanup();
-        resolve();
-      }, { once: true });
+      audio.onended = () => { voiceTimelineMark("tts_gateway_audio_ended"); settle(); };
+      audio.onerror = () => { voiceTimelineMark("tts_gateway_audio_error"); settle(new Error("audio error")); };
+      signal.addEventListener("abort", onAbort, { once: true });
+      arm();
       void audio.play().catch((err) => {
         voiceTimelineMark("tts_gateway_play_reject", { name: err?.name, message: err?.message });
         if (err?.name === "NotAllowedError") {
           _needUnlockUi = true;
           _callbacks.onNeedUnlock?.(true);
         }
-        cleanup();
-        reject(err);
+        settle(err);
       });
     });
   };
@@ -543,7 +575,7 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
           }
           if (signal.aborted) return true;
           voiceTimelineMark("tts_gateway_chunk", { index: i, of: parts.length, len: parts[i].length });
-          if (src) await playSrc(src);
+          if (src) await playSrc(src, parts[i]);
           if (signal.aborted) return true;
         }
       } finally {
@@ -739,8 +771,10 @@ function speakViaBrowser(text: string, signal: AbortSignal, messageId?: string):
  * Singleton speak — promise resolves on real end; always resets speaking flags in finally.
  */
 export async function speakText(text: string, opts?: { signal?: AbortSignal; messageId?: string }): Promise<void> {
+  // Nothing to say (empty or only spaces): never start the voice or show Speaking.
+  if (isSilentReply(text)) return;
   const clean = humanizeForSpeech(text).slice(0, 600);
-  if (!clean) return;
+  if (isSilentReply(clean)) return;
   if (opts?.signal?.aborted) return;
 
   // Claim a monotonic generation and preempt synchronously before any await so

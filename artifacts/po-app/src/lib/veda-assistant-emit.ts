@@ -96,7 +96,8 @@ export async function emitAssistantMessage(opts: EmitAssistantMessageOpts): Prom
     _hooks.appendAssistant?.(raw, opts.chatExtras);
   }
 
-  if (!wantSpeak || !raw) {
+  // Empty or whitespace-only reply: nothing to say, so never show Speaking.
+  if (!wantSpeak || !raw.trim()) {
     return { spoken: false, text: raw };
   }
 

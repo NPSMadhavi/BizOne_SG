@@ -16,6 +16,15 @@ const LOOK_ONLY_TOOLS = new Set([
 ]);
 
 /** Only reads records or looks at the screen: config tools.readOnly plus the look-only screen tools. */
+/**
+ * The reply ends by asking the user something ("What would you like to name it?", "Which customer
+ * is this for?"): it is waiting for them, not reporting a change.
+ */
+export function asksTheUser(text: string): boolean {
+  const t = String(text || "").trim().replace(/["'’”)\]]+$/, "");
+  return /\?$/.test(t);
+}
+
 export function isReadOnlyTool(name: string): boolean {
   return READ_ONLY_TOOL_NAMES.has(name) || LOOK_ONLY_TOOLS.has(name);
 }
@@ -153,13 +162,15 @@ export function verifyTaskOutcome(input: {
   }
 
   if (spoken.trim() && !observations.length) {
-    // Pure Q&A / fast path without tools — allow verify only for non-mutation intents
-    const mutating = /\b(create|update|save|void|pay|send|delete|confirm)\b/i.test(goal.objective);
-    return {
-      verified: !mutating,
-      claim: mutating ? "Mutation claimed without tools" : "Answered without tools",
-      reasons: mutating ? ["mutation_without_tools"] : ["fast_path"],
-    };
+    // No tool ran. Judged by what the reply says, not by the words of the request: "create a
+    // project" answered with "What would you like to name it?" claims nothing.
+    if (CLAIMS_CHANGE.test(spoken)) {
+      return { verified: false, claim: "Mutation claimed without tools", reasons: ["mutation_without_tools"] };
+    }
+    if (asksTheUser(spoken)) {
+      return { verified: true, claim: "Asked for details", reasons: ["question_no_change_claimed"] };
+    }
+    return { verified: true, claim: "Answered without tools", reasons: ["fast_path"] };
   }
 
   // "Not verified" is kept for changes: a tool that can change data ran, or the reply says something

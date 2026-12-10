@@ -8,7 +8,7 @@ import { goalFromTurn } from "./veda-goal.ts";
 import type { ToolObservation } from "./veda-observe.ts";
 
 process.env.DATABASE_URL ||= "postgres://test:test@localhost:5432/test"; // imported modules need it; never connected
-const { claimsDataChange, isReadOnlyTool, verifyTaskOutcome } = await import("./veda-verify.ts");
+const { asksTheUser, claimsDataChange, isReadOnlyTool, verifyTaskOutcome } = await import("./veda-verify.ts");
 
 const obs = (tool: string, ok = true, extra: Partial<ToolObservation> = {}): ToolObservation => ({ tool, ok, summary: "", ...extra });
 const verify = (text: string, observations: ToolObservation[], spoken: string) =>
@@ -76,5 +76,21 @@ for (const fine of ["Shall I send INV11 to isayi@example.com?", "Before sending 
   "INV11 was created on 4 Dec and its status is Sent.", "I've opened INV11.", "Let me know which invoice to send."]) {
   assert.equal(claimsDataChange(fine), false, fine);
 }
+
+// No tool ran: judged by what the reply says. A clarifying question on a create request is not a
+// claimed change (live trace: "open new project" → "…What would you like to name it?").
+const askName = verify("open new project", [], "The New Project form is open. What would you like to name it?");
+assert.equal(askName.claim, "Asked for details");
+assert.equal(askName.verified, true);
+assert.notEqual(verify("create an invoice for Acme", [], "Which items should I add to it?").claim, "Mutation claimed without tools");
+// Claiming a change with no tool is still flagged, even with a question after it.
+const fake = verify("create a project", [], "I've created the project. Anything else?");
+assert.equal(fake.claim, "Mutation claimed without tools");
+assert.equal(fake.verified, false);
+// A plain answer to a create-sounding request that claims nothing.
+assert.equal(verify("save it", [], "The form still needs a project code.").claim, "Answered without tools");
+assert.equal(asksTheUser("What would you like to name it?"), true);
+assert.equal(asksTheUser('Shall I save "Alpha"?\u201d'), true);
+assert.equal(asksTheUser("Opened Projects."), false);
 
 console.log("veda-verify tests passed");

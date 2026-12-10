@@ -431,9 +431,9 @@ export type BargeInVadConfig = {
 export const DEFAULT_BARGE_IN_VAD: BargeInVadConfig = {
   minRms: 0.022,
   floorRatio: 2.4,
-  holdMs: 200,
+  holdMs: 250,
   floorAlpha: 0.06,
-  guardMs: 300,
+  guardMs: 350,
 };
 
 export type BargeInVadState = { floor: number; loudSince: number; fired: boolean };
@@ -516,6 +516,51 @@ export class BargeInGate {
   get isHeld(): boolean { return this.held; }
   get isCut(): boolean { return this.cut; }
   get falseHoldCount(): number { return this.falseHolds; }
+}
+
+/**
+ * May words from speech-to-text cut her off? Only when the mic actually heard someone talk:
+ * a burst of speech energy held for holdMs (250 ms) in the last few seconds. Without that, the
+ * words are her own voice through the speaker, the start-of-playback click, or the end of the
+ * user's own request re-heard by a listener that just opened. Where the energy meter is not
+ * available (no Web Audio), words still count once the opening guard has passed.
+ */
+export function sttCutAllowed(input: {
+  energyActive: boolean;
+  lastOnsetAt: number;
+  now: number;
+  startedAt: number;
+  guardMs?: number;
+  windowMs?: number;
+}): boolean {
+  const guard = input.guardMs ?? 500;
+  if (input.now - input.startedAt < guard) return false;
+  if (!input.energyActive) return true;
+  if (!input.lastOnsetAt || input.lastOnsetAt < input.startedAt) return false;
+  return input.now - input.lastOnsetAt <= (input.windowMs ?? 4000);
+}
+
+/** Heard text that is only the user's own request again (STT re-hearing what was just sent). */
+export function repeatsOwnCommand(heard: string, command: string): boolean {
+  const h = ECHO_NORM(heard).split(" ").filter(Boolean);
+  const c = new Set(ECHO_NORM(command).split(" ").filter(Boolean));
+  if (!h.length || !c.size) return false;
+  return h.every((w) => c.has(w));
+}
+
+// ── Speaking state safety ────────────────────────────────────────────────────
+/** Nothing to say: empty or only spaces. Such replies are never sent to the voice. */
+export function isSilentReply(text: string | null | undefined): boolean {
+  return !String(text ?? "").trim();
+}
+
+/**
+ * Longest "Speaking…" may last for this text before it is reset (audio that stalled, a voice
+ * that never fired its end event). About 90 ms a character plus start-up time, 4 s to 60 s.
+ */
+export function speakingWatchdogMs(text: string | null | undefined): number {
+  const n = String(text ?? "").trim().length;
+  return Math.min(60_000, Math.max(4_000, 2_500 + n * 90));
 }
 
 const ECHO_NORM = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
