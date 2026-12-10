@@ -87,15 +87,14 @@ export function decideVoiceMatch(input: VoiceMatchInput): VoiceDecision {
   if (!input.enrolled) return { allow: true, code: "NOT_ENROLLED", error: "" };
   if (input.replay) return { allow: false, code: "REPLAY_REJECTED", error: "Recorded replay was rejected." };
   const strict = input.strictness === "strict";
+  // Only a verified voice runs, in standard and strict alike: a clip that can't be checked (engine
+  // down, too short or noisy) is never let through, or anyone nearby could give commands.
+  // Strict differs only in its higher similarity bar below.
   if (!input.serviceUp) {
-    return strict
-      ? { allow: false, code: "SPEAKER_SERVICE_UNAVAILABLE", error: "Voice Match (strict) can't check your voice right now, so voice commands are paused." }
-      : { allow: true, code: "UNVERIFIED_SERVICE_DOWN", error: "" };
+    return { allow: false, code: "SPEAKER_SERVICE_UNAVAILABLE", error: "Voice Match can't check your voice right now, so voice commands are paused. Typing still works." };
   }
   if (input.audioError) {
-    return strict
-      ? { allow: false, code: "NO_CLIP", error: "Didn't catch enough of your voice to check it. Please say it again." }
-      : { allow: true, code: "UNVERIFIED_SHORT_CLIP", error: "" };
+    return { allow: false, code: "NO_CLIP", error: "Didn't catch enough of your voice to check it. Please say it again." };
   }
   const score = input.similarity;
   const matched = score != null && input.minSimilarity != null ? score >= input.minSimilarity : input.matched;

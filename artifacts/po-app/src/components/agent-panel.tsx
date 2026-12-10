@@ -84,6 +84,8 @@ import {
   ResponseGenerationGuard,
   MIC_CONSTRAINTS,
   BargeInGate,
+  bargeInCutPlan,
+  bargeInDelivery,
   evaluateBargeInFrame,
   newBargeInVadState,
   isLikelyEcho,
@@ -1194,28 +1196,35 @@ function createSentenceSpeaker(
     if (bargeCtrl || !onInterrupt || !bargeInAllowed(signal)) return;
     const ctrl = new AbortController();
     bargeCtrl = ctrl;
-    signal?.addEventListener("abort", () => ctrl.abort(), { once: true });
+    // The turn ending stops the listener, except when the user's own barge-in cancelled it: then
+    // the listener must keep capturing their words (they are the next command).
+    signal?.addEventListener("abort", () => { if (!cutting) ctrl.abort(); }, { once: true });
     setBargeListenerActive(true);
     ctrl.signal.addEventListener("abort", () => setBargeListenerActive(false), { once: true });
     let cut = false;
     // Assigned right below, before any speech event can call the cut handler.
     let handled: Promise<void> | null = null;
+    const plan = bargeInCutPlan(voiceMatchOn());
     const heardPromise = listenForBargeIn(() => spokenSoFar || lastSpokenForEcho(), ctrl.signal, () => {
+      // Words that are not her own: she stops talking now (no network wait).
       cut = true;
       cutting = true;
       stopped = true;
       capture = handled;
       cancelSpeech({ bargeIn: true });
-      try { onCut?.(); } catch { /* ignore */ }
+      if (plan.cancelRequestNow) { try { onCut?.(); } catch { /* ignore */ } }
     }, {
       // Before she has said anything (still working on it), "okay" / "hmm" does not stop the request.
       accept: (words) => Boolean(spokenSoFar) || worthInterruptingThinking(words),
-      ...(voiceMatchOn() ? { verifySpeaker: assertSpeakerForVoice } : {}),
+      // Voice Match: checked once the user has finished speaking (the clip is then their voice);
+      // only then is her work cancelled. Another person's voice only stops her talking.
+      ...(plan.verifyWhenDone ? { verifySpeaker: assertSpeakerForVoice, onVerified: () => { try { onCut?.(); } catch { /* ignore */ } } } : {}),
     });
     handled = heardPromise.then(async (heard) => {
       // Listener done (interrupt captured or reply over): let the normal listener have the mic.
       setBargeListenerActive(false);
-      if (!cut || interruptHandled || signal?.aborted) return;
+      // Not signal.aborted: the barge-in itself cancels the turn, and its words must still go on.
+      if (bargeInDelivery({ cut, heard, alreadyHandled: interruptHandled }) === "ignore") { cutting = false; return; }
       interruptHandled = true;
       const result = await interpretBargeIn(heard.trim());
       onInterrupt(result.stop ? "stop" : result.answer || "");
@@ -1604,9 +1613,10 @@ function listenForBargeIn(
   onCut: () => void,
   opts?: {
     accept?: (words: string) => boolean;
-    // Voice Match: is it the enrolled user? Until it answers she stays paused; another voice
-    // never stops her reply or cancels her work.
+    // Voice Match: is it the enrolled user? Asked once they have finished speaking (she has stopped
+    // talking by then, so the clip is their voice). Not them: the words resolve as "" (ignored).
     verifySpeaker?: () => Promise<boolean>;
+    onVerified?: () => void;
   },
 ): Promise<string> {
   const spokenNow = () => (typeof spokenText === "function" ? spokenText() : spokenText);
@@ -1624,9 +1634,6 @@ function listenForBargeIn(
     let startTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
     let lastWordsAt = 0;
-    let verifying = false;
-    let rejectedUntil = 0;
-    let latestWords = "";
     // The user may still be talking: wait for their pause, not the first word.
     // Adaptive: a finished-sounding sentence ends sooner than one that trails off ("open the").
     const pauseMs = () => adaptiveEndpointMs(heard);
@@ -1654,6 +1661,19 @@ function listenForBargeIn(
       finished = true;
       signal.removeEventListener("abort", finish);
       release();
+      if (opts?.verifySpeaker && cutFired && heard.trim()) {
+        void opts.verifySpeaker().then((ok) => {
+          if (!ok) {
+            logEchoDebug("barge-in ignored: speaker did not match", { words: heard });
+            window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
+            resolve("");
+            return;
+          }
+          try { opts.onVerified?.(); } catch { /* ignore */ }
+          resolve(heard);
+        }, () => resolve(""));
+        return;
+      }
       resolve(heard);
     };
     if (!SR || signal.aborted) { stopEnergy(); return finish(); }
@@ -1679,31 +1699,10 @@ function listenForBargeIn(
         const words = bargeInWords(raw, spokenNow());
         if (!words) return;
         if (!heard && opts?.accept && !opts.accept(words)) return;
-        latestWords = words;
         if (heard === words && !final) return;
-        if (!heard && opts?.verifySpeaker) {
-          // Pause now; stop for good only if it's the enrolled voice.
-          if (verifying || Date.now() < rejectedUntil) return;
-          verifying = true;
-          holdAllSpeech();
-          void opts.verifySpeaker().then((ok) => {
-            verifying = false;
-            if (finished || signal.aborted) return;
-            if (!ok) {
-              logEchoDebug("barge-in ignored: speaker did not match", { words: latestWords });
-              rejectedUntil = Date.now() + 2500;
-              resumeAllSpeech();
-              window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
-              return;
-            }
-            fireCut("stt_verified");
-            heard = latestWords;
-            lastWordsAt = Date.now();
-            clearTimeout(settle);
-            settle = setTimeout(finish, isPauseCommand(heard) || isStopCommand(heard) ? 150 : pauseMs());
-          }, () => { verifying = false; resumeAllSpeech(); });
-          return;
-        }
+        // Words that are not her own: stop her now. The speaker check (Voice Match) waits until
+        // they finish (see finish): checking at the first word sent a clip of mostly her voice,
+        // failed for the real user, and she carried on talking.
         if (!heard) {
           logEchoDebug("barge-in", { words });
           fireCut("stt");

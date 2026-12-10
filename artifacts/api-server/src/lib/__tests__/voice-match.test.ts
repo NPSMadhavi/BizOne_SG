@@ -20,12 +20,14 @@ for (const strictness of ["standard", "strict"] as const) {
 assert.equal(decideVoiceMatch({ ...base, strictness: "strict", similarity: 0.6 }).allow, false);
 assert.equal(decideVoiceMatch({ ...base, strictness: "strict", similarity: 0.66 }).allow, true);
 assert.equal(decideVoiceMatch({ ...base, similarity: 0.55 }).allow, true, "standard trusts the engine's match");
-// Engine down / unusable clip: standard keeps working, strict pauses voice commands.
-assert.equal(decideVoiceMatch({ ...base, serviceUp: false, matched: false }).code, "UNVERIFIED_SERVICE_DOWN");
-assert.equal(decideVoiceMatch({ ...base, serviceUp: false, matched: false }).allow, true);
-assert.equal(decideVoiceMatch({ ...base, strictness: "strict", serviceUp: false, matched: false }).allow, false);
-assert.equal(decideVoiceMatch({ ...base, audioError: true, matched: false }).allow, true);
-assert.equal(decideVoiceMatch({ ...base, strictness: "strict", audioError: true, matched: false }).code, "NO_CLIP");
+// Engine down / unusable clip: nothing is verified, so no voice runs, in standard or strict
+// (another person's voice must never get through because the check could not run).
+for (const strictness of ["standard", "strict"] as const) {
+  assert.equal(decideVoiceMatch({ ...base, strictness, serviceUp: false, matched: false }).allow, false);
+  assert.equal(decideVoiceMatch({ ...base, strictness, serviceUp: false, matched: false }).code, "SPEAKER_SERVICE_UNAVAILABLE");
+  assert.equal(decideVoiceMatch({ ...base, strictness, audioError: true, matched: false }).allow, false);
+  assert.equal(decideVoiceMatch({ ...base, strictness, audioError: true, matched: false }).code, "NO_CLIP");
+}
 // A replayed enrolment recording is always refused.
 assert.equal(decideVoiceMatch({ ...base, replay: true }).code, "REPLAY_REJECTED");
 
@@ -37,9 +39,9 @@ assert.equal(decideVoiceMatch({ ...std, similarity: 0.6 }).error, IGNORED_VOICE_
 assert.equal(decideVoiceMatch({ ...std, similarity: null, matched: true }).allow, true, "no score: engine decides");
 // Strict is never looser than standard.
 assert.equal(decideVoiceMatch({ ...std, strictness: "strict", strictMin: 0.65, similarity: 0.7 }).allow, false);
-// Fallbacks keep voice working in standard: service down, unusable clip.
-assert.equal(decideVoiceMatch({ ...std, serviceUp: false, matched: false, similarity: null }).allow, true);
-assert.equal(decideVoiceMatch({ ...std, audioError: true, matched: false, similarity: null }).allow, true);
+// No fallbacks: service down or an unusable clip is never let through.
+assert.equal(decideVoiceMatch({ ...std, serviceUp: false, matched: false, similarity: null }).allow, false);
+assert.equal(decideVoiceMatch({ ...std, audioError: true, matched: false, similarity: null }).allow, false);
 
 // Thresholds from the environment, with safe defaults.
 delete process.env.VOICE_MATCH_STRICT_MIN;
@@ -72,6 +74,6 @@ assert.equal(turn({ enrolled: false, check: null, requestedCheckId: undefined })
 assert.equal(turn({ requestedCheckId: "someone-elses" }), false, "check from elsewhere");
 assert.equal(turn({ check: check(true, now - 60_000) }), false, "stale check");
 assert.equal(turn({ check: { ...check(true), allow: undefined } }), false, "pre-Voice-Match check");
-assert.equal(turn({ check: null, requestedCheckId: undefined }), true, "standard: no audio to check");
+assert.equal(turn({ check: null, requestedCheckId: undefined }), false, "standard: no check, no run");
 assert.equal(turn({ strictness: "strict", check: null, requestedCheckId: undefined }), false, "strict: no check, no run");
 console.log("voice-match: ok");

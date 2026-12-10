@@ -188,7 +188,8 @@ function asConfig(row: any): AssistantConfig {
     agentName: String(row?.agent_name || "Veda").slice(0, 40),
     wakeWord: String(row?.wake_word || "").slice(0, 60),
     aliases: aliases.map((item: unknown) => String(item)).slice(0, 12),
-    speakingVoice: String(row?.speaking_voice || ""),
+    // A voice since removed from the speech engine (Nicole) speaks as the default voice.
+    speakingVoice: isRemovedSpeakingVoice(row?.speaking_voice) ? "" : String(row?.speaking_voice || ""),
     // The voice lock was removed: spoken commands are never blocked by voice, whatever was saved.
     voiceAccessMode: "standard",
     continuousListening: row?.continuous_listening !== false,
@@ -257,9 +258,17 @@ export async function getCompanyAssistant(companyId: number): Promise<AssistantC
  * "" (default), "female", "male", or a TTS voice id such as "en-US-female-bella".
  * Anything else returns undefined, so the saved value is kept.
  */
+/** Voices taken out of the speech engine: never offered, saved or spoken in. */
+export const REMOVED_SPEAKING_VOICES: ReadonlySet<string> = new Set(["en-US-female-nicole"]);
+
+export function isRemovedSpeakingVoice(value: unknown): boolean {
+  return typeof value === "string" && REMOVED_SPEAKING_VOICES.has(value.trim());
+}
+
 export function normalizeSpeakingVoice(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const v = value.trim();
+  if (isRemovedSpeakingVoice(v)) return undefined;
   if (v === "" || v === "default") return "";
   if (v === "female" || v === "male") return v;
   return /^[a-z]{2}-[A-Z]{2}-(?:fe)?male(?:-[a-z0-9]{1,30})?$/.test(v) ? v : undefined;
@@ -579,14 +588,28 @@ async function companyHasVoices(companyId: number): Promise<boolean> {
  * The returned `check` is stored in the session so the next chat turn can use it.
  */
 /** The signed-in user's Voice Match: is their voice learnt, and how strict is the check? */
-export async function getUserVoiceMatch(companyId: number, userId: number): Promise<{ enrolled: boolean; strictness: VoiceMatchStrictness }> {
+/**
+ * Voice Match is on for a user once they saved their voice: a learnt voiceprint, or the three
+ * samples still waiting to be learnt (pending). Pending counts as on, so a voice saved while the
+ * engine was down never leaves voice commands open to anyone; nothing runs until it is learnt.
+ */
+export async function getUserVoiceMatch(companyId: number, userId: number): Promise<{ enrolled: boolean; pending: boolean; strictness: VoiceMatchStrictness }> {
   await ensureAiAssistantTables();
   const r = await getAssistantPool().query(
     `SELECT voiceprint_sealed, match_strictness FROM ai_speaker_profiles WHERE company_id = $1 AND user_id = $2`,
     [companyId, userId],
   );
   const row = r.rows[0];
-  return { enrolled: Boolean(parseSealedVoiceprint(row?.voiceprint_sealed)), strictness: row?.match_strictness === "strict" ? "strict" : "standard" };
+  const learnt = Boolean(parseSealedVoiceprint(row?.voiceprint_sealed));
+  let pending = false;
+  if (!learnt) {
+    const s = await getAssistantPool().query(
+      `SELECT COUNT(*)::int AS n FROM ai_voice_samples WHERE company_id = $1 AND user_id = $2`,
+      [companyId, userId],
+    );
+    pending = Number(s.rows[0]?.n || 0) >= 3;
+  }
+  return { enrolled: learnt || pending, pending, strictness: row?.match_strictness === "strict" ? "strict" : "standard" };
 }
 
 export async function setUserVoiceMatchStrictness(companyId: number, userId: number, strictness: unknown): Promise<VoiceMatchStrictness> {
@@ -612,20 +635,23 @@ async function verifyEnrolledSpeaker(
   let match: EngineMatch | null = null;
   let serviceUp = true;
   let audioError: string | null = null;
+  let needsRecording = false;
   try {
     const mine = await sealedVoiceprint(opts.companyId, opts.userId);
     if (!mine) throw new SpeakerEngineError("Voice not learnt.", 422, "NOT_ENROLLED");
     match = await engineVerify(opts.companyId, mine, opts.wavBase64);
-    // Learnt with an older model (or the engine's key changed): treated like a clip that can't be
-    // checked, so standard keeps working until the user records again.
-    if (match.status === "not_enrolled") { audioError = "Voice needs recording again."; match = null; }
+    // Learnt with an older model (or the engine's key changed): nothing can be checked until the
+    // user records again, so no voice runs (it would let anyone through).
+    if (match.status === "not_enrolled") { audioError = "Voice needs recording again."; needsRecording = true; match = null; }
   } catch (err: any) {
     if (err instanceof SpeakerEngineError && err.code !== SPEAKER_UNAVAILABLE && err.status === 422) audioError = err.message;
     else serviceUp = false;
   }
   const strictMin = strictMinSimilarity();
   const minSimilarity = voiceMatchThreshold();
-  const decision = decideVoiceMatch({
+  const decision = needsRecording
+    ? { allow: false, code: "VOICE_NEEDS_RECORDING", error: "Your saved voice needs recording again in Settings > AI Assistant. Typing works meanwhile." }
+    : decideVoiceMatch({
     enrolled: true,
     strictness,
     serviceUp,
@@ -662,7 +688,15 @@ async function verifyEnrolledSpeaker(
 }
 
 export async function verifySpeaker(opts: { companyId: number; userId: number; wavBase64: string }) {
-  const mine = await getUserVoiceMatch(opts.companyId, opts.userId).catch(() => ({ enrolled: false, strictness: "standard" as const }));
+  const mine = await getUserVoiceMatch(opts.companyId, opts.userId).catch(() => ({ enrolled: false, pending: false, strictness: "standard" as const }));
+  if (mine.pending) {
+    // Saved but not learnt yet: learn it now in the background; until then no voice matches.
+    void enrollStoredVoices(opts.companyId).catch(() => undefined);
+    const decision = { allow: false, code: "VOICE_NOT_LEARNT", error: "Your voice is still being set up. Typing works meanwhile." };
+    await audit(opts.companyId, opts.userId, "verify_reject", decision.code);
+    const check: SpeakerCheck = { checkId: newSpeakerCheckId(), at: Date.now(), outcome: "unknown", speakerId: null, speakerUserId: null, allow: false };
+    return { ...decision, status: IGNORED_VOICE_MESSAGE, speaker: check.outcome, verified: false, checkId: check.checkId, check };
+  }
   if (mine.enrolled) return verifyEnrolledSpeaker(opts, mine.strictness);
   const config = await getCompanyAssistant(opts.companyId);
   let match: EngineMatch | null = null;

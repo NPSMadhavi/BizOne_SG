@@ -1,5 +1,5 @@
 /** Voice language + TTS voice prefs (en / te / ta / bn). */
-import { getAssistantIdentity, getAssistantName } from "@/lib/assistant-identity";
+import { currentSpeakingVoice, getAssistantName } from "@/lib/assistant-identity";
 
 export type VedaSpeechLang = "en" | "te" | "ta" | "bn";
 
@@ -23,7 +23,7 @@ export function getSpeechVoicePrefs(navLang?: string, override?: string | null) 
   const prefs = { lang, ...VOICE_BY_LANG[lang] };
   // Settings → AI Assistant chose a named voice of this language ("en-US-female-bella"): use it.
   // Otherwise keep the language's voice in the chosen gender ("en-US-female" → "en-US-male").
-  const chosen = parseVoiceId(getAssistantIdentity().speakingVoice);
+  const chosen = parseVoiceId(currentSpeakingVoice());
   prefs.ttsVoice = chosen && chosen.language === prefs.ttsLanguage
     ? chosen.voiceId
     : `${prefs.ttsVoice.replace(/-(?:fe)?male$/i, "")}-${speakingGender()}`;
@@ -38,7 +38,7 @@ export function parseVoiceId(value: string): { voiceId: string; language: string
 
 /** The company's chosen speaking voice: "male" or "female" (Default = female). */
 export function speakingGender(): "male" | "female" {
-  const saved = getAssistantIdentity().speakingVoice;
+  const saved = currentSpeakingVoice();
   return parseVoiceId(saved)?.gender ?? (saved === "male" ? "male" : "female");
 }
 

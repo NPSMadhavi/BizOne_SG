@@ -97,10 +97,10 @@ export function speakerPromptBlock(ctx: VedaSpeakerContext | null): string {
 }
 
 /**
- * A spoken turn from a user with Voice Match on (an enrolled voice):
- *  - a voice check named by the request must be this session's, fresh, and passed;
- *  - strict: a passed check is required;
- *  - standard: with no check at all (no audio could be captured) it runs, as the browser decided.
+ * A spoken turn from a user with Voice Match on (a saved voice): it runs only with a voice check
+ * named by the request that is this session's, fresh, and passed (verified). No check at all (no
+ * audio could be captured) never runs, in standard or strict: otherwise another person's voice
+ * would get through whenever the check was skipped.
  * Typed turns and users without an enrolled voice are never checked. Defence in depth: the
  * browser already drops a voice that did not match.
  */
@@ -116,7 +116,7 @@ export function voiceTurnAllowed(
 ): boolean {
   if (input.inputMode !== "voice" || !input.enrolled) return true;
   const named = typeof input.requestedCheckId === "string" && input.requestedCheckId !== "";
-  if (!named) return input.strictness !== "strict";
+  if (!named) return false;
   const c = input.check;
   if (!c || c.checkId !== input.requestedCheckId) return false;
   if (!(now - c.at >= 0 && now - c.at <= SPEAKER_CHECK_TTL_MS)) return false;

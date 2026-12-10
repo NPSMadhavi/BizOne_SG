@@ -45,7 +45,7 @@
   },
   "tools": {
     "readOnly": [
-      "countRecords", "queryMetric", "listRecords", "getRecord", "searchRecords",
+      "countRecords", "queryMetric", "listRecords", "getRecord", "searchRecords", "getSalesHistory",
       "getFinancialStats", "searchCustomers", "searchVendors", "searchInvoices",
       "getInvoice", "searchQuotations", "getQuotation", "searchPurchaseOrders",
       "getPurchaseOrder", "searchDeliveryOrders", "getDeliveryOrder",

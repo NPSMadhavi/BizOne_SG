@@ -18,7 +18,7 @@ import {
 } from "../lib/veda-data-tools.js";
 import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
-import { canonicalAssistantText, getCompanyAssistant, getUserVoiceMatch, type AssistantConfig } from "../lib/ai-assistant.js";
+import { canonicalAssistantText, getCompanyAssistant, getUserVoiceMatch, isRemovedSpeakingVoice, type AssistantConfig } from "../lib/ai-assistant.js";
 import { IGNORED_VOICE_MESSAGE } from "../lib/ai-assistant-policy.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
@@ -75,10 +75,12 @@ import { speechToText, ensureCompatibleFormat } from "@workspace/integrations-op
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { adjustItemStockInWarehouse, resolveWarehouseId } from "../lib/inventory-service.js";
 import { recordStockPurchasePrice } from "../lib/stock-purchase-price.js";
+import { matchesItem, summarizeSalesHistory, type HistoryDoc, type StockFact } from "../lib/veda-sales-history.js";
 import {
   authorizeTool,
   filterTools,
   hasModuleAccess,
+  hasPermission,
   loadAgentAuthContext,
   permissionContextBlock,
   type AgentAuthContext,
@@ -326,6 +328,60 @@ async function executeTool(
         ),
       )).orderBy(desc(grnTable.createdAt)).limit(8);
       return rows.length > 0 ? rows : { message: "No GRN records found." };
+    }
+
+    case "getSalesHistory": {
+      // Facts for suggestions: what this company quoted and invoiced, to whom, at what price, with
+      // cost and stock. Only the documents this user may view; the model decides what to suggest.
+      const customer = String(args.customerName || args.customer || "").trim();
+      const item = String(args.item || args.itemName || "").trim();
+      const months = Math.min(Math.max(Number(args.months) || 12, 1), 36);
+      const since = new Date(Date.now() - months * 31 * 86_400_000);
+      const seeQuotes = hasPermission(auth, "quotations", "view");
+      const seeInvoices = hasPermission(auth, "invoices", "view");
+      if (!seeQuotes && !seeInvoices) {
+        return { error: "You don't have access to quotations or invoices.", denied: true };
+      }
+      const pick = async (kind: HistoryDoc["kind"], t: any, numberCol: string): Promise<HistoryDoc[]> => {
+        const rows = await db.select({
+          number: t[numberCol], customerName: t.customerName, issueDate: t.issueDate, createdAt: t.createdAt,
+          status: t.status, currency: t.currency, paymentTerms: t.paymentTerms, items: t.items,
+        }).from(t).where(and(
+          eq(t.companyId, companyId), eq(t.isDeleted, 0), sql`${t.createdAt} >= ${since.toISOString()}`,
+          ...(customer ? [tokenOr(t.customerName, customer)] : []),
+        )).orderBy(desc(t.createdAt)).limit(200);
+        return rows.map((r: any) => ({
+          kind, number: String(r.number || ""), customerName: String(r.customerName || ""),
+          date: String(r.issueDate || (r.createdAt ? new Date(r.createdAt).toISOString() : "")).slice(0, 10),
+          status: String(r.status || ""), currency: String(r.currency || ""), paymentTerms: r.paymentTerms, items: r.items,
+        }));
+      };
+      const docs = [
+        ...(seeQuotes ? await pick("quotation", quotationsTable, "qtNumber") : []),
+        ...(seeInvoices ? await pick("invoice", invoicesTable, "invNumber") : []),
+      ];
+      // List price, cost and stock for the items found (only with item-master access).
+      let stock: StockFact[] = [];
+      if (hasPermission(auth, "stock_items", "view")) {
+        const rows = await db.select({
+          code: stockItemsTable.code, name: stockItemsTable.name, unitPrice: stockItemsTable.unitPrice,
+          purchasePrice: stockItemsTable.purchasePrice, stockQty: stockItemsTable.stockQty, uom: stockItemsTable.uom,
+        }).from(stockItemsTable).where(and(
+          eq(stockItemsTable.companyId, companyId),
+          ...(item ? [or(tokenOr(stockItemsTable.name, item), tokenOr(stockItemsTable.code, item)) as SQL] : []),
+        )).limit(item ? 10 : 500);
+        stock = rows.map((r: any) => ({
+          code: String(r.code || ""), name: String(r.name || ""), listPrice: Number(r.unitPrice) || 0,
+          cost: Number(r.purchasePrice) || 0, inStock: Number(r.stockQty) || 0, uom: String(r.uom || ""),
+        })).filter((s) => !item || matchesItem({ item: s.name, partNumber: s.code }, item));
+      }
+      return {
+        period: `last ${months} months`,
+        ...(customer ? { customer } : {}),
+        ...(item ? { item } : {}),
+        ...(!seeQuotes ? { notIncluded: "quotations (no access)" } : !seeInvoices ? { notIncluded: "invoices (no access)" } : {}),
+        ...summarizeSalesHistory(docs, { item: item || undefined, stock }),
+      };
     }
 
     case "searchQuotations": {
@@ -3253,7 +3309,8 @@ router.post("/agent/speak", async (req: any, res: any): Promise<void> => {
   }
 
   // Veda has ONE voice: every chunk of every reply uses the same voice.
-  const pinnedVoice = String(voice || process.env.VEDA_TTS_VOICE || gwCfg.ttsDefaultVoice);
+  // A removed voice (Nicole), e.g. from a page open since before it was removed: the default one.
+  const pinnedVoice = String((!isRemovedSpeakingVoice(voice) && voice) || process.env.VEDA_TTS_VOICE || gwCfg.ttsDefaultVoice);
   const voiceByLang = new Map<string, string | undefined>();
 
   try {

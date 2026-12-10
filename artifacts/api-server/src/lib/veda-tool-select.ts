@@ -35,7 +35,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
   sales: {
     tools: [
       "searchCustomers", "createCustomer", "updateCustomer", "getCustomerReceivables",
-      "searchQuotations", "getQuotation", "createQuotation",
+      "searchQuotations", "getQuotation", "createQuotation", "getSalesHistory",
       "searchInvoices", "getInvoice", "createInvoice", "voidInvoice", "knockOffInvoice",
       "searchDeliveryOrders", "getDeliveryOrder", "createDeliveryOrder",
       "confirmDocument", "sendDocumentEmail", ...STOCK_LOOKUP,

@@ -1062,6 +1062,21 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "getSalesHistory",
+      description: "Sales history to reason over and suggest from: recent quotation and invoice lines for a customer and/or an item, with per-item last/min/max/average price, usual quantity, how often quoted and invoiced, the customer's usual payment terms and currency, and list price, cost and stock on hand. Use it before suggesting items, quantities, prices or terms for a new quotation or invoice, and for questions like \"what did we charge Acme for pipes?\". Read-only.",
+      parameters: {
+        type: "object",
+        properties: {
+          customerName: { type: "string", description: "Customer name or part of it (optional)" },
+          item: { type: "string", description: "Item name or code, or part of it (optional)" },
+          months: { type: "integer", description: "How far back to look, 1-36 (default 12)" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "createQuotation",
       description: "Create a new quotation draft via API. Fast path — use when user confirms.",
       parameters: {

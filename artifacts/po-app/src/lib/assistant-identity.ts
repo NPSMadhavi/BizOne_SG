@@ -61,7 +61,29 @@ export function getAssistantName(): string {
   return current.agentName || "Veda";
 }
 
+// The company's chosen speaking voice, kept in the browser: after a page reload the first words
+// (the wake greeting, a quick reply) are spoken in it before the settings have loaded again.
+const SPEAKING_VOICE_KEY = "veda_speaking_voice";
+const REMOVED_VOICES = new Set(["en-US-female-nicole"]);
+let identityLoaded = false;
+
+/** The speaking voice to use now: the loaded settings', or the one remembered from last time. */
+export function currentSpeakingVoice(): string {
+  const v = identityLoaded ? current.speakingVoice : (current.speakingVoice || rememberedSpeakingVoice());
+  return REMOVED_VOICES.has(v) ? "" : v;
+}
+
+function rememberedSpeakingVoice(): string {
+  try {
+    return typeof localStorage !== "undefined" ? String(localStorage.getItem(SPEAKING_VOICE_KEY) || "").slice(0, 80) : "";
+  } catch {
+    return "";
+  }
+}
+
 export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | undefined): AssistantIdentity {
+  // The built-in defaults (before the company's settings load) are not a choice: keep the memory.
+  const fromServer = Boolean(next) && next !== DEFAULT_ASSISTANT;
   const name = sanitizeName(next?.agentName) || "Veda";
   current = {
     agentName: name,
@@ -82,6 +104,10 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
       : (next as any)?.voiceMatchStrictness === "standard" ? "standard" : (current.voiceMatchStrictness || "standard"),
     agentBrain: typeof next?.agentBrain === "boolean" ? next.agentBrain : Boolean(current.agentBrain),
   };
+  identityLoaded = fromServer;
+  if (fromServer && typeof next?.speakingVoice === "string") {
+    try { localStorage.setItem(SPEAKING_VOICE_KEY, current.speakingVoice); } catch { /* private mode */ }
+  }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("ai-assistant-config", { detail: current }));
   }

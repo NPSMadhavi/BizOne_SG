@@ -577,3 +577,24 @@ export function looksCutOff(text: string): boolean {
 export function adaptiveEndpointMs(text: string): number {
   return looksCutOff(text) ? ENDPOINT_CUT_OFF_MS : ENDPOINT_COMPLETE_MS;
 }
+
+/**
+ * Talking over Veda (barge-in), once speech-to-text hears words that are not her own:
+ *  - she stops speaking at once, in the browser, without waiting for the network;
+ *  - without Voice Match the turn's request is cancelled at once too;
+ *  - with Voice Match the request is cancelled only after the speaker check passes, and the check
+ *    runs when the user has finished speaking (Veda silent by then, so the clip is their voice,
+ *    not mostly hers). Another person's voice stops her talking but never cancels her work.
+ */
+export function bargeInCutPlan(voiceMatch: boolean): { stopSpeechNow: true; cancelRequestNow: boolean; verifyWhenDone: boolean } {
+  return { stopSpeechNow: true, cancelRequestNow: !voiceMatch, verifyWhenDone: voiceMatch };
+}
+
+/**
+ * What happens to the words captured after a barge-in. Cancelling the turn (which barge-in itself
+ * does) must not drop them: they are the user's next command.
+ */
+export function bargeInDelivery(input: { cut: boolean; heard: string; alreadyHandled: boolean }): "deliver" | "ignore" {
+  if (!input.cut || input.alreadyHandled) return "ignore";
+  return input.heard.trim() ? "deliver" : "ignore";
+}

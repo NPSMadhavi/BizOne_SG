@@ -18,8 +18,7 @@ import {
   getUserVoiceMatch,
   setUserVoiceMatchStrictness,
   VOICE_ENGINE_MISSING,
-  ASSISTANT_DEFAULTS,
-} from "../lib/ai-assistant.js";
+  ASSISTANT_DEFAULTS, isRemovedSpeakingVoice } from "../lib/ai-assistant.js";
 import { vedaBrainEnabled } from "../lib/veda-brain.js";
 import { getVedaRuntimeConfig } from "../lib/veda-config.js";
 import { getCachedAvailableVoices } from "../lib/veda-gateway.js";
@@ -84,7 +83,7 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
   // agentBrain: the agent engine decides every turn, so the browser must send each message to it
   // instead of answering from its own shortcuts.
   // The voices the assistant can speak in, straight from the TTS service (nothing listed here).
-  const speakingVoices = getCachedAvailableVoices().map((v) => ({
+  const speakingVoices = getCachedAvailableVoices().filter((v) => !isRemovedSpeakingVoice(v.voiceId)).map((v) => ({
     voiceId: v.voiceId, languageCode: v.languageCode, gender: v.gender, displayName: v.displayName, engine: v.engine,
   }));
   res.json({ ...config, speakers, voices, voiceEngineReady, speakingVoices, myVoiceEnrolled: myVoice.enrolled, voiceMatchStrictness: myVoice.strictness, agentBrain: vedaBrainEnabled(), voiceControls: getVedaRuntimeConfig().voiceControls ?? null });

@@ -162,6 +162,7 @@ export function AiAssistantSettings() {
   // show as the first voice of that gender.
   // Only ids the server accepts (language-REGION-gender[-name]); other ids could not be saved.
   const voiceOptions = speakingVoices
+    .filter((v) => v.voiceId !== "en-US-female-nicole") // removed voice, even if an old engine lists it
     .filter((v) => v.languageCode === "en" && parseVoiceId(v.voiceId)?.gender === v.gender)
     .sort((a, b) => (a.gender === b.gender ? 0 : a.gender === "female" ? -1 : 1));
   const chosenGender = form.speakingVoice === "male" || /-male(?:-|$)/.test(form.speakingVoice) ? "male" : "female";
