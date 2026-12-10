@@ -95,6 +95,7 @@ import {
   checkPageAction, clearFileWindow, FILE_WINDOW_HINT, isFileWindowFollowUp, noteFileWindow, notePageAction, opensFileWindow,
 } from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
+import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import {
   syncFormSessionFromClient,
   formatFormSessionForPrompt,
@@ -2564,6 +2565,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
   const assistant = getAssistantChat();
   const latestUserText = [...messages].reverse().find((m: any) => m?.role === "user")?.content || "";
+  // Send only the tools this turn needs (core + matched modules); fixed for the whole run.
+  const turnTools = selectToolsForTurn([...allowedTools, ...memoryTools()], {
+    text: turnTextForToolSelection(messages),
+    paths: [String(currentPath || ""), String(formContext?.openForm || "")],
+  });
   // Every tool this user may use, on every turn: the model decides what the words mean, so no
   // keyword classifier may hide tools from it ("hello, change gender to male" still needs them).
   const toolsForTurn = String(latestUserText).trim() ? allowedTools : [];
@@ -2707,7 +2713,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 ...(speakerContext ? { speaker: speakerContext } : {}),
               },
               // BizOne tools this user may use, plus long-term memory (brain path only).
-              tools: brainTools([...allowedTools, ...memoryTools()], { preApproved: turnApproves }),
+              tools: brainTools(turnTools.tools, { preApproved: turnApproves }),
               // The company's own name for its assistant (Settings > AI Assistant).
               agentName: assistantName,
             }),
