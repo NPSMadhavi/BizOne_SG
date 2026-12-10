@@ -1336,7 +1336,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Nav */}
-        <div className={cn("min-h-0 flex-1 overflow-y-auto", collapsed ? "space-y-1 p-1.5" : "space-y-1 p-2.5")}>
+        <div data-veda-scroll="sidebar" className={cn("min-h-0 flex-1 overflow-y-auto", collapsed ? "space-y-1 p-1.5" : "space-y-1 p-2.5")}>
           {navItems}
         </div>
 
@@ -1394,7 +1394,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <div className="p-4 border-b shrink-0">
               <img src={activeLogo} alt="BizOne" className="h-8" />
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto p-3">
+            <div data-veda-scroll="sidebar" className="flex-1 min-h-0 overflow-y-auto p-3">
               <SidebarCtx.Provider value={false}>
                 <TooltipProvider delayDuration={0}>
                   {navItems}
@@ -1438,7 +1438,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </div>
             <div ref={setStickyHeaderSlot} />
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#EDF2FB] px-4 md:px-6 xl:px-8 py-4 md:py-6">
+          <div data-veda-scroll="main" className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#EDF2FB] px-4 md:px-6 xl:px-8 py-4 md:py-6">
             <ClosedPeriodWriteGuard>
               {children}
             </ClosedPeriodWriteGuard>

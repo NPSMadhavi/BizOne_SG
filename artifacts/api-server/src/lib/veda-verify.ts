@@ -30,10 +30,16 @@ export function verifyTaskOutcome(input: {
   }
 
   if (failed.some((f) => f.denied)) {
+    const denied = failed.filter((f) => f.denied);
+    // "Inventory isn't enabled for this company's setup" is the company's setup, not the user's role.
+    const notEnabled = denied.every((f) => /isn't enabled|not enabled/i.test(String(f.error || "")));
+    const why = notEnabled ? "module not enabled for this company" : "blocked by permissions";
+    const steps = denied.map((f) => f.tool).join(", ");
     return {
       verified: false,
-      claim: "Blocked by permissions",
-      reasons: failed.filter((f) => f.denied).map((f) => f.error || "denied"),
+      // Steps that did work this turn are not hidden behind one refused step.
+      claim: ok.length ? `Partly done — ${steps} ${why}` : (notEnabled ? "Module not enabled for this company" : "Blocked by permissions"),
+      reasons: denied.map((f) => f.error || "denied"),
     };
   }
 

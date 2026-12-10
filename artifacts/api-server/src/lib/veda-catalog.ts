@@ -656,10 +656,13 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "scrollPage",
-      description: "Scroll the current page up, down, to top, or to bottom.",
+      description: "Scroll up, down, to the top or to the bottom. target: \"main\" = the page (default), \"sidebar\" = the left navigation menu (\"scroll the sidebar / menu\", to reach modules such as Projects or Payroll above Fixed Assets), \"modal\" = the open dialog or picker. The result says whether it moved or was already at the top / bottom.",
       parameters: {
         type: "object",
-        properties: { direction: { type: "string", enum: ["up", "down", "top", "bottom"] } },
+        properties: {
+          direction: { type: "string", enum: ["up", "down", "top", "bottom"] },
+          target: { type: "string", enum: ["main", "sidebar", "modal"] },
+        },
         required: ["direction"],
       },
     },

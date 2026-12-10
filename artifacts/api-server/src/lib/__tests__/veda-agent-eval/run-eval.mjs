@@ -80,6 +80,26 @@ check("verify-data-query-requires-tools", () => {
   assert.equal(good.verified, true);
 });
 
+check("verify-partial-and-not-enabled", () => {
+  const goal = goalFromTurn("fill dummy data in all modules");
+  const hidden = observeToolResult("navigateTo", { denied: true, error: "Inventory isn't enabled for this company's setup" });
+  const partly = verifyTaskOutcome({
+    goal,
+    observations: [observeToolResult("submitCurrentForm", { ok: true }), hidden],
+    spoken: "Saved the project; Inventory isn't enabled.",
+  });
+  assert.equal(partly.verified, false);
+  assert.match(partly.claim, /^Partly done — navigateTo module not enabled/);
+  const onlyHidden = verifyTaskOutcome({ goal, observations: [hidden], spoken: "Inventory isn't enabled." });
+  assert.equal(onlyHidden.claim, "Module not enabled for this company");
+  const role = verifyTaskOutcome({
+    goal,
+    observations: [observeToolResult("navigateTo", { denied: true, error: "You don't have access to Payroll" })],
+    spoken: "No access.",
+  });
+  assert.equal(role.claim, "Blocked by permissions");
+});
+
 check("erp-result-validator-confirm", () => {
   const v = validateErpToolResult("voidInvoice", { needsConfirmation: true, message: "confirm?" });
   assert.equal(v.ok, false);

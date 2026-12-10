@@ -76,7 +76,7 @@
     "maxToolRounds": 24,
     "messages": {
       "askFallback": "Could you tell me a bit more?",
-      "tooManySteps": "That took more steps than I can do at once, so I stopped. Some of it may not be done.",
+      "tooManySteps": "That needed more steps than I can take at once, so I stopped partway. Say \"continue\" and I'll carry on with what's left.",
       "lostConnection": "I lost my connection partway through, so some of that may not be finished. Please check before trying again.",
       "doneFallback": "Done.",
       "notChanged": "Sorry, I didn't actually do that yet. Say it once more and I'll do it now.",

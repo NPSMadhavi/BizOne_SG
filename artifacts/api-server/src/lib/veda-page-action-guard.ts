@@ -46,3 +46,28 @@ export function checkPageAction(
 export function notePageAction(owner: string, action: string, format: string | undefined, path: string, now = Date.now()): void {
   recent.set(owner, { key: `${action}|${format || ""}|${path.split("?")[0]}`, at: now });
 }
+
+// ── The computer's own file window (Import / Upload Statement) ──────────────────────────────
+// Only the person can pick a file there (browser security). "Open" or "select it" said just after
+// is about that window: answer with how, instead of asking "what would you like me to open?".
+
+const FILE_WINDOW_MS = 2 * 60_000;
+const fileWindows = new Map<string, number>(); // owner -> when a file window opened
+const FILE_WINDOW_WORDS = /^(?:(?:ok(?:ay)?|now|yes|yeah|please|then)\s+)*(?:open|open it|open the file|select|select it|select the (?:file|csv)|choose|choose it|choose the (?:file|csv)|pick|pick it|pick the (?:file|csv)|upload|upload it|upload the (?:file|csv)|click open)(?:\s+(?:it|now|please))?$/i;
+const FILE_BUTTON_RE = /\b(?:upload|import|browse|choose file|select file|attach)\b/i;
+
+export const FILE_WINDOW_HINT = "For security, your browser only lets you choose the file yourself. Pick the CSV in the window that opened, then click Open.";
+
+export function noteFileWindow(owner: string, now = Date.now()): void { fileWindows.set(owner, now); }
+export function clearFileWindow(owner: string): void { fileWindows.delete(owner); }
+
+/** A button whose click opens a file window ("Upload Statement", "Import", "Browse…"). */
+export function opensFileWindow(label: string): boolean { return FILE_BUTTON_RE.test(String(label || "")); }
+
+/** "open" / "select it" within two minutes of a file window opening for this user. */
+export function isFileWindowFollowUp(owner: string, userText: string, now = Date.now()): boolean {
+  const at = fileWindows.get(owner);
+  if (!at || now - at > FILE_WINDOW_MS) return false;
+  const t = String(userText || "").replace(/[.,!?;:]+/g, "").replace(/\s+/g, " ").trim();
+  return FILE_WINDOW_WORDS.test(t);
+}

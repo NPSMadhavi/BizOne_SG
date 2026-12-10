@@ -13,6 +13,10 @@ export type AssistantIdentity = {
   endOfSpeechMs?: number;
   /** Someone in this company has a voice learnt by the server's speaker recognition. */
   hasEnrolledVoices?: boolean;
+  /** Voice Match: the signed-in user's voice is learnt, so only their voice runs voice commands. */
+  myVoiceEnrolled?: boolean;
+  /** Voice Match strictness for the signed-in user's voice. */
+  voiceMatchStrictness?: "standard" | "strict";
   /** The server's agent engine is on (VEDA_BRAIN=engine): every message goes to it, no browser shortcuts. */
   agentBrain?: boolean;
 };
@@ -37,6 +41,8 @@ export const DEFAULT_ASSISTANT: AssistantIdentity = {
   allowInterruptions: true,
   endOfSpeechMs: 1400,
   hasEnrolledVoices: false,
+  myVoiceEnrolled: false,
+  voiceMatchStrictness: "standard",
   agentBrain: false,
 };
 
@@ -70,7 +76,10 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     hasEnrolledVoices: Array.isArray((next as any)?.speakers)
       ? (next as any).speakers.length > 0
       : typeof next?.hasEnrolledVoices === "boolean" ? next.hasEnrolledVoices : Boolean(current.hasEnrolledVoices),
-    // Only GET /api/ai-assistant reports it; a settings save keeps what we knew.
+    // Only GET /api/ai-assistant reports these; a settings save keeps what we knew.
+    myVoiceEnrolled: typeof (next as any)?.myVoiceEnrolled === "boolean" ? (next as any).myVoiceEnrolled : Boolean(current.myVoiceEnrolled),
+    voiceMatchStrictness: (next as any)?.voiceMatchStrictness === "strict" ? "strict"
+      : (next as any)?.voiceMatchStrictness === "standard" ? "standard" : (current.voiceMatchStrictness || "standard"),
     agentBrain: typeof next?.agentBrain === "boolean" ? next.agentBrain : Boolean(current.agentBrain),
   };
   if (typeof window !== "undefined") {
@@ -299,4 +308,9 @@ export function isAssistantWake(raw: string, identity: AssistantIdentity = curre
 
 export function stripAssistantWake(raw: string, identity: AssistantIdentity = current): string {
   return matchAssistantWake(raw, identity).followOn || "";
+}
+
+/** Voice Match is on for this user: their voice is learnt, so other voices are ignored. */
+export function voiceMatchOn(): boolean {
+  return Boolean(current.myVoiceEnrolled);
 }

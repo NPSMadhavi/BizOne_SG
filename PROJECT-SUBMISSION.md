@@ -240,7 +240,6 @@ The voice service uses CPU-based SpeechBrain ECAPA-TDNN speaker recognition and 
 
 ### Additional Services
 
-- `speaker-service` - Python voice-speaker recognition service
 - `scripts` - development, migration, backup, audit, and deployment scripts
 - `db-scripts` - database schema and knowledge-transfer scripts
 - `artifacts/po-app/dist` - built frontend output
@@ -335,7 +334,7 @@ npm run build
 
 ### Voice service
 
-Follow `speaker-service/README.md` to create the Python environment and install SpeechBrain dependencies.
+Speaker recognition runs in the separate speaker-recognition engine, reached through the AI gateway (`VEDA_GATEWAY_URL`).
 
 ## 9. Testing and Validation
 

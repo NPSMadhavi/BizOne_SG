@@ -145,7 +145,10 @@ const RING_SECONDS = 4;
 /** Keep the last few seconds of microphone audio while voice listening is on. */
 export function startVoiceRing(): void {
   if (ringProcessor || typeof navigator === "undefined" || !navigator.mediaDevices) return;
-  void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+  // Echo cancellation on: a command said over her replies is checked without her own voice in it.
+  void navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  }).then((stream) => {
     if (ringProcessor) {
       stream.getTracks().forEach((track) => track.stop());
       return;

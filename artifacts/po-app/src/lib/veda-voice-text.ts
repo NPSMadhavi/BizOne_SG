@@ -71,3 +71,48 @@ export function isDanglingFragment(text: string): boolean {
   if (words.length > 6) return false; // a long sentence ending in "to" is usually complete enough to answer
   return BARE_VERB.test(t) || DANGLING_END.test(t);
 }
+
+// Import opens the computer's own file window, which only the person can use (browser security).
+// "Open" or "select it" said right after is about that window, not a cut-off request.
+let filePickerOpenedAt = 0;
+const FILE_PICKER_FRESH_MS = 2 * 60_000;
+const FILE_PICKER_WORDS = /^(?:(?:ok(?:ay)?|now|yes|yeah|please|then)\s+)*(?:open|open it|open the file|select|select it|select the (?:file|csv)|choose|choose it|choose the (?:file|csv)|pick|pick it|pick the (?:file|csv)|upload|upload it|upload the (?:file|csv)|click open)(?:\s+(?:it|now|please))?$/i;
+export const FILE_PICKER_HINT = "For security, your browser only lets you choose the file yourself. Pick the CSV in the window that opened, then click Open.";
+
+export function noteFilePickerOpened(now = Date.now()): void { filePickerOpenedAt = now; }
+export function clearFilePicker(): void { filePickerOpenedAt = 0; }
+
+/** "open" / "select it" within two minutes of an import opening the file window. */
+export function isFilePickerFollowUp(text: string, now = Date.now()): boolean {
+  if (!filePickerOpenedAt || now - filePickerOpenedAt > FILE_PICKER_FRESH_MS) return false;
+  const t = String(text || "").replace(/[.,!?;:]+/g, "").replace(/\s+/g, " ").trim();
+  return FILE_PICKER_WORDS.test(t);
+}
+
+/**
+ * Arm the file-window state on ANY file input click (the user's own "Upload Statement" click, the
+ * assistant's pageAction or ui click) and disarm it when a file is chosen or the window is
+ * cancelled. onChange tells the server too. Returns an uninstall function.
+ */
+export function installFilePickerWatch(doc: Document, onChange?: (open: boolean) => void): () => void {
+  const isFileInput = (t: EventTarget | null) =>
+    Boolean(t && (t as HTMLInputElement).tagName === "INPUT" && (t as HTMLInputElement).type === "file");
+  const onClick = (e: Event) => {
+    if (!isFileInput(e.target)) return;
+    noteFilePickerOpened();
+    onChange?.(true);
+  };
+  const onDone = (e: Event) => {
+    if (!isFileInput(e.target)) return;
+    clearFilePicker();
+    onChange?.(false);
+  };
+  doc.addEventListener("click", onClick, true);
+  doc.addEventListener("change", onDone, true);
+  doc.addEventListener("cancel", onDone, true);
+  return () => {
+    doc.removeEventListener("click", onClick, true);
+    doc.removeEventListener("change", onDone, true);
+    doc.removeEventListener("cancel", onDone, true);
+  };
+}

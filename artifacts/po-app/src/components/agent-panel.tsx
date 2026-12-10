@@ -7,7 +7,8 @@ import {
   type VoiceConvState,
 } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
-import { isDanglingFragment, writeSpokenEmails } from "@/lib/veda-voice-text";
+import { runScroll, type ScrollDirection, type ScrollTarget } from "@/lib/veda-scroll";
+import { FILE_PICKER_HINT, installFilePickerWatch, isDanglingFragment, isFilePickerFollowUp, writeSpokenEmails } from "@/lib/veda-voice-text";
 import { matchVoiceControl, logVoiceControl } from "@/lib/voice-controls";
 import {
   installVoiceTimelineGlobals,
@@ -16,6 +17,8 @@ import {
 import {
   attachVoiceVisibilityHandlers,
   cancelSpeak as runtimeCancelSpeak,
+  holdSpeakForBargeIn,
+  resumeHeldSpeak,
   setBargeListenerActive,
   classifyTranscriptEcho,
   configureVoiceRuntime,
@@ -57,6 +60,18 @@ import {
 } from "@/lib/veda-echo-guard";
 
 installVoiceTimelineGlobals();
+// Any file window (Upload Statement, Import…) arms the "open = pick the file yourself" answer;
+// the server is told too, so it answers the same way. Installed once per page load.
+if (typeof document !== "undefined" && !(window as any).__vedaFilePickerWatch) {
+  (window as any).__vedaFilePickerWatch = installFilePickerWatch(document, (open) => {
+    try {
+      void fetch(`${import.meta.env.BASE_URL.replace(/\/$/, "")}/api/agent/ui-ack`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+        body: JSON.stringify({ action: "file_window", open }),
+      }).catch(() => { /* the browser-side check still works */ });
+    } catch { /* ignore */ }
+  });
+}
 import {
   acquireSharedMic,
   getSharedMicStream,
@@ -68,6 +83,11 @@ import {
   vadConfigForSensitivity,
   ResponseGenerationGuard,
   MIC_CONSTRAINTS,
+  BargeInGate,
+  evaluateBargeInFrame,
+  newBargeInVadState,
+  isLikelyEcho,
+  worthInterruptingThinking,
 } from "@/lib/veda-voice-engine";
 
 const _responseGen = new ResponseGenerationGuard();
@@ -81,7 +101,7 @@ try {
 import {
   Send, Mic, Volume2, Loader2, Sparkles, ExternalLink,
   Square, BarChart2, Navigation, X, CheckCircle2, Plus, Radio,
-  PanelRightClose, Columns,
+  PanelRightClose, Columns, MicOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
@@ -103,9 +123,11 @@ import {
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, endOfSpeechMs } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, endOfSpeechMs, voiceMatchOn } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
+import { ignoredVoiceNotice } from "@/lib/voice-match-gate";
+import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
 import {
   isGuidedCreatePath,
   sanitizeGuidedAnswer,
@@ -160,6 +182,8 @@ interface Message {
   progressNote?: string;
   verified?: boolean;
   verifyClaim?: string;
+  /** A quiet status line in the log ("Ignored voice (speaker did not match)"); never sent to the model. */
+  notice?: boolean;
 }
 
 // ── Memory ────────────────────────────────────────────────────────────────────
@@ -1133,7 +1157,13 @@ function stopAllSentenceSpeakers() {
 }
 
 /** Sentence-by-sentence streaming speaker for human-like low-latency voice replies. */
-function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: string) => void) {
+function createSentenceSpeaker(
+  signal?: AbortSignal,
+  onInterrupt?: (command: string) => void,
+  // Called the moment the user is confirmed talking over her (before their sentence is finished):
+  // the turn stops its request at once so nothing more runs on the server for it.
+  onCut?: () => void,
+) {
   let buf = "";
   let queue = Promise.resolve();
   let spokeAny = false;
@@ -1146,6 +1176,8 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
   let interruptHandled = false;
   // Set once the user starts talking over her: resolves after what they said has been handed on.
   let capture: Promise<void> | null = null;
+  // The user's words are being captured after a cut: stopping must not drop them.
+  let cutting = false;
 
   const startBargeListener = () => {
     if (bargeCtrl || !onInterrupt || !bargeInAllowed(signal)) return;
@@ -1157,11 +1189,17 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     let cut = false;
     // Assigned right below, before any speech event can call the cut handler.
     let handled: Promise<void> | null = null;
-    const heardPromise = listenForBargeIn(() => spokenSoFar, ctrl.signal, () => {
+    const heardPromise = listenForBargeIn(() => spokenSoFar || lastSpokenForEcho(), ctrl.signal, () => {
       cut = true;
+      cutting = true;
       stopped = true;
       capture = handled;
       cancelSpeech({ bargeIn: true });
+      try { onCut?.(); } catch { /* ignore */ }
+    }, {
+      // Before she has said anything (still working on it), "okay" / "hmm" does not stop the request.
+      accept: (words) => Boolean(spokenSoFar) || worthInterruptingThinking(words),
+      ...(voiceMatchOn() ? { verifySpeaker: assertSpeakerForVoice } : {}),
     });
     handled = heardPromise.then(async (heard) => {
       // Listener done (interrupt captured or reply over): let the normal listener have the mic.
@@ -1203,8 +1241,14 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     buf = "";
     _activeSentenceSpeakers.delete(handle);
     // Called from the interrupt handler too: the listener has already captured what they said.
-    if (!interruptHandled) stopBargeListener();
+    if (!interruptHandled && !cutting) stopBargeListener();
     cancelSpeech();
+  };
+  /** The user cut in: wait until their words are handed on (bounded), instead of dropping them. */
+  const waitForInterrupt = async (): Promise<boolean> => {
+    if (!capture) return false;
+    await Promise.race([capture, new Promise<void>((r) => setTimeout(r, endOfSpeechMs() + 8000))]);
+    return true;
   };
   const handle = { stop };
   _activeSentenceSpeakers.add(handle);
@@ -1230,7 +1274,25 @@ function createSentenceSpeaker(signal?: AbortSignal, onInterrupt?: (command: str
     return spokeAny;
   };
 
-  return { push, flush, stop, get spokeAny() { return spokeAny; } };
+  // listenNow: open the barge-in listener while she is still working on the request.
+  return { push, flush, stop, waitForInterrupt, listenNow: startBargeListener, get spokeAny() { return spokeAny; }, get interrupting() { return cutting; } };
+}
+
+/** Her last spoken line, for telling her own voice apart from the user's while she is between sentences. */
+function lastSpokenForEcho(): string {
+  return _lastTtsSpokenText || getLastSpokenText() || "";
+}
+
+/** "voice" while a spoken turn is being sent (Voice Match checks it on the server); else "text". */
+let _turnInputMode: "voice" | "text" = "text";
+
+/** Set when the user cut her off; the next request tells the server so (veda interrupted marker). */
+let _previousInterrupted = false;
+function notePreviousInterrupted(): void { _previousInterrupted = true; }
+function takePreviousInterrupted(): boolean {
+  const v = _previousInterrupted;
+  _previousInterrupted = false;
+  return v;
 }
 
 function cancelSpeech(opts?: { bargeIn?: boolean; abortStt?: boolean }) {
@@ -1456,10 +1518,92 @@ function bargeInWords(transcript: string, spoken: string): string {
   return "";
 }
 
-/** Listen while Veda speaks. Local VAD cuts TTS immediately; STT captures the utterance. */
-function listenForBargeIn(spokenText: string | (() => string), signal: AbortSignal, onCut: () => void): Promise<string> {
+/** Pause every way she may be talking (runtime audio, this panel's audio, device voice). */
+function holdAllSpeech(): boolean {
+  let held = holdSpeakForBargeIn();
+  try { if (_gatewayAudioEl && !_gatewayAudioEl.paused) { _gatewayAudioEl.pause(); held = true; } } catch { /* ignore */ }
+  return held;
+}
+function resumeAllSpeech(): void {
+  resumeHeldSpeak();
+  try { if (_gatewayAudioEl?.paused && _gatewayAudioEl.src) void _gatewayAudioEl.play().catch(() => { /* ignore */ }); } catch { /* ignore */ }
+}
+
+/**
+ * Speech energy on the (echo-cancelled) mic while she talks: pause her within a frame.
+ * Returns a stop function. Does nothing where Web Audio or the mic stream is unavailable
+ * (speech-to-text still cuts her off then, a little later).
+ */
+function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () => void, onResume: () => void): () => void {
+  let stopped = false;
+  let raf = 0;
+  let ctx: AudioContext | null = null;
+  let acquired = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (raf) cancelAnimationFrame(raf);
+    try { void ctx?.close(); } catch { /* ignore */ }
+    if (acquired) releaseSharedMic();
+  };
+  const run = (stream: MediaStream) => {
+    if (stopped || signal.aborted) { stop(); return; }
+    try {
+      const AC = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AC) return;
+      ctx = new AC();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.2;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      const startedAt = Date.now();
+      let vad = newBargeInVadState();
+      const tick = () => {
+        if (stopped || signal.aborted) return;
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
+        const now = Date.now();
+        const r = evaluateBargeInFrame(vad, Math.sqrt(sum / data.length), now, startedAt);
+        vad = r.state;
+        if (r.onset && gate.onset(now, isSpeakingNow() || _isSpeakingTts) === "hold") onHold();
+        if (gate.tick(now) === "resume") onResume();
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    } catch { /* no Web Audio: STT path only */ }
+  };
+  const shared = getSharedMicStream();
+  if (shared) run(shared);
+  else if (typeof navigator !== "undefined" && "mediaDevices" in navigator && typeof navigator.mediaDevices?.getUserMedia === "function") {
+    void acquireSharedMic().then((s) => { acquired = true; run(s); }).catch(() => { /* STT path only */ });
+  }
+  return stop;
+}
+
+/**
+ * Listen while Veda speaks (or works on a request). Speech energy pauses her at once; she stops
+ * for good when speech-to-text hears words that are not her own; otherwise she resumes.
+ * accept: extra filter for the words (e.g. "okay" while she is thinking does not stop the request).
+ */
+function listenForBargeIn(
+  spokenText: string | (() => string),
+  signal: AbortSignal,
+  onCut: () => void,
+  opts?: {
+    accept?: (words: string) => boolean;
+    // Voice Match: is it the enrolled user? Until it answers she stays paused; another voice
+    // never stops her reply or cancels her work.
+    verifySpeaker?: () => Promise<boolean>;
+  },
+): Promise<string> {
   const spokenNow = () => (typeof spokenText === "function" ? spokenText() : spokenText);
   return new Promise(resolve => {
+    const gate = new BargeInGate();
+    const stopEnergy = watchBargeInEnergy(gate, signal,
+      () => { if (holdAllSpeech()) logEchoDebug("barge-in hold", {}); },
+      () => { logEchoDebug("barge-in resume (not the user)", {}); resumeAllSpeech(); });
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     let rec: any = null;
     let heard = "";
@@ -1469,6 +1613,9 @@ function listenForBargeIn(spokenText: string | (() => string), signal: AbortSign
     let startTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
     let lastWordsAt = 0;
+    let verifying = false;
+    let rejectedUntil = 0;
+    let latestWords = "";
     // The user may still be talking: wait for their pause, not the first word.
     const pauseMs = endOfSpeechMs();
     const maxCheck = () => {
@@ -1478,12 +1625,16 @@ function listenForBargeIn(spokenText: string | (() => string), signal: AbortSign
     const fireCut = (reason: string) => {
       if (cutFired || signal.aborted) return;
       cutFired = true;
+      gate.words();
       logEchoDebug("barge-in cut", { reason });
       onCut();
       if (!maxWait) maxWait = setTimeout(maxCheck, Math.max(2500, pauseMs * 2));
     };
     const release = () => {
       clearTimeout(startTimer); clearTimeout(settle); clearTimeout(maxWait);
+      // Paused on a sound that never became words: carry on speaking.
+      if (gate.isHeld && !cutFired && !signal.aborted) resumeAllSpeech();
+      stopEnergy();
       if (rec && _activeSpeechRec === rec) killSpeechMic();
     };
     const finish = () => {
@@ -1493,7 +1644,7 @@ function listenForBargeIn(spokenText: string | (() => string), signal: AbortSign
       release();
       resolve(heard);
     };
-    if (!SR || signal.aborted) return finish();
+    if (!SR || signal.aborted) { stopEnergy(); return finish(); }
     signal.addEventListener("abort", finish, { once: true });
 
     const start = () => {
@@ -1510,9 +1661,37 @@ function listenForBargeIn(spokenText: string | (() => string), signal: AbortSign
           text += (evt.results[i][0]?.transcript || "") + " ";
           if (!evt.results[i].isFinal) final = false;
         }
-        const words = bargeInWords(normalizeVoiceTranscript(text), spokenNow());
+        const raw = normalizeVoiceTranscript(text);
+        // Her own reply coming back through the speaker is never an interruption.
+        if (isLikelyEcho(raw, spokenNow())) return;
+        const words = bargeInWords(raw, spokenNow());
         if (!words) return;
+        if (!heard && opts?.accept && !opts.accept(words)) return;
+        latestWords = words;
         if (heard === words && !final) return;
+        if (!heard && opts?.verifySpeaker) {
+          // Pause now; stop for good only if it's the enrolled voice.
+          if (verifying || Date.now() < rejectedUntil) return;
+          verifying = true;
+          holdAllSpeech();
+          void opts.verifySpeaker().then((ok) => {
+            verifying = false;
+            if (finished || signal.aborted) return;
+            if (!ok) {
+              logEchoDebug("barge-in ignored: speaker did not match", { words: latestWords });
+              rejectedUntil = Date.now() + 2500;
+              resumeAllSpeech();
+              window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
+              return;
+            }
+            fireCut("stt_verified");
+            heard = latestWords;
+            lastWordsAt = Date.now();
+            clearTimeout(settle);
+            settle = setTimeout(finish, isPauseCommand(heard) || isStopCommand(heard) ? 150 : pauseMs);
+          }, () => { verifying = false; resumeAllSpeech(); });
+          return;
+        }
         if (!heard) {
           logEchoDebug("barge-in", { words });
           fireCut("stt");
@@ -1574,7 +1753,8 @@ async function interpretBargeIn(heard: string): Promise<{ interrupted: true; sto
   }
   // Personal / restricted voice access: a command said over her goes through the same speaker
   // check as the wake listener; an unknown voice only gets her to stop talking.
-  if (getAssistantIdentity().voiceAccessMode !== "standard" && !(await assertSpeakerForVoice())) {
+  if (voiceMatchOn() && !(await assertSpeakerForVoice())) {
+    window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
     voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
     return { interrupted: true };
   }
@@ -1740,7 +1920,7 @@ async function streamChat(
   onEmail?: (docType: string, id: number, recipients: string[], docNumber?: string) => void,
   currentPath?: string,
   selectedCompanyId?: number | null,
-  onUiEvent?: (ev: { type: string; direction?: string; path?: string; entity?: string; label?: string }) => void,
+  onUiEvent?: (ev: { type: string; direction?: string; target?: string; path?: string; entity?: string; label?: string }) => void,
   onRecordEvent?: (ev: { type: string; entity?: string; matches?: any[]; record?: any; id?: number; mode?: VedaRecordMode; name?: string; path?: string; label?: string }) => void,
   onOrchEvent?: (ev: { type: string; [k: string]: unknown }) => void,
 ): Promise<"superseded" | void> {
@@ -1774,6 +1954,10 @@ async function streamChat(
     body: JSON.stringify({
       messages, memory, currentPath, selectedCompanyId, formContext, formSnapshot, screenContext, dashboardRange,
       agentSessionId, requestId,
+      // The user cut off her last reply: she answers the new message directly.
+      previousInterrupted: takePreviousInterrupted(),
+      // Voice Match: spoken turns are checked on the server too (typed ones never are).
+      inputMode: _turnInputMode,
       // Voice turns only: lets the server attach its own record of who is speaking.
       speakerCheckId: takeSpeakerCheckId(),
       pageCatalog: pageCatalogForServer(),
@@ -1796,6 +1980,8 @@ async function streamChat(
     buf += dec.decode(value, { stream: true });
     const lines = buf.split("\n"); buf = lines.pop() ?? "";
     for (const line of lines) {
+      // Cancelled (the user talked over her): nothing more from this turn may touch the screen.
+      if (signal.aborted) { refreshIfSubmitted(); return; }
       if (!line.startsWith("data: ")) continue;
       try {
         const ev = JSON.parse(line.slice(6));
@@ -1810,6 +1996,11 @@ async function streamChat(
         }
         // A newer message from this user took over on the server: this turn ends with no reply.
         if (ev.type === "superseded") { refreshIfSubmitted(); return "superseded"; }
+        // Voice Match: the server ignored a voice that isn't this user's. Nothing ran.
+        if (ev.type === "voice_ignored") {
+          window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: "UNAUTHORIZED_SPEAKER" } }));
+          return "superseded";
+        }
         if (ev.type === "text" && ev.content) onText(ev.content);
         if (ev.type === "tool_call" && ev.name) {
           onTool(ev.name);
@@ -3085,6 +3276,17 @@ export function AgentPanel() {
           continue;
         }
         lastTranscriptRef.current = { text: command.trim(), at: nowMs };
+        if (!heldFragment && isFilePickerFollowUp(command, nowMs)) {
+          // "Open" / "select it" just after Import opened the computer's file window: only the
+          // person can pick there, so say how instead of holding it as a cut-off request.
+          voiceTimelineMark("file_picker_hint", { text: command.slice(0, 40) });
+          setMessages(p => [...p,
+            { id: `picker-u-${nowMs}`, role: "user", content: command, fromVoice: true },
+            { id: `picker-${nowMs}`, role: "assistant", content: FILE_PICKER_HINT, complete: true }]);
+          setConvState("speaking");
+          await speakInterruptible(FILE_PICKER_HINT);
+          continue;
+        }
         if (heldFragment) {
           command = `${heldFragment.replace(/[.,!?]+$/, "")} ${command}`;
           heldFragment = "";
@@ -3242,6 +3444,23 @@ export function AgentPanel() {
   const [voiceUnlockNeeded, setVoiceUnlockNeeded] = useState(false);
   const [voiceGettingReady, setVoiceGettingReady] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  // Voice Match ignored a voice: one quiet line in the log (not repeated back to back), and
+  // nothing runs. Reached from every voice path (wake, conversation, barge-in, mic button, server).
+  const noteIgnoredVoiceRef = useRef<(code: string | null) => void>(() => {});
+  noteIgnoredVoiceRef.current = (code) => {
+    const text = ignoredVoiceNotice(code);
+    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", code });
+    setMessages((p) => {
+      const last = p[p.length - 1];
+      if (last?.notice && last.content === text) return p;
+      return [...p, { id: `voice-ignored-${Date.now()}`, role: "assistant", content: text, complete: true, notice: true }];
+    });
+  };
+  useEffect(() => {
+    const onIgnored = (e: Event) => noteIgnoredVoiceRef.current(((e as CustomEvent).detail?.code as string) || null);
+    window.addEventListener("veda:voice-ignored", onIgnored);
+    return () => window.removeEventListener("veda:voice-ignored", onIgnored);
+  }, []);
   const [ttsDegraded, setTtsDegraded] = useState(false);
 
   const wakeSupported = !!(
@@ -3303,13 +3522,7 @@ export function AgentPanel() {
     };
     // Another person, a TV, or her own voice from the speakers: ignore it silently.
     const rejectVoice = () => {
-      const code = lastSpeakerRejectCode();
-      voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", code });
-      setVoiceNotice(code === "SPEAKER_SERVICE_UNAVAILABLE"
-        ? "Voice lock is on but voice recognition isn't running — voice commands are blocked. Turn it off in Settings → AI Assistant."
-        : code === "NO_CLIP"
-          ? "Didn't catch enough of your voice to check it — please say it again."
-          : "Voice not recognised — ignored");
+      noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
       resumeAfterRejectedVoice();
     };
     configureVoiceRuntime({
@@ -3528,7 +3741,7 @@ export function AgentPanel() {
     };
   }, [handsFree]);
 
-  const history = messages.filter(m => m.content).map(m => ({ role: m.role, content: m.content }));
+  const history = messages.filter(m => m.content && !m.notice).map(m => ({ role: m.role, content: m.content }));
 
   const dispatchDirectoryCreateIfNeeded = useCallback((targetPath: string) => {
     if (targetPath.includes("/customers?vedaNew=1")) {
@@ -3578,7 +3791,7 @@ export function AgentPanel() {
     dispatchDirectoryCreateIfNeeded(normalized);
   }, [navigate, hasModuleAccess, dispatchDirectoryCreateIfNeeded]);
 
-  const handleUiEvent = useCallback(async (ev: { type: string; direction?: string; path?: string; entity?: string; label?: string; confirmedDiscard?: boolean }) => {
+  const handleUiEvent = useCallback(async (ev: { type: string; direction?: string; target?: string; path?: string; entity?: string; label?: string; confirmedDiscard?: boolean }) => {
     if (ev.type === "open_form" && ev.path) {
       unlockVedaModules();
       const targetPath = normalizeNavPath(ev.path);
@@ -3604,10 +3817,11 @@ export function AgentPanel() {
         navigate("/dashboard");
       }
     } else if (ev.type === "scroll_page") {
-      const main = document.querySelector("main") || window;
-      const top = ev.direction === "top" ? 0 : ev.direction === "bottom" ? 99999 : undefined;
-      if (top !== undefined) main.scrollTo({ top, behavior: "smooth" });
-      else main.scrollBy({ top: ev.direction === "up" ? -420 : 420, behavior: "smooth" });
+      // The page, the left menu, or an open dialog — and report whether it really moved.
+      const target = (["main", "sidebar", "modal"].includes(String(ev.target)) ? ev.target : "main") as ScrollTarget;
+      const direction = (["up", "down", "top", "bottom"].includes(String(ev.direction)) ? ev.direction : "down") as ScrollDirection;
+      const r = runScroll(target, direction);
+      postVedaUiAck({ action: "scroll_page", ok: r.ok, detail: r, at: Date.now() });
     } else if (ev.type === "close_panel") {
       setOpen(false);
     }
@@ -3727,6 +3941,18 @@ export function AgentPanel() {
     text = normalizeVoiceTranscript(text);
 
     let answerText = text.trim();
+    // First of all: "open" / "select it" right after a file window opened is about that window
+    // (typed, mic button or voice loop alike) — never a cut-off request for the model to guess at.
+    if (isFilePickerFollowUp(answerText)) {
+      voiceTimelineMark("file_picker_hint", { text: answerText.slice(0, 40), via: fromVoice ? "voice" : "typed" });
+      setInput("");
+      const at = Date.now();
+      setMessages(p => [...p,
+        { id: `picker-u-${at}`, role: "user", content: answerText, fromVoice },
+        { id: `picker-${at}`, role: "assistant", content: FILE_PICKER_HINT, complete: true }]);
+      if (fromVoice || handsFree) await speak(FILE_PICKER_HINT);
+      return;
+    }
     if (isShutdownCommand(answerText)) {
       logVoiceControl("shutdown", answerText);
       setInput("");
@@ -3797,12 +4023,28 @@ export function AgentPanel() {
           // "Veda" / "wait" — stop talking and listen.
           window.setTimeout(() => activateVedaRef.current(), 60);
         }
+      },
+      // The moment their words are confirmed (not when their sentence ends): stop this turn's
+      // request so the server runs nothing more for it, drop its late screen actions, and show
+      // Listening while they finish speaking.
+      () => {
+        voiceTimelineMark("barge_in_cut_turn", { thinking: !full });
+        notePreviousInterrupted();
+        isSpeakingRef.current = false;
+        _isSpeakingTts = false;
+        _responseGen.invalidate();
+        try { abortRef.current?.abort(); } catch { /* ignore */ }
+        setConvState("listening");
+        setConvText("Listening…");
       }) : null;
+    // Voice turns: the user may talk over her while she is still working, not only while she speaks.
+    if (fromVoice) speaker?.listenNow();
     let full = "";
     try {
       // The user's words go to the model unchanged; form rules live in config/veda/engine-guidance.md.
       const userContent = answerText;
       console.info("[VEDA-DEBUG][LLM-REQ]", { path: fromVoice ? "mic_voice" : "typed_chat", agentPath, userContent, historyLen: history.length });
+      _turnInputMode = fromVoice ? "voice" : "text";
       const streamStatus = await streamChat(
         [...history, { role: "user", content: userContent }],
         memory,
@@ -3847,6 +4089,8 @@ export function AgentPanel() {
           }
         },
       );
+      // They cut in: hand their words on before this turn ends (the voice loop runs them next).
+      if (speaker?.interrupting) await speaker.waitForInterrupt();
       if (!full.trim() && (streamStatus === "superseded" || !_responseGen.isCurrent(genId))) {
         // A newer turn took over (the user spoke again): it answers; this one leaves no bubble behind.
         setMessages(p => p.filter(m => m.id !== aid));
@@ -3881,7 +4125,8 @@ export function AgentPanel() {
     } catch (e: any) {
       if (e.name === "AbortError") {
         // Barge-in aborted the stream — keep whatever text we have and continue chat.
-        speaker?.stop();
+        // Their words are still being captured: wait for them (the voice loop takes them next).
+        if (!(await speaker?.waitForInterrupt())) speaker?.stop();
         setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, content: full || m.content || "…" } : m));
       } else {
         // The model could not be reached: say so, and nothing else (no guessing what was meant).
@@ -3892,7 +4137,11 @@ export function AgentPanel() {
         if (fromVoice) await reply(msg);
         else if (handsFree) void speak(msg);
       }
-    } finally { isSpeakingRef.current = false; setThinking(false); abortRef.current = null; }
+    } finally {
+      // The thinking-time listener must not outlive a turn that ended without speaking.
+      if (fromVoice && speaker && !speaker.interrupting) speaker.stop();
+      isSpeakingRef.current = false; setThinking(false); abortRef.current = null;
+    }
   }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
   runTurnRef.current = runTurn;
 
@@ -3941,6 +4190,8 @@ export function AgentPanel() {
     // Wake listening resumes when this mic loop ends (see the runtime effect on panelListening).
     if (convActiveRef.current) stopConversation();
     stopVoiceRuntime();
+    // Voice Match: keep the last seconds of audio so each command can be checked.
+    if (voiceMatchOn()) startVoiceRing();
     setVoiceError(null);
     setMicError(false);
     setPanelListening(true);
@@ -3962,6 +4213,11 @@ export function AgentPanel() {
         const trimmed = String(t || "").trim();
         if (!trimmed) {
           // Interrupted with "wait/hold on" — keep the mic open and continue chat.
+          continue;
+        }
+        // Voice Match: the mic button takes only the enrolled voice too.
+        if (voiceMatchOn() && !(await assertSpeakerForVoice())) {
+          noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
           continue;
         }
         lastSpokenWordsRef.current = trimmed;
@@ -3992,6 +4248,7 @@ export function AgentPanel() {
     } catch {
       setVoiceError("Voice listening failed — try again or type instead.");
     } finally {
+      stopVoiceRing();
       setPanelListening(false);
       setConvState("idle");
       setConvText("");
@@ -4159,7 +4416,13 @@ export function AgentPanel() {
           /* ── Chat thread ── */
           <div className="space-y-4">
             {earlierButton}
-            {messages.map(msg => (
+            {messages.map(msg => msg.notice ? (
+              <div key={msg.id} className="flex justify-center" data-veda-notice="true">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-500">
+                  <MicOff className="h-3 w-3" /> {msg.content}
+                </span>
+              </div>
+            ) : (
               <div key={msg.id} className={cn(
                 "flex gap-2.5",
                 msg.role === "user" ? "justify-end" : "justify-start",

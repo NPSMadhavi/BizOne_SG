@@ -3,6 +3,7 @@
  * Each page builds these itself (Excel/CSV writers, import dialogs, print views), so the
  * assistant presses the page's button rather than re-implementing them. Nothing is deleted here.
  */
+import { noteFilePickerOpened } from "./veda-voice-text";
 
 export type PageActionKind = "export" | "import" | "print";
 export type PageActionFormat = "excel" | "csv" | "pdf";
@@ -132,8 +133,10 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
       }
     }
   }
+  // The file window is the computer's own: "open" / "select it" next is about it (veda-voice-text).
+  if (action === "import") noteFilePickerOpened();
   const note = action === "import"
-    ? `Pressed ${clicked.join(" → ")}. The person chooses the file themselves in the window that opened.`
+    ? `Pressed ${clicked.join(" → ")}. The person chooses the file themselves in the window that opened (browser security); do not press Import again when they say "open" or "select it".`
     : `Pressed ${clicked.join(" → ")}.`;
   return { ok: true, action, format, clicked, note };
 }

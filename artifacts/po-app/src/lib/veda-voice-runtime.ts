@@ -2,8 +2,8 @@
  * Single-owner Veda voice runtime: mic state machine, AudioContext unlock, singleton TTS.
  * Timeline events go through voiceTimelineMark (flagged).
  */
-import { getAssistantName, matchAssistantWake } from "@/lib/assistant-identity";
-import { stopVoiceRing } from "@/lib/voice-sample";
+import { getAssistantName, matchAssistantWake, voiceMatchOn } from "@/lib/assistant-identity";
+import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
@@ -149,7 +149,9 @@ function killRec(reason: string) {
   const rec = _rec;
   _rec = null;
   if (!rec) return;
-  stopVoiceRing();
+  // Voice Match keeps the last seconds of audio across recogniser restarts (before and during her
+  // replies too), so a command said over her can still be checked. Otherwise nothing is kept.
+  if (!voiceMatchOn()) stopVoiceRing();
   voiceTimelineMark("sr_abort", { reason });
   try {
     rec.onresult = null;
@@ -831,6 +833,31 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
   }
 }
 
+/**
+ * Barge-in: pause what she is saying the moment speech is heard (one frame), without ending it.
+ * resumeHeldSpeak() carries on if it wasn't the user; cancelSpeak() ends it if it was.
+ * Returns true when something was playing and is now paused.
+ */
+export function holdSpeakForBargeIn(): boolean {
+  let held = false;
+  try {
+    if (_gatewayAudio && !_gatewayAudio.paused) { _gatewayAudio.pause(); held = true; }
+  } catch { /* ignore */ }
+  try {
+    const ss = typeof window !== "undefined" ? window.speechSynthesis : null;
+    if (ss?.speaking && !ss.paused) { ss.pause(); held = true; }
+  } catch { /* ignore */ }
+  if (held) voiceTimelineMark("tts_hold_barge_in");
+  return held;
+}
+
+/** Not the user after all (her own voice, a cough): carry on from where she paused. */
+export function resumeHeldSpeak(): void {
+  try { if (_gatewayAudio?.paused && _gatewayAudio.src) void _gatewayAudio.play().catch(() => { /* ignore */ }); } catch { /* ignore */ }
+  try { if (typeof window !== "undefined" && window.speechSynthesis?.paused) window.speechSynthesis.resume(); } catch { /* ignore */ }
+  voiceTimelineMark("tts_resume_after_false_barge_in");
+}
+
 export function cancelSpeak(reason = "cancel"): void {
   voiceTimelineMark("tts_cancel", { reason });
   const wasSpeaking = _isSpeaking || (typeof window !== "undefined" && Boolean(window.speechSynthesis?.speaking));
@@ -882,6 +909,8 @@ function ensureRecognition() {
     rec.lang = _lang;
     rec.maxAlternatives = 8;
     _rec = rec;
+    // Voice Match: keep the last few seconds of microphone audio to check who said each command.
+    if (voiceMatchOn()) startVoiceRing();
     // No second microphone capture: it only fed the voice check, which is off (anyone's voice is taken).
     let buf = "";
     let lastFinalAt = 0;
@@ -1135,6 +1164,7 @@ export function stopVoiceRuntime() {
   _recDesired = false;
   clearTimers();
   killRec("stop");
+  stopVoiceRing();
   cancelSpeak("stop_runtime");
   setPhase("IDLE", "stop");
 }

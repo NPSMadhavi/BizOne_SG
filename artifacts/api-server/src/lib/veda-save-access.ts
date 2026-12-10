@@ -60,6 +60,19 @@ export function asksToSaveNow(text: string): boolean {
   return /\b(?:save|submit|post|create|add|update|record)\b/i.test(t);
 }
 
+/** The reply asks permission to save ("I've filled in Sample Construction — shall I save it?"). */
+export function asksPermissionToSave(reply: string): boolean {
+  const t = String(reply || "");
+  return /\b(?:shall|should|can|may) i\b[^?]{0,80}\b(?:save|submit|post|create|add)\b[^?]*\?/i.test(t)
+    || /\b(?:do you )?want me to\b[^?]{0,80}\b(?:save|submit|post|create|add)\b[^?]*\?/i.test(t)
+    || /\bready to (?:save|submit|post)\b[^?]*\?/i.test(t);
+}
+
+/** Sent back to the model when it asked to save although the user said not to ask. */
+export function saveNowMessage(userText: string): string {
+  return `${userText}\n\n(Save access is on: the user told you not to ask. Save the open form now with submitCurrentForm, then carry on with anything still to do. Do not ask again.)`;
+}
+
 /**
  * Tools that run without the approval question in this turn: covered by save access, or the
  * user's message itself is the instruction to save. Void, send and delete still ask or stay off.

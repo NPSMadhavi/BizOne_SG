@@ -56,3 +56,18 @@ assert.equal(approves("voidInvoice"), false);
 assert.equal(approves("deleteOrganization"), false);
 assert.equal(turnPreApproval(noAccess, "open organizations")("submitCurrentForm"), false);
 console.log("veda-save-access phrases passed");
+
+// The first message of the reported session grants access in that same turn.
+assert.equal(saveAccessIntent("dont ask me shall i save this save it dont ask me i am giving acess for now"), "on");
+
+// "Shall I save it?" while save access is on is caught (the route then saves instead of asking).
+import { asksPermissionToSave, saveNowMessage } from "../veda-save-access.ts";
+for (const ask of ["I've filled in Sample Construction. Shall I save it?", "Do you want me to save this project?",
+  "Should I post the journal now?", "Ready to save?", "Want me to create the customer?"]) {
+  assert.equal(asksPermissionToSave(ask), true, ask);
+}
+for (const no of ["Saved Sample Construction.", "Which customer should this be for?", "What did you want to save?", "Project saved. Moving to Inventory next."]) {
+  assert.equal(asksPermissionToSave(no), false, no);
+}
+assert.match(saveNowMessage("fill all modules"), /submitCurrentForm/);
+console.log("veda-save-access re-drive passed");

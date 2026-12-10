@@ -18,7 +18,8 @@ import {
 } from "../lib/veda-data-tools.js";
 import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
-import { canonicalAssistantText, getCompanyAssistant, type AssistantConfig } from "../lib/ai-assistant.js";
+import { canonicalAssistantText, getCompanyAssistant, getUserVoiceMatch, type AssistantConfig } from "../lib/ai-assistant.js";
+import { IGNORED_VOICE_MESSAGE } from "../lib/ai-assistant-policy.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
 import {
@@ -65,7 +66,7 @@ import {
 } from "../lib/veda-brain.js";
 import { READ_ONLY_TOOL_NAMES, changesStoredData } from "../lib/veda-tool-registry.js";
 import { isMemoryTool, memoryTools, runMemoryTool } from "../lib/veda-memory-tools.js";
-import { speakerContextForTurn, speakerPromptBlock } from "../lib/veda-speaker-context.js";
+import { speakerContextForTurn, speakerPromptBlock, voiceTurnAllowed } from "../lib/veda-speaker-context.js";
 import {
   engineHistoryFromMessages,
   engineSessionId,
@@ -86,8 +87,13 @@ import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
-import { hasSaveAccess, saveAccessIntent, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
-import { checkPageAction, notePageAction } from "../lib/veda-page-action-guard.js";
+import { asksPermissionToSave, hasSaveAccess, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
+import { interruptedContextLine } from "../lib/veda-interrupt.js";
+import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
+import { explainStop, isWhyQuestion, lastStopReason, saveStopReason, stopReasonFor, type StepResult } from "../lib/veda-stop-reason.js";
+import {
+  checkPageAction, clearFileWindow, FILE_WINDOW_HINT, isFileWindowFollowUp, noteFileWindow, notePageAction, opensFileWindow,
+} from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import {
   syncFormSessionFromClient,
@@ -858,6 +864,7 @@ async function executeTool(
       const check = checkPageAction(owner, action, format, String(currentPath || ""), turn?.userText?.() || "");
       if (!check.ok) return { error: check.error, notRun: true, note: check.note };
       notePageAction(owner, action, format, String(currentPath || ""));
+      if (action === "import") noteFileWindow(owner);
       return { _pageAction: true, action, format, summary: args.summary || `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}` };
     }
 
@@ -865,6 +872,8 @@ async function executeTool(
     case "clickUiControl": {
       const label = String(args.name || args.label || "").trim();
       if (!label) return { error: "name is required (the on-screen button or link text)." };
+      // "Upload Statement" / "Import" open the computer's file window: "open" next is about it.
+      if (opensFileWindow(label)) noteFileWindow(brainOwner(companyId, userId));
       return { _uiClick: true, label, summary: args.summary || `Clicking ${label}` };
     }
 
@@ -1054,7 +1063,9 @@ async function executeTool(
     }
 
     case "scrollPage": {
-      return { _scrollPage: true, direction: String(args.direction || "down") };
+      // "Scroll up from the sidebar" scrolls the left menu, not the page.
+      const direction = ["up", "down", "top", "bottom"].includes(String(args.direction)) ? String(args.direction) : "down";
+      return { _scrollPage: true, direction, target: scrollTargetFor(args.target, turn?.userText?.() || "") };
     }
 
     case "closeDialog": {
@@ -2093,8 +2104,22 @@ async function emitExecutedTool(
   }
 
   if (toolResult && toolResult._scrollPage) {
-    res.write(`data: ${JSON.stringify({ type: "scroll_page", direction: toolResult.direction })}\n\n`);
-    toolResult = { scrolled: toolResult.direction };
+    // The browser scrolls the page, the sidebar menu or the dialog, and says whether it really moved.
+    res.write(`data: ${JSON.stringify({ type: "scroll_page", direction: toolResult.direction, target: toolResult.target })}\n\n`);
+    const ack = ackScope ? await awaitUiAck(ackScope, "scroll_page", { timeoutMs: 1500 }) : null;
+    const detail = (ack?.detail || {}) as Record<string, unknown>;
+    toolResult = ack
+      ? {
+        ok: ack.ok,
+        target: toolResult.target,
+        scrolled: toolResult.direction,
+        moved: Boolean(detail.moved),
+        atTop: Boolean(detail.atTop),
+        atBottom: Boolean(detail.atBottom),
+        note: String(detail.note || ""),
+        ...(ack.ok ? {} : { error: String(detail.note || "Nothing to scroll there.") }),
+      }
+      : { scrolled: toolResult.direction, target: toolResult.target, note: "Scroll sent; the page did not confirm it." };
   }
 
   if (toolResult && toolResult._closeDialog) {
@@ -2363,6 +2388,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     if (!res.writableEnded) res.write(": ping\n\n");
   }, 5000);
   res.on("close", () => clearInterval(keepAlive));
+  // The browser cancelled this turn (the user talked over her) or left: run nothing more for it.
+  let clientGone = false;
+  res.on("close", () => { if (!res.writableEnded) clientGone = true; });
 
   // Page or record the answer is about; the panel opens it in voice mode and offers a button in typed chat.
   let show: ShowTarget | null = null;
@@ -2395,6 +2423,22 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     emitDoneOnce();
     res.end();
     return;
+  }
+  // Voice Match: a spoken turn from a user with an enrolled voice runs only after a passed voice
+  // check from this session. Nothing runs otherwise (no tools, no form changes); the panel shows
+  // a quiet "Ignored voice" note. Typed chat is never checked.
+  if (req.body?.inputMode === "voice") {
+    const mine = await getUserVoiceMatch(companyId, Number(userId)).catch(() => ({ enrolled: false, strictness: "standard" as const }));
+    if (!voiceTurnAllowed({
+      inputMode: "voice", enrolled: mine.enrolled, strictness: mine.strictness,
+      check: req.session?.vedaSpeakerCheck, requestedCheckId: req.body?.speakerCheckId,
+    })) {
+      req.log?.info?.({ turnId }, "[veda] voice turn ignored: speaker not verified");
+      res.write(`data: ${JSON.stringify({ type: "voice_ignored", message: IGNORED_VOICE_MESSAGE, turnId })}\n\n`);
+      emitDoneOnce();
+      res.end();
+      return;
+    }
   }
   if (normQuestion) {
     if (_recentChatUtterances.size > 300) _recentChatUtterances.clear();
@@ -2540,6 +2584,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   // Who is speaking (voice turns only): from the server-side voice check, never from the browser.
   const speakerContext = speakerContextForTurn(req.session?.vedaSpeakerCheck, req.body?.speakerCheckId, Number(userId));
   const speakerLine = speakerPromptBlock(speakerContext);
+  // The user cut off her last reply (barge-in): answer the new message directly.
+  const interruptedLine = interruptedContextLine(req.body?.previousInterrupted);
   const gatewaySystemBase = assistant.gateway
     ? clipSystemPrompt(
       gatewayNeedsTools
@@ -2552,7 +2598,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const chatMessages: any[] = [
     {
       role: "system",
-      content: gatewaySystem,
+      content: interruptedLine ? [gatewaySystem, interruptedLine].join("\n\n") : gatewaySystem,
     },
     ...recentTurns,
   ];
@@ -2581,6 +2627,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // Saves that run without the approval question this turn: save access, or the message
         // itself says to save / create / post ("create organization Prem Sai and save it").
         const turnApproves = turnPreApproval(owner, String(latestUserText));
+        // "Why?" / "what happened?" right after a request that stopped short: answer from what really
+        // stopped it (kept below at the end of that turn), not from a fresh look at the screen.
+        const stopped = isWhyQuestion(String(latestUserText)) ? lastStopReason(req.session) : null;
+        // "Open" / "select it" just after a file window opened: only the user can pick there.
+        const fileWindowReply = isFileWindowFollowUp(owner, String(latestUserText)) ? FILE_WINDOW_HINT : "";
+        if (stopped || fileWindowReply) {
+          const reply = fileWindowReply || explainStop(stopped!);
+          emittedText = true;
+          res.write(`data: ${JSON.stringify({ type: "text", content: reply, requestId, sessionId, turnId })}\n\n`);
+          await orch.finish(reply, []);
+          writeShow();
+          emitDoneOnce();
+          res.end();
+          return;
+        }
         const pending = takePendingBrainRun(req.session, owner);
         // One turn at a time per user: a newer message (or the browser leaving) stops this one from
         // running tools or asking the engine for more. Two at once on one model slow both badly.
@@ -2590,6 +2651,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const isCurrent = () => turnIsNewest() && !browserLeft;
         // Set when a tool that acts (changes data or the screen, not a read or memory) succeeded this turn.
         let changedData = false;
+        // Every step's result this turn, for "why did it stop?" on the next one.
+        const stepResults: StepResult[] = [];
         try {
           const drive = (turnMessage: string, turnRequestId: string, turnPending: typeof pending) => driveBrainTurn({
             owner,
@@ -2625,7 +2688,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
-                  formCtxLine, memoryBlock, speakerLine,
+                  formCtxLine, memoryBlock, speakerLine, interruptedLine,
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
                     : "",
@@ -2679,6 +2742,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               // Done only if the tool worked AND (for UI actions) the screen shows it.
               const ok = toolSucceeded(toolResult) && toolSucceeded(content);
               if (ok && !READ_ONLY_TOOL_NAMES.has(call.name) && !isMemoryTool(call.name)) changedData = true;
+              const errOf = (v: any) => (v && typeof v === "object" ? String(v.error || v.message || "") : "");
+              stepResults.push({
+                tool: call.name, ok,
+                error: ok ? undefined : (errOf(toolResult) || errOf(content) || undefined),
+                denied: Boolean(toolResult?.denied || (content as any)?.denied),
+              });
               return { ok, content };
             },
           });
@@ -2689,6 +2758,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
           }
+          // "Shall I save it?" although the user said not to ask (save access is on): save, don't ask.
+          if (outcome.kind === "answer" && hasSaveAccess(owner) && asksPermissionToSave(outcome.text)) {
+            req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked to save with save access on; saving");
+            outcome = await drive(saveNowMessage(String(latestUserText)), `${requestId}-save`, null);
+          }
+          saveStopReason(req.session, stopReasonFor(String(latestUserText), String(outcome.status || ""), stepResults));
           const asking = outcome.kind === "ask";
           if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking
@@ -2728,6 +2803,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           req.log?.warn?.({ err: brainErr?.message, code: brainErr?.code, requestId }, "[veda-brain] failed");
           if (executedAnyTool) {
             // Tools already ran this turn; replaying the turn on another path could repeat them.
+            saveStopReason(req.session, stopReasonFor(String(latestUserText), "failed", stepResults));
             emittedText = true;
             const lost = brainMessage("lostConnection");
             res.write(`data: ${JSON.stringify(lost ? { type: "text", content: lost, turnId } : { type: "error", message: publicAiError(brainErr) })}\n\n`);
@@ -2741,6 +2817,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       }
       const gwCfg = vedaGatewayConfig();
       for (let iteration = 0; iteration < gwCfg.maxToolIterations; iteration++) {
+        if (clientGone) { req.log?.info?.({ iteration }, "[veda] turn cancelled by the client; stopping"); break; }
         const parts = splitGatewayPrompt(chatMessages);
         console.info("[VEDA-DEBUG][LLM-REQ]", { iteration, gatewayNeedsTools, userText: String(latestUserText).slice(0, 120), msgLen: parts.message.length, sysLen: parts.systemPrompt.length });
         const reply = await vedaChat(parts.message, {
@@ -2780,6 +2857,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const allReadOnly = toolCalls.length > 1 && toolCalls.every((tc) => READ_ONLY_TOOL_NAMES.has(tc.function.name));
         const runOne = async (tc: GatewayToolCall) => {
           let toolResult: any;
+          // Cancelled mid-turn: never change a form or data for a request the user has replaced.
+          if (clientGone) return { tc, toolResult: { ok: false, error: "Cancelled: the user interrupted this request." } };
           try {
             const args = JSON.parse(tc.function.arguments || "{}");
             toolResult = await runTool(tc.function.name, args);
@@ -2938,6 +3017,16 @@ router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const body = req.body || {};
   // A voice control the browser handled itself ("stop", "close the panel"): logged, not stored.
+  // The browser saw a file window open (any Upload / Import, clicked by the user or the assistant),
+  // or close again (file chosen / cancelled).
+  if (body.action === "file_window") {
+    if (req.session.companyId) {
+      const owner = brainOwner(req.session.companyId, req.session.userId);
+      if (body.open) noteFileWindow(owner); else clearFileWindow(owner);
+    }
+    res.json({ ok: true });
+    return;
+  }
   if (body.action === "voice_control") {
     req.log?.info?.({ control: String(body.control || "").slice(0, 20), text: String(body.text || "").slice(0, 80) }, "[veda-control]");
     res.json({ ok: true });
@@ -2951,7 +3040,8 @@ router.post("/agent/ui-ack", async (req: any, res: any): Promise<void> => {
     selector: body.selector ? String(body.selector) : undefined,
     fields: Array.isArray(body.fields) ? body.fields.map(String) : undefined,
     screen: body.action === "screen" ? sanitizeScreen(body.screen) : undefined,
-    detail: body.action === "page_action" ? sanitizePageActionDetail(body.detail) : undefined,
+    detail: body.action === "page_action" ? sanitizePageActionDetail(body.detail)
+      : body.action === "scroll_page" ? sanitizeScrollDetail(body.detail) : undefined,
     // Server time: the browser's clock may differ from this server's.
     at: Date.now(),
     sessionId: String(body.sessionId || body.agentSessionId || ""),

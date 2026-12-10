@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, AudioLines, Bot, Check, Mic, Play, RotateCcw, Save, Square, UserRound, X,
+  AlertTriangle, AudioLines, Bot, Check, Mic, Play, RotateCcw, Save, ShieldCheck, Square, Trash2, UserRound, X,
 } from "lucide-react";
 import { useAuth } from "@/contexts/auth-context";
 import {
@@ -50,8 +50,8 @@ const EMPTY = {
 
 /** Seconds per recording. The same sentence each time makes the three easy to compare. */
 const SAMPLE_SECONDS = 3;
-/** Voice recording is hidden for now: the assistant acts on anyone's voice. Set true to bring it back. */
-const SHOW_VOICE_RECORDING = false;
+/** Voice Match: the three recordings teach the assistant this user's voice. */
+const SHOW_VOICE_RECORDING = true;
 const EMPTY_STEPS: VoiceStep[] = [{ status: "empty" }, { status: "empty" }, { status: "empty" }];
 
 const STEP_LOOK = [
@@ -76,6 +76,11 @@ export function AiAssistantSettings() {
   const [saving, setSaving] = useState(false);
   const [speakingVoices, setSpeakingVoices] = useState<SpeakingVoiceOption[]>([]);
   const [previewing, setPreviewing] = useState<string | null>(null);
+  // Voice Match for the signed-in user: learnt voiceprint, and how strict the check is.
+  const [myVoiceEnrolled, setMyVoiceEnrolled] = useState(false);
+  const [strictness, setStrictness] = useState<"standard" | "strict">("standard");
+  const [savingStrictness, setSavingStrictness] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const playing = useRef<HTMLAudioElement | null>(null);
 
   async function load() {
@@ -109,6 +114,8 @@ export function AiAssistantSettings() {
     const list = [...rows.values()];
     setVoices(list);
     setEngineReady(data.voiceEngineReady !== false);
+    setMyVoiceEnrolled(data.myVoiceEnrolled === true);
+    setStrictness(data.voiceMatchStrictness === "strict" ? "strict" : "standard");
     setAssistantIdentity(data);
     // A voice already on file shows as three finished steps.
     const mine = list.find((row) => row.userId === user?.id);
@@ -133,7 +140,7 @@ export function AiAssistantSettings() {
   const activeIndex = steps.findIndex((s) => s.status !== "confirmed");
   const allConfirmed = activeIndex === -1;
   const allStored = steps.every((s) => s.stored);
-  const busy = recordingIndex >= 0 || checking || saving || savingVoice;
+  const busy = recordingIndex >= 0 || checking || saving || savingVoice || resetting;
 
   // English voices from the TTS service, female first. "default"/"female"/"male" (older saves)
   // show as the first voice of that gender.
@@ -285,7 +292,7 @@ export function AiAssistantSettings() {
         setSteps((s) => s.map((step, j) => (j === 2 ? { ...step, status: "review" } : step)));
         return;
       }
-      toast({ title: "Recording complete", description: data.message || "Your voice is saved." });
+      toast({ title: "Voice saved", description: data.message || "Your voice is saved." });
       setSteps((s) => s.map((step) => ({ ...step, stored: true })));
       await loadVoicesOnly();
     } finally {
@@ -306,6 +313,51 @@ export function AiAssistantSettings() {
     }
     setVoices([...rows.values()]);
     setEngineReady(data.voiceEngineReady !== false);
+    setMyVoiceEnrolled(data.myVoiceEnrolled === true);
+    setStrictness(data.voiceMatchStrictness === "strict" ? "strict" : "standard");
+    setAssistantIdentity(data);
+  }
+
+  /** Remove this user's voice: samples and voiceprint. Voice Match is off until they record again. */
+  async function resetVoice() {
+    if (!user?.id) return;
+    if (!window.confirm(`Delete your recorded voice? ${name} will take any voice again until you record it once more.`)) return;
+    setResetting(true);
+    try {
+      const res = await fetch(`/api/ai-assistant/voices/${user.id}`, { method: "DELETE", credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && res.status !== 404) {
+        toast({ title: "Your voice was not removed", description: data.error || "Please try again.", variant: "destructive" });
+        return;
+      }
+      setSteps(EMPTY_STEPS);
+      toast({ title: "Voice removed", description: `${name} takes any voice again until you record yours.` });
+      await loadVoicesOnly();
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  async function chooseStrictness(next: "standard" | "strict") {
+    if (next === strictness || savingStrictness) return;
+    setSavingStrictness(true);
+    try {
+      const res = await fetch("/api/ai-assistant/voice-match", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ strictness: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({ title: "Not saved", description: data.error || "Please try again.", variant: "destructive" });
+        return;
+      }
+      setStrictness(next);
+      await loadVoicesOnly(); // the live voice check picks the new setting up at once
+    } finally {
+      setSavingStrictness(false);
+    }
   }
 
   async function saveAll() {
@@ -343,7 +395,9 @@ export function AiAssistantSettings() {
     if (savingVoice) return { tone: "progress", text: "Saving your voice…" };
     if (recordingIndex >= 0) return { tone: "live", text: `Recording ${STEP_LOOK[recordingIndex].label.toLowerCase()} · ${Math.max(0, SAMPLE_SECONDS - elapsed).toFixed(0)}s left` };
     if (checking) return { tone: "progress", text: "Checking that the voices match…" };
-    if (allConfirmed) return { tone: "done", text: "Recording Complete" };
+    if (allConfirmed && allStored && myVoiceEnrolled) return { tone: "done", text: "Recording Complete" };
+    if (allConfirmed && allStored) return { tone: "progress", text: "Saved — waiting for voice recognition to learn it" };
+    if (allConfirmed) return { tone: "progress", text: "Saving your voice…" };
     const step = steps[activeIndex];
     if (step.status === "review" && step.match === false) return { tone: "warn", text: "Voices don't match — re-record" };
     if (step.status === "review") return { tone: "progress", text: `Listen back, then confirm the ${STEP_LOOK[activeIndex].label.toLowerCase()}` };
@@ -503,7 +557,7 @@ export function AiAssistantSettings() {
           )}
         </section>
 
-        {/* ── Voice recording (hidden: the assistant takes anyone's voice) ── */}
+        {/* ── Voice recording: Voice Match enrolment ── */}
         {SHOW_VOICE_RECORDING && (
         <section className="rounded-2xl border border-emerald-100 bg-gradient-to-br from-emerald-50/70 via-white to-sky-50/70 p-5 sm:p-7">
           <div className="flex items-start gap-4">
@@ -511,8 +565,11 @@ export function AiAssistantSettings() {
             <div>
               <h3 className="text-lg font-semibold text-slate-900">Voice Recording</h3>
               <p className="text-sm text-slate-600">
-                Record your voice three times. The second recording must match the first, and the third must match
-                the second, so {name} learns how you sound.
+                Record 3 samples of your voice saying your wake word so {name} recognizes only you.
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Once your voice is learnt, {name} ignores other voices in the room for your voice commands.
+                Typing in the chat always works.
               </p>
             </div>
           </div>
@@ -557,9 +614,44 @@ export function AiAssistantSettings() {
           <div className="mt-7 flex flex-col items-center gap-3">
             <StatusPill tone={statusPill.tone} text={statusPill.text} />
             {allConfirmed && !busy && (
-              <Button type="button" variant="ghost" size="sm" className="text-slate-500" onClick={() => setSteps(EMPTY_STEPS)}>
-                <RotateCcw className="mr-1 h-3.5 w-3.5" /> Record again
-              </Button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button type="button" variant="ghost" size="sm" className="text-slate-500" onClick={() => setSteps(EMPTY_STEPS)}>
+                  <RotateCcw className="mr-1 h-3.5 w-3.5" /> Re-record
+                </Button>
+                {allStored && (
+                  <Button type="button" variant="ghost" size="sm" className="text-rose-600 hover:text-rose-700" onClick={() => void resetVoice()}>
+                    <Trash2 className="mr-1 h-3.5 w-3.5" /> Reset voice
+                  </Button>
+                )}
+              </div>
+            )}
+            {myVoiceEnrolled && (
+              <div className="mt-2 w-full max-w-md rounded-xl border border-slate-200 bg-white/80 p-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <ShieldCheck className="h-4 w-4 text-teal-600" /> Voice Match
+                </div>
+                <div role="radiogroup" aria-label="Voice Match strictness" className="mt-2 grid grid-cols-2 gap-2">
+                  {(["standard", "strict"] as const).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={strictness === option}
+                      disabled={savingStrictness || busy}
+                      onClick={() => void chooseStrictness(option)}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left text-xs transition-colors",
+                        strictness === option ? "border-teal-400 bg-teal-50 text-teal-900" : "border-slate-200 text-slate-600 hover:bg-slate-50",
+                      )}
+                    >
+                      <span className="block text-sm font-medium">{option === "standard" ? "Standard" : "Strict"}</span>
+                      {option === "standard"
+                        ? "Ignores other voices. If your voice can't be checked, the command still runs."
+                        : "Needs a closer match, and pauses voice commands when your voice can't be checked."}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
             {allConfirmed && allStored && (
               <p className="text-xs text-slate-500">
@@ -647,7 +739,15 @@ function StepNode(props: {
         {step.status === "empty" && locked && (
           <span className="text-xs text-slate-400">{index === 1 ? "After the first voice" : "After the second voice"}</span>
         )}
-        {recording && <span className="text-xs font-medium text-rose-600">Recording… keep reading</span>}
+        {recording && (
+          <>
+            <span className="text-xs font-medium text-rose-600">Recording… keep reading</span>
+            {/* live microphone level */}
+            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-rose-100" aria-label="Microphone level">
+              <div className="h-full rounded-full bg-rose-500 transition-[width] duration-75" style={{ width: `${Math.max(4, Math.min(100, level))}%` }} />
+            </div>
+          </>
+        )}
         {step.status === "checking" && <span className="text-xs text-slate-500">Comparing voices…</span>}
         {step.status === "review" && (
           <>

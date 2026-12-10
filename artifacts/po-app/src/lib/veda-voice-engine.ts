@@ -407,3 +407,148 @@ export function engineStateFromUi(
   }
   return "idle";
 }
+
+// ── Barge-in: talking over Veda (Gemini Live–style) ─────────────────────────────────────────
+//
+// The mic stays open while she speaks (echo cancellation on, MIC_CONSTRAINTS). Real speech pauses
+// her within a frame; she stops for good only when speech-to-text confirms words that are not her
+// own. If no such words come (her own voice leaking from the speaker, a cough, a door), she resumes
+// where she paused. So a false trigger costs a short pause, never a lost reply.
+
+export type BargeInVadConfig = {
+  /** Never fire below this RMS, however quiet the room. */
+  minRms: number;
+  /** Speech must be this many times louder than the room (and her own voice leaking back). */
+  floorRatio: number;
+  /** Sustained loud ms before it counts as speech (filters coughs and clicks). */
+  holdMs: number;
+  /** How fast the room level follows quiet frames (0–1 per frame). */
+  floorAlpha: number;
+  /** Ignore this long after listening starts, while echo cancellation settles. */
+  guardMs: number;
+};
+
+export const DEFAULT_BARGE_IN_VAD: BargeInVadConfig = {
+  minRms: 0.022,
+  floorRatio: 2.4,
+  holdMs: 200,
+  floorAlpha: 0.06,
+  guardMs: 300,
+};
+
+export type BargeInVadState = { floor: number; loudSince: number; fired: boolean };
+
+export function newBargeInVadState(): BargeInVadState {
+  return { floor: 0, loudSince: 0, fired: false };
+}
+
+/**
+ * One analyser frame. The room level (floor) is learnt from frames that are not speech, so it
+ * includes whatever of her voice leaks back through echo cancellation: the user must be clearly
+ * louder than that, for holdMs, before it counts. Fires once per speech burst.
+ */
+export function evaluateBargeInFrame(
+  state: BargeInVadState,
+  rms: number,
+  now: number,
+  startedAt: number,
+  cfg: BargeInVadConfig = DEFAULT_BARGE_IN_VAD,
+): { state: BargeInVadState; onset: boolean; threshold: number } {
+  const next = { ...state };
+  const threshold = Math.max(cfg.minRms, next.floor * cfg.floorRatio);
+  if (now - startedAt < cfg.guardMs) {
+    next.floor = next.floor ? next.floor + (rms - next.floor) * cfg.floorAlpha * 2 : rms;
+    return { state: next, onset: false, threshold };
+  }
+  if (rms >= threshold) {
+    if (!next.loudSince) next.loudSince = now;
+    if (!next.fired && now - next.loudSince >= cfg.holdMs) {
+      next.fired = true;
+      return { state: next, onset: true, threshold };
+    }
+    return { state: next, onset: false, threshold };
+  }
+  // Quiet (for speech): learn the room, and let a new burst fire again.
+  next.loudSince = 0;
+  next.fired = false;
+  next.floor = next.floor ? next.floor + (rms - next.floor) * cfg.floorAlpha : rms;
+  return { state: next, onset: false, threshold };
+}
+
+export type BargeInAction = "none" | "hold" | "cut" | "resume";
+
+/**
+ * Pause on speech energy, stop on confirmed words, resume when no words follow.
+ * After two false pauses in one reply it stops pausing on energy alone (STT still cuts),
+ * so a loud speaker can never make her stutter through a whole answer.
+ */
+export class BargeInGate {
+  private held = false;
+  private heldAt = 0;
+  private cut = false;
+  private falseHolds = 0;
+  constructor(private confirmMs = 1200, private maxFalseHolds = 2) {}
+
+  /** Speech energy detected. "hold" = pause playback now. */
+  onset(now: number, speaking: boolean): BargeInAction {
+    if (this.cut || this.held || !speaking || this.falseHolds >= this.maxFalseHolds) return "none";
+    this.held = true;
+    this.heldAt = now;
+    return "hold";
+  }
+
+  /** Speech-to-text heard words that passed the echo filter. "cut" = stop for good. */
+  words(): BargeInAction {
+    if (this.cut) return "none";
+    this.cut = true;
+    this.held = false;
+    return "cut";
+  }
+
+  /** Call every frame / tick. "resume" = it wasn't the user; carry on speaking. */
+  tick(now: number): BargeInAction {
+    if (!this.held || this.cut || now - this.heldAt < this.confirmMs) return "none";
+    this.held = false;
+    this.falseHolds += 1;
+    return "resume";
+  }
+
+  get isHeld(): boolean { return this.held; }
+  get isCut(): boolean { return this.cut; }
+  get falseHoldCount(): number { return this.falseHolds; }
+}
+
+const ECHO_NORM = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+
+/** Share of the heard words that are in what she is saying (0–1). */
+export function echoSimilarity(heard: string, spoken: string): number {
+  const h = ECHO_NORM(heard).split(" ").filter(Boolean);
+  if (!h.length) return 0;
+  const s = new Set(ECHO_NORM(spoken).split(" ").filter(Boolean));
+  return h.filter((w) => s.has(w)).length / h.length;
+}
+
+/** Heard text that is her own reply coming back through the speaker. */
+export function isLikelyEcho(heard: string, spoken: string): boolean {
+  const words = ECHO_NORM(heard).split(" ").filter(Boolean);
+  if (!words.length || !ECHO_NORM(spoken)) return false;
+  if (words.length === 1) return ECHO_NORM(spoken).split(" ").includes(words[0]);
+  return echoSimilarity(heard, spoken) >= 0.75;
+}
+
+const THINKING_FILLER = /^(?:ok(?:ay)?|yes|yeah|yep|hmm+|um+|uh+|ah+|right|sure|thanks?|thank you|cool|fine|good|great|alright|all right|mm+)(?:\s+(?:ok(?:ay)?|yes|yeah|thanks?|thank you|good|great|cool))*$/;
+const THINKING_STOP = /^(?:stop|wait|cancel|no|hold on|hang on|never ?mind|actually|sorry)\b/;
+
+/**
+ * While she is working on a request (nothing spoken yet), does this stop it? A new instruction or
+ * "stop / wait / cancel / actually …" does; "okay", "hmm", "thanks" while waiting do not.
+ */
+export function worthInterruptingThinking(words: string): boolean {
+  const t = ECHO_NORM(words);
+  if (!t || THINKING_FILLER.test(t)) return false;
+  if (THINKING_STOP.test(t)) return true;
+  return t.split(" ").length >= 2;
+}
+
+/** Put in front of the next message after the user cut her off. */
+export const INTERRUPTED_MARKER = "[Previous response interrupted by user]";
