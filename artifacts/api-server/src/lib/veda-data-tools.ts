@@ -73,6 +73,7 @@ export const DATA_ENTITIES: Record<string, DataEntityConfig> = {
     singular: "asset",
     nameCol: "type",
     numberCol: "tag",
+    amountCol: "cost",
     statusCol: "status",
   },
   licenses: {
@@ -283,6 +284,21 @@ export async function executeQueryMetric(
   return { error: `Metric "${metric}" is not implemented.` };
 }
 
+/** An amount column as a number, also when it is stored as text ("$1,200.50"); NULL when it is not a number. */
+export function amountSql(col: string): string {
+  const digits = `regexp_replace(${col}::text, '[^0-9.-]', '', 'g')`;
+  return `(CASE WHEN ${digits} ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN ${digits}::numeric END)`;
+}
+
+/** A filter amount from the model ("500", "$1,200", 500); undefined when missing or not a number. */
+export function parseAmountFilter(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === "" || typeof v === "boolean") return undefined;
+  const text = String(v);
+  if (!/[0-9]/.test(text)) return undefined;
+  const n = Number(text.replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) ? n : undefined;
+}
+
 export async function executeListRecords(
   rawEntity: string,
   filters: Record<string, any> | undefined,
@@ -345,6 +361,15 @@ export async function executeListRecords(
   if (filters?.overdue && entity === "invoices") {
     where.push(`status NOT IN ('paid', 'void') AND due_date IS NOT NULL AND due_date < CURRENT_DATE`);
   }
+  // "assets with cost below 500", "invoices above 10,000": compare the amount as a number.
+  const amount = cfg.amountCol ? amountSql(cfg.amountCol) : "";
+  for (const [key, op] of [["amountBelow", "<"], ["amountAbove", ">"], ["maxAmount", "<="], ["minAmount", ">="]] as const) {
+    const value = parseAmountFilter(filters?.[key]);
+    if (value === undefined) continue;
+    if (!amount) return { error: `I can't filter ${cfg.label} by amount.` };
+    params.push(value);
+    where.push(`${amount} ${op} $${params.length}`);
+  }
   params.push(lim);
   const nameSelect = cfg.nameCol === "name"
     ? (entity === "address_book" ? "COALESCE(name, email) AS name" : "name")
@@ -354,7 +379,7 @@ export async function executeListRecords(
     .filter((v, i, a) => a.indexOf(v) === i)
     .join(", ");
 
-  const orderBy = sort === "amount" && cfg.amountCol ? `${cfg.amountCol}::numeric DESC` : "id DESC";
+  const orderBy = sort === "amount" && amount ? `${amount} DESC NULLS LAST` : "id DESC";
   const [q, total] = await Promise.all([
     pool.query(
       `SELECT ${cols} FROM ${cfg.table} WHERE ${where.join(" AND ")} ORDER BY ${orderBy} LIMIT $${params.length}`,

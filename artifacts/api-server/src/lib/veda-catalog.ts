@@ -159,7 +159,7 @@ export const AGENT_TOOLS = [
             type: "string",
             enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records", "employers"],
           },
-          filters: { type: "object", description: "Optional filters: { status?: string, overdue?: boolean, period?: string, by?: 'sales' }." },
+          filters: { type: "object", description: "Optional filters: { status?: string, overdue?: boolean, period?: string, by?: 'sales', amountBelow?: number, amountAbove?: number, minAmount?: number, maxAmount?: number }. Amount = document total (invoices, quotations, orders), asset cost, payroll gross pay; e.g. assets with cost below 500 → { amountBelow: 500 }." },
           sort: { type: "string", enum: ["recent", "amount", "sales"] },
           limit: { type: "integer", description: "Max rows to return (default 10, max 50)." },
         },

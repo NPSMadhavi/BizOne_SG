@@ -128,9 +128,28 @@ export async function answerRecordQuestion(text:string, auth:AgentAuthContext) {
 
 const numbersIn = (s:string) => (s.match(/\d[\d,]*(?:\.\d+)?/g) || []).map(n=>Number(n.replace(/,/g,"")));
 
-/** Replace model text that states a money amount unless every number in it appears in `grounding` (tool results, conversation, today). Plain counts are left alone. */
+const MONEY_BEFORE = /(?:\b(?:SGD|USD|INR|MYR|EUR|GBP)|[$€£₹])\s*-?$/i;
+
+/**
+ * The numbers in a reply that could be amounts: after a currency sign or code, with decimals, or
+ * 100 and over. List numbering ("1. FA-0013"), counts ("3 assets"), days and tag digits are not:
+ * they need not appear in the tool results, and checking them blocked correct answers.
+ */
+function amountsIn(text:string) {
+  const body = text.replace(/^\s*(?:[-*•]\s*)?\d{1,3}[.)]\s+/gm, "");
+  const out:number[] = [];
+  for (const m of body.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+    const raw = m[0];
+    const n = Number(raw.replace(/,/g,""));
+    const money = MONEY_BEFORE.test(body.slice(Math.max(0, m.index! - 6), m.index));
+    if (money || raw.includes(".") || n >= 100) out.push(n);
+  }
+  return out;
+}
+
+/** Replace model text that states a money amount unless every amount in it appears in `grounding` (tool results, conversation, today). Plain counts are left alone. */
 export function guardModelText(text:string, grounding = "") {
   if (!/(?:\b(?:SGD|USD|INR|MYR|EUR|GBP)|[$€£₹])\s*[-\d]|[\d,.]+\s*(?:dollars?|SGD|USD)\b|\b(?:income|expenses?|revenue|profit|loss|balance|receivables?|payables?|salary|salaries|wages|gross pay|net pay|payroll total)\b[^.!?\n]{0,90}\d/i.test(text)) return text;
   const known = new Set(numbersIn(grounding));
-  return numbersIn(text).every(n=>known.has(n)) ? text : unavailable;
+  return amountsIn(text).every(n=>known.has(n)) ? text : unavailable;
 }
