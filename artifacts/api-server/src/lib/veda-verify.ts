@@ -3,6 +3,28 @@
  */
 import type { VedaGoal } from "./veda-goal.js";
 import type { ToolObservation } from "./veda-observe.js";
+import { READ_ONLY_TOOL_NAMES } from "./veda-tool-registry.js";
+
+/**
+ * Screen tools that only look or move around: no form is filled, nothing is clicked or saved.
+ * (fillCurrentForm, submitCurrentForm, clickUiControl, clickControl and pageAction can change data.)
+ */
+const LOOK_ONLY_TOOLS = new Set([
+  "getScreenState", "navigateTo", "goBack", "scrollPage", "openRecord", "openForm", "openDirectoryForm",
+  "closeDialog", "closePanel", "waitForPath", "assertVisible", "assertSelector", "capturePageScreenshot",
+  "previewCurrentDocument", "downloadCurrentDocument",
+]);
+
+/** Only reads records or looks at the screen: config tools.readOnly plus the look-only screen tools. */
+export function isReadOnlyTool(name: string): boolean {
+  return READ_ONLY_TOOL_NAMES.has(name) || LOOK_ONLY_TOOLS.has(name);
+}
+
+/**
+ * The reply says the agent changed data ("I've saved…", "it has been posted"). Record details such
+ * as "created on 5 Feb" or "status: sent" are not claims.
+ */
+const CLAIMS_CHANGE = /\b(?:i(?:'ve|\s+have)?|it(?:'s|\s+has\s+been)|has\s+been|have\s+been)\s+(?:now\s+|successfully\s+|just\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|posted|added|knocked\s+off)\b/i;
 
 export type VerifyResult = {
   verified: boolean;
@@ -15,8 +37,11 @@ export function verifyTaskOutcome(input: {
   observations: ToolObservation[];
   spoken: string;
   claimedDone?: boolean;
+  /** Which tools only read; isReadOnlyTool by default (tests pass their own). */
+  readOnly?: (tool: string) => boolean;
 }): VerifyResult {
   const { goal, observations, spoken } = input;
+  const readOnly = input.readOnly || isReadOnlyTool;
   const reasons: string[] = [];
   const ok = observations.filter((o) => o.ok);
   const failed = observations.filter((o) => !o.ok);
@@ -41,6 +66,23 @@ export function verifyTaskOutcome(input: {
       claim: ok.length ? `Partly done — ${steps} ${why}` : (notEnabled ? "Module not enabled for this company" : "Blocked by permissions"),
       reasons: denied.map((f) => f.error || "denied"),
     };
+  }
+
+  // Read-only turn: it searched, listed, read records or looked at the screen and changed nothing.
+  // The answer comes from the records it read, so it is not "Not verified" (that is for changes).
+  const onlyRead = observations.length > 0 && observations.every((o) => readOnly(o.tool));
+  if (onlyRead && CLAIMS_CHANGE.test(spoken)) {
+    // "I've renamed it" after only reading: a change claimed that no tool made.
+    return { verified: false, claim: "Not verified", reasons: ["change_claimed_without_change_tool"] };
+  }
+  if (onlyRead && spoken.trim()) {
+    if (ok.some((o) => !LOOK_ONLY_TOOLS.has(o.tool) && o.tool !== "getScreenState")) {
+      return { verified: true, claim: "Read from records", reasons: ["read_only_tools_ok"] };
+    }
+    if (ok.length) {
+      return { verified: true, claim: "Read from the screen", reasons: ["look_only_tools_ok"] };
+    }
+    return { verified: false, claim: "Could not read the records", reasons: ["read_only_tools_failed"] };
   }
 
   if (goal.intent === "data_query" || /\b(how many|what are|list|show me|do we have)\b/i.test(goal.objective)) {
@@ -104,6 +146,16 @@ export function verifyTaskOutcome(input: {
     };
   }
 
+  // "Not verified" is kept for changes: a tool that can change data ran, or the reply says something
+  // changed, and nothing confirmed it.
+  const changeAttempted = observations.some((o) => !readOnly(o.tool));
+  if (!changeAttempted && !CLAIMS_CHANGE.test(spoken)) {
+    return {
+      verified: ok.length > 0,
+      claim: ok.length ? "Nothing changed" : "No result",
+      reasons: reasons.length ? reasons : ["no_change_attempted"],
+    };
+  }
   return {
     verified: false,
     claim: "Not verified",
