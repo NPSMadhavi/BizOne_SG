@@ -8,7 +8,7 @@ import { goalFromTurn } from "./veda-goal.ts";
 import type { ToolObservation } from "./veda-observe.ts";
 
 process.env.DATABASE_URL ||= "postgres://test:test@localhost:5432/test"; // imported modules need it; never connected
-const { isReadOnlyTool, verifyTaskOutcome } = await import("./veda-verify.ts");
+const { claimsDataChange, isReadOnlyTool, verifyTaskOutcome } = await import("./veda-verify.ts");
 
 const obs = (tool: string, ok = true, extra: Partial<ToolObservation> = {}): ToolObservation => ({ tool, ok, summary: "", ...extra });
 const verify = (text: string, observations: ToolObservation[], spoken: string) =>
@@ -60,6 +60,21 @@ for (const t of ["fillCurrentForm", "submitCurrentForm", "clickUiControl", "page
 }
 for (const t of ["listRecords", "getAsset", "searchAssets", "getScreenState", "navigateTo", "openRecord"]) {
   assert.equal(isReadOnlyTool(t), true, t);
+}
+
+// The live case: only "Opened INV11" ran, and the reply said it was sending.
+{
+  const reply = "Sending INV11 to isayipavankuamr4@gmail.com now — the Sent To column should update in a few seconds.";
+  assert.equal(claimsDataChange(reply), true);
+  assert.equal(verify("yes", [obs("openRecord")], reply).claim, "Not verified");
+}
+for (const claim of ["I've sent INV11 to Acme.", "It has been posted.", "I'm saving the invoice now.", "I'll send it now.",
+  "Done. Emailing the quotation to Acme."]) {
+  assert.equal(claimsDataChange(claim), true, claim);
+}
+for (const fine of ["Shall I send INV11 to isayi@example.com?", "Before sending INV11, please confirm the email.",
+  "INV11 was created on 4 Dec and its status is Sent.", "I've opened INV11.", "Let me know which invoice to send."]) {
+  assert.equal(claimsDataChange(fine), false, fine);
 }
 
 console.log("veda-verify tests passed");

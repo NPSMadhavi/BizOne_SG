@@ -96,6 +96,7 @@ import {
 } from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
+import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import {
   syncFormSessionFromClient,
   formatFormSessionForPrompt,
@@ -2658,6 +2659,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const isCurrent = () => turnIsNewest() && !browserLeft;
         // Set when a tool that acts (changes data or the screen, not a read or memory) succeeded this turn.
         let changedData = false;
+        // Set when a tool that can change stored data (send, save, submit, create…) succeeded.
+        // Opening, showing or navigating does not: "Sending INV11 now" after only opening it is false.
+        let changedStoredData = false;
         // Every step's result this turn, for "why did it stop?" on the next one.
         const stepResults: StepResult[] = [];
         try {
@@ -2749,6 +2753,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               // Done only if the tool worked AND (for UI actions) the screen shows it.
               const ok = toolSucceeded(toolResult) && toolSucceeded(content);
               if (ok && !READ_ONLY_TOOL_NAMES.has(call.name) && !isMemoryTool(call.name)) changedData = true;
+              if (ok && !isReadOnlyTool(call.name) && !isMemoryTool(call.name)) changedStoredData = true;
               const errOf = (v: any) => (v && typeof v === "object" ? String(v.error || v.message || "") : "");
               stepResults.push({
                 tool: call.name, ok,
@@ -2761,7 +2766,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           let outcome = await drive(String(latestUserText), requestId, pending);
           // "I will navigate to Projects" with no tool behind it: nothing happened on screen.
           // Send the model back once to act (a fresh request id; the engine dedupes by it).
-          if (outcome.kind === "answer" && !changedData && promisesAction(outcome.text)) {
+          // "Sending INV11 now" after only opening it: the send never ran. Same: send it back once to act
+          // (a send still asks the user through the engine's approval question).
+          if (outcome.kind === "answer" && ((!changedData && promisesAction(outcome.text))
+            || (!changedStoredData && claimsDataChange(outcome.text)))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
           }
@@ -2784,6 +2792,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           }
           if (text && notChanged && !changedData && claimsChange(text)) {
             req.log?.warn?.({ requestId, tools: toolsForMemory, text: text.slice(0, 160) }, "[veda-brain] change claimed without a change tool");
+            text = notChanged;
+          }
+          if (text && notChanged && !changedStoredData && claimsDataChange(text)) {
+            req.log?.warn?.({ requestId, tools: toolsForMemory, text: text.slice(0, 160) }, "[veda-brain] data change claimed without a tool that changes data");
             text = notChanged;
           }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");

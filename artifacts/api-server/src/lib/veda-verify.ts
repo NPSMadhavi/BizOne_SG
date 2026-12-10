@@ -24,7 +24,23 @@ export function isReadOnlyTool(name: string): boolean {
  * The reply says the agent changed data ("I've saved…", "it has been posted"). Record details such
  * as "created on 5 Feb" or "status: sent" are not claims.
  */
-const CLAIMS_CHANGE = /\b(?:i(?:'ve|\s+have)?|it(?:'s|\s+has\s+been)|has\s+been|have\s+been)\s+(?:now\s+|successfully\s+|just\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|posted|added|knocked\s+off)\b/i;
+const CLAIMS_CHANGE = new RegExp([
+  // Done: "I've sent it", "it has been posted".
+  String.raw`\b(?:i(?:'ve|\s+have)?|it(?:'s|\s+has\s+been)|has\s+been|have\s+been)\s+(?:now\s+|successfully\s+|just\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|posted|added|knocked\s+off)\b`,
+  // Doing it now: "Sending INV11 to … now", "I'm saving the invoice". Only at the start of a
+  // sentence or after "I'm", so "before sending it, please confirm" is not a claim.
+  String.raw`(?:^|[.!?]\s+|\bi(?:'m|\s+am)\s+)(?:now\s+)?(?:sending|emailing|saving|submitting|posting|creating|updating|deleting|voiding|confirming|recording)\b`,
+  // About to, as if it will happen without another step: "I'll send it now", "let me save it".
+  String.raw`\b(?:i(?:'ll|\s+will|'m\s+going\s+to|\s+am\s+going\s+to)|let\s+me)\s+(?:now\s+)?(?:send|email|save|submit|post|create|update|delete|void|confirm|record)\b`,
+].join("|"), "i");
+
+/**
+ * The reply says stored data was changed or is being changed (sent, saved, posted…). True only
+ * when a tool that can change data did it this turn; opening or showing a record does not.
+ */
+export function claimsDataChange(text: string): boolean {
+  return CLAIMS_CHANGE.test(String(text || "").trim());
+}
 
 export type VerifyResult = {
   verified: boolean;
