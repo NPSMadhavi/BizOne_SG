@@ -86,28 +86,58 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    // No sourcemaps in production builds.
+    sourcemap: false,
+    // Report unusually large chunks during builds.
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
+      onwarn(warning, warn) {
+        // shadcn/Radix files start with "use client" (ignored outside React Server Components);
+        // Rollup warns about it and then fails to map that warning back to the source. Harmless noise.
+        if (warning.code === "MODULE_LEVEL_DIRECTIVE" || warning.code === "SOURCEMAP_ERROR") return;
+        warn(warning);
+      },
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules/jspdf") || id.includes("node_modules/jspdf-autotable")) {
+          if (!id.includes("node_modules")) return;
+
+          // PDF processing
+          if (id.includes("/jspdf/") || id.includes("/jspdf-autotable/")) {
             return "pdf-vendor";
           }
+          // Kept apart: together they pass the size limit, and each page needs only one of them.
+          if (id.includes("/pdfjs-dist/")) {
+            return "pdfjs-vendor";
+          }
+          if (id.includes("/xlsx/")) {
+            return "xlsx-vendor";
+          }
+
+          // Forms and validation
           if (
-            id.includes("node_modules/react-hook-form") ||
-            id.includes("node_modules/@hookform") ||
-            id.includes("node_modules/zod")
+            id.includes("/react-hook-form/") ||
+            id.includes("/@hookform/") ||
+            id.includes("/zod/")
           ) {
             return "forms-vendor";
           }
-          if (
-            id.includes("node_modules/@radix-ui") ||
-            id.includes("node_modules/lucide-react")
-          ) {
+
+          // Charts
+          if (id.includes("/recharts/") || id.includes("/d3-")) {
+            return "charts-vendor";
+          }
+
+          // UI components
+          if (id.includes("/@radix-ui/") || id.includes("/lucide-react/")) {
             return "ui-vendor";
           }
+
+          // React ecosystem
           if (
-            id.includes("node_modules/react") ||
-            id.includes("node_modules/@tanstack")
+            id.includes("/react/") ||
+            id.includes("/react-dom/") ||
+            id.includes("/scheduler/") ||
+            id.includes("/@tanstack/")
           ) {
             return "react-vendor";
           }

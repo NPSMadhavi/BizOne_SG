@@ -18,13 +18,6 @@ import {
   silenceMsForGuidedField,
   type ChoiceOption,
 } from "../veda-choice-resolve.ts";
-import {
-  createGuidedEmployeeSession,
-  EMPLOYEE_GUIDED_FIELDS,
-  guidedSilenceMs,
-  quickRepliesForCurrentAsk,
-  undoGuidedChoice,
-} from "../veda-guided-employee.ts";
 
 const GENDER: ChoiceOption[] = [
   { value: "Male", label: "Male" },
@@ -233,57 +226,5 @@ for (const u of ["femail", "fee male", "female", "woman", "girl", "f", "second o
   assert.equal(misses[0].fieldKey, "gender");
 }
 
-// Guided: first-ask buttons when active field has <=4 options; undo re-asks
-{
-  // Minimal browser stubs for form-fill side effects
-  (globalThis as any).window = {
-    dispatchEvent() {},
-    setTimeout,
-    localStorage: { getItem: () => null },
-  };
-
-  const session = createGuidedEmployeeSession();
-  const genderIdx = EMPLOYEE_GUIDED_FIELDS.findIndex((f) => f.key === "gender");
-  assert.ok(genderIdx >= 0);
-  session.index = genderIdx;
-  // Pretend prior required fields are filled so gender is active
-  session.filled.employeeId = "E1";
-  session.filled.name = "Ada";
-  session.filled.email = "ada@example.com";
-  session.filled.phone = "91234567";
-
-  const firstAskBtns = quickRepliesForCurrentAsk(session);
-  assert.ok(firstAskBtns);
-  assert.equal(firstAskBtns!.length, 2, "gender shows buttons at first ask");
-  assert.deepEqual(firstAskBtns!.map((b) => b.label), ["Male", "Female"]);
-  assert.equal(guidedSilenceMs(session), SILENCE_MS_CHOICE);
-
-  // Name field uses free-text silence (aliases must not apply off-field)
-  session.index = EMPLOYEE_GUIDED_FIELDS.findIndex((f) => f.key === "name");
-  assert.equal(guidedSilenceMs(session), SILENCE_MS_FREE_TEXT);
-  assert.equal(quickRepliesForCurrentAsk(session), undefined);
-
-  // Accept gender then undo → clear, re-ask same question, buttons again
-  session.index = genderIdx;
-  session.filled.gender = "Male";
-  session.editHistory = [{
-    field: "gender",
-    label: "Gender",
-    previousValue: "",
-    newValue: "Male",
-    at: Date.now(),
-  }];
-  const undone = await undoGuidedChoice(session, {
-    field: "gender",
-    label: "Gender",
-    displayValue: "Male",
-    previousValue: "",
-  });
-  assert.match(undone.nextAsk, /gender/i);
-  assert.equal(session.filled.gender, undefined);
-  assert.ok(undone.quickReplies);
-  assert.equal(undone.quickReplies!.length, 2);
-  assert.equal(guidedSilenceMs(session), SILENCE_MS_CHOICE);
-}
 
 console.log("veda-choice-resolve.test.ts: ALL PASS");

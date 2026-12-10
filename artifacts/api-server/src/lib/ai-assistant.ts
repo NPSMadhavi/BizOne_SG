@@ -1,17 +1,21 @@
 import crypto from "crypto";
 import pg from "pg";
 import { companyDbContext, masterPool } from "@workspace/db";
-import { decideVoiceAccess, type VoiceAccessMode } from "./ai-assistant-policy.js";
+import {
+  decideVoiceAccess, decideVoiceMatch, IGNORED_VOICE_MESSAGE, strictMinSimilarity, voiceMatchThreshold,
+  type VoiceAccessMode, type VoiceMatchStrictness,
+} from "./ai-assistant-policy.js";
 import {
   SPEAKER_UNAVAILABLE,
   SpeakerEngineError,
   engineCompare,
-  engineDeleteSpeaker,
   engineEnroll,
   engineIdentify,
   engineVerify,
+  parseSealedVoiceprint,
   speakerEngineReadiness,
   type EngineMatch,
+  type SealedVoiceprint,
   type EngineSampleResult,
 } from "./speaker-recognition-client.js";
 import { newSpeakerCheckId, outcomeFromEngine, type SpeakerCheck } from "./veda-speaker-context.js";
@@ -151,6 +155,11 @@ export function ensureAiAssistantTables(): Promise<void> {
       ALTER TABLE ai_speaker_profiles ADD COLUMN IF NOT EXISTS engine_speaker_id UUID;
       ALTER TABLE ai_speaker_profiles ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;
       ALTER TABLE ai_speaker_profiles ALTER COLUMN embedding_enc DROP NOT NULL;
+      -- Voice Match strictness chosen by the user on their own voice ("standard" | "strict").
+      ALTER TABLE ai_speaker_profiles ADD COLUMN IF NOT EXISTS match_strictness TEXT NOT NULL DEFAULT 'standard';
+      -- The engine's sealed voiceprint (engine SPEAKER_STORAGE=client): only the engine can open it,
+      -- and only for this company and user. A row without one has no learnt voice.
+      ALTER TABLE ai_speaker_profiles ADD COLUMN IF NOT EXISTS voiceprint_sealed TEXT;
       -- Explicit consent recorded with the samples; samples without it are never enrolled.
       ALTER TABLE ai_voice_samples ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;
       ALTER TABLE ai_voice_samples ADD COLUMN IF NOT EXISTS retain_audio BOOLEAN NOT NULL DEFAULT FALSE;
@@ -399,7 +408,7 @@ export async function listVoices(companyId: number) {
            FROM ai_voice_samples WHERE company_id = $1 GROUP BY user_id, display_name
          UNION ALL
          SELECT user_id, display_name, 0, updated_at, TRUE, TRUE
-           FROM ai_speaker_profiles WHERE company_id = $1 AND engine_speaker_id IS NOT NULL
+           FROM ai_speaker_profiles WHERE company_id = $1 AND voiceprint_sealed IS NOT NULL
        ) u
       GROUP BY u.user_id
       ORDER BY MAX(u.display_name)`,
@@ -416,35 +425,33 @@ export async function listVoices(companyId: number) {
   }));
 }
 
-async function engineSpeakerId(companyId: number, userId: number): Promise<string | null> {
+/** One user's sealed voiceprint, or null when their voice isn't learnt. */
+async function sealedVoiceprint(companyId: number, userId: number): Promise<SealedVoiceprint | null> {
   const r = await getAssistantPool().query(
-    `SELECT engine_speaker_id::text AS id FROM ai_speaker_profiles WHERE company_id = $1 AND user_id = $2`,
+    `SELECT voiceprint_sealed FROM ai_speaker_profiles WHERE company_id = $1 AND user_id = $2`,
     [companyId, userId],
   );
-  return r.rows[0]?.id ?? null;
+  return parseSealedVoiceprint(r.rows[0]?.voiceprint_sealed);
+}
+
+/** Every learnt voice in the company (for 1:N identification). */
+async function companyVoiceprints(companyId: number): Promise<SealedVoiceprint[]> {
+  const r = await getAssistantPool().query(
+    `SELECT voiceprint_sealed FROM ai_speaker_profiles WHERE company_id = $1 AND voiceprint_sealed IS NOT NULL`,
+    [companyId],
+  );
+  return r.rows.map((row: any) => parseSealedVoiceprint(row.voiceprint_sealed)).filter(Boolean) as SealedVoiceprint[];
 }
 
 /**
- * Remove one user's voice everywhere: the engine's voiceprint first (so no biometric template
- * is left behind), then the samples and the mapping. Fails, changing nothing, if the engine
- * cannot be reached.
+ * Remove one user's voice: the samples and the profile with its sealed voiceprint. The engine
+ * keeps nothing (client storage), so deleting these rows deletes the voice.
  */
 export async function deleteVoice(companyId: number, actorId: number, userId: number, isAdmin: boolean) {
   if (!isAdmin && userId !== actorId) {
     throw Object.assign(new Error("You can only remove your own voice."), { status: 403 });
   }
   await ensureAiAssistantTables();
-  const speakerId = await engineSpeakerId(companyId, userId);
-  if (speakerId) {
-    try {
-      await engineDeleteSpeaker(companyId, speakerId);
-    } catch (err: any) {
-      throw Object.assign(new Error("The voiceprint could not be removed because voice recognition is unreachable. Try again shortly."), {
-        status: err?.status === 503 ? 503 : 502,
-        code: SPEAKER_UNAVAILABLE,
-      });
-    }
-  }
   const a = await getAssistantPool().query(`DELETE FROM ai_voice_samples WHERE company_id = $1 AND user_id = $2`, [companyId, userId]);
   const b = await getAssistantPool().query(`DELETE FROM ai_speaker_profiles WHERE company_id = $1 AND user_id = $2`, [companyId, userId]);
   await audit(companyId, actorId, "delete_voice", String(userId));
@@ -480,7 +487,7 @@ export async function enrollSpeaker(opts: {
     throw Object.assign(new Error("Record three voice samples."), { status: 400 });
   }
   const result = await engineEnroll({ companyId: opts.companyId, userId: opts.userId, samples: opts.samples.slice(0, 3), consentAt: opts.consentAt });
-  if (!result.enrolled || !result.speakerId) {
+  if (!result.enrolled || !result.speakerId || !result.voiceprint) {
     await audit(opts.companyId, opts.userId, "enroll_rejected", result.error?.code || "rejected");
     return {
       ok: false,
@@ -494,8 +501,8 @@ export async function enrollSpeaker(opts: {
   await ensureAiAssistantTables();
   await getAssistantPool().query(
     `INSERT INTO ai_speaker_profiles
-      (company_id, user_id, display_name, embedding_enc, model, sample_count, consent_retain_audio, audio_enc, engine_speaker_id, consent_at, updated_at)
-     VALUES ($1,$2,$3,NULL,$4,3,FALSE,NULL,$5,$6,NOW())
+      (company_id, user_id, display_name, embedding_enc, model, sample_count, consent_retain_audio, audio_enc, engine_speaker_id, consent_at, voiceprint_sealed, updated_at)
+     VALUES ($1,$2,$3,NULL,$4,3,FALSE,NULL,$5,$6,$7,NOW())
      ON CONFLICT (company_id, user_id) DO UPDATE SET
       display_name = EXCLUDED.display_name,
       embedding_enc = NULL,
@@ -503,8 +510,9 @@ export async function enrollSpeaker(opts: {
       model = EXCLUDED.model,
       engine_speaker_id = EXCLUDED.engine_speaker_id,
       consent_at = EXCLUDED.consent_at,
+      voiceprint_sealed = EXCLUDED.voiceprint_sealed,
       updated_at = NOW()`,
-    [opts.companyId, opts.userId, opts.displayName.slice(0, 80), `${result.modelName}@${result.modelVersion}`, result.speakerId, opts.consentAt],
+    [opts.companyId, opts.userId, opts.displayName.slice(0, 80), `${result.modelName}@${result.modelVersion}`, result.speakerId, opts.consentAt, JSON.stringify(result.voiceprint)],
   );
   // Data minimisation: the samples were only kept so the voice could be learnt.
   await getAssistantPool().query(
@@ -526,7 +534,7 @@ export async function listSpeakers(companyId: number) {
   await ensureAiAssistantTables();
   const result = await getAssistantPool().query(
     `SELECT id, user_id, display_name, model, updated_at FROM ai_speaker_profiles
-      WHERE company_id = $1 AND engine_speaker_id IS NOT NULL ORDER BY display_name`,
+      WHERE company_id = $1 AND voiceprint_sealed IS NOT NULL ORDER BY display_name`,
     [companyId],
   );
   return result.rows.map((row: any) => ({
@@ -557,7 +565,7 @@ export async function deleteSpeaker(companyId: number, actorId: number, profileI
 async function companyHasVoices(companyId: number): Promise<boolean> {
   await ensureAiAssistantTables();
   const r = await getAssistantPool().query(
-    `SELECT 1 FROM ai_speaker_profiles WHERE company_id = $1 AND engine_speaker_id IS NOT NULL LIMIT 1`,
+    `SELECT 1 FROM ai_speaker_profiles WHERE company_id = $1 AND voiceprint_sealed IS NOT NULL LIMIT 1`,
     [companyId],
   );
   return r.rows.length > 0;
@@ -570,7 +578,92 @@ async function companyHasVoices(companyId: number): Promise<boolean> {
  * In standard mode the result is context for Veda only and never blocks anything.
  * The returned `check` is stored in the session so the next chat turn can use it.
  */
+/** The signed-in user's Voice Match: is their voice learnt, and how strict is the check? */
+export async function getUserVoiceMatch(companyId: number, userId: number): Promise<{ enrolled: boolean; strictness: VoiceMatchStrictness }> {
+  await ensureAiAssistantTables();
+  const r = await getAssistantPool().query(
+    `SELECT voiceprint_sealed, match_strictness FROM ai_speaker_profiles WHERE company_id = $1 AND user_id = $2`,
+    [companyId, userId],
+  );
+  const row = r.rows[0];
+  return { enrolled: Boolean(parseSealedVoiceprint(row?.voiceprint_sealed)), strictness: row?.match_strictness === "strict" ? "strict" : "standard" };
+}
+
+export async function setUserVoiceMatchStrictness(companyId: number, userId: number, strictness: unknown): Promise<VoiceMatchStrictness> {
+  const value: VoiceMatchStrictness = strictness === "strict" ? "strict" : "standard";
+  await ensureAiAssistantTables();
+  const r = await getAssistantPool().query(
+    `UPDATE ai_speaker_profiles SET match_strictness = $3 WHERE company_id = $1 AND user_id = $2`,
+    [companyId, userId, value],
+  );
+  if (!r.rowCount) throw Object.assign(new Error("Record your voice first."), { status: 409 });
+  await audit(companyId, userId, "voice_match_strictness", value);
+  return value;
+}
+
+/**
+ * Voice Match: the user has an enrolled voice, so this clip is checked 1:1 against it and a voice
+ * that doesn't match is ignored (decideVoiceMatch). Returns verified / score / threshold too.
+ */
+async function verifyEnrolledSpeaker(
+  opts: { companyId: number; userId: number; wavBase64: string },
+  strictness: VoiceMatchStrictness,
+) {
+  let match: EngineMatch | null = null;
+  let serviceUp = true;
+  let audioError: string | null = null;
+  try {
+    const mine = await sealedVoiceprint(opts.companyId, opts.userId);
+    if (!mine) throw new SpeakerEngineError("Voice not learnt.", 422, "NOT_ENROLLED");
+    match = await engineVerify(opts.companyId, mine, opts.wavBase64);
+    // Learnt with an older model (or the engine's key changed): treated like a clip that can't be
+    // checked, so standard keeps working until the user records again.
+    if (match.status === "not_enrolled") { audioError = "Voice needs recording again."; match = null; }
+  } catch (err: any) {
+    if (err instanceof SpeakerEngineError && err.code !== SPEAKER_UNAVAILABLE && err.status === 422) audioError = err.message;
+    else serviceUp = false;
+  }
+  const strictMin = strictMinSimilarity();
+  const minSimilarity = voiceMatchThreshold();
+  const decision = decideVoiceMatch({
+    enrolled: true,
+    strictness,
+    serviceUp,
+    matched: Boolean(match?.matched),
+    similarity: match?.similarity ?? null,
+    replay: match?.status === "replay_detected",
+    audioError: Boolean(audioError),
+    strictMin,
+    minSimilarity,
+  });
+  if (!decision.allow) await audit(opts.companyId, opts.userId, "verify_reject", decision.code);
+  // Matched here means it passed our threshold, not only the engine's looser one.
+  const verified = decision.code === "SPEAKER_VERIFIED";
+  const check: SpeakerCheck = {
+    checkId: newSpeakerCheckId(),
+    at: Date.now(),
+    outcome: !serviceUp ? "unavailable" : match ? outcomeFromEngine(match.status, verified) : "unknown",
+    speakerId: verified && match ? match.speakerId : null,
+    speakerUserId: verified ? opts.userId : null,
+    allow: decision.allow,
+  };
+  return {
+    ...decision,
+    status: decision.allow ? (verified ? "Speaker Verified" : "Voice check skipped") : IGNORED_VOICE_MESSAGE,
+    speaker: check.outcome,
+    verified,
+    score: match?.similarity ?? null,
+    threshold: strictness === "strict" ? strictMin : minSimilarity,
+    strictness,
+    ...(audioError ? { audioError } : {}),
+    checkId: check.checkId,
+    check,
+  };
+}
+
 export async function verifySpeaker(opts: { companyId: number; userId: number; wavBase64: string }) {
+  const mine = await getUserVoiceMatch(opts.companyId, opts.userId).catch(() => ({ enrolled: false, strictness: "standard" as const }));
+  if (mine.enrolled) return verifyEnrolledSpeaker(opts, mine.strictness);
   const config = await getCompanyAssistant(opts.companyId);
   let match: EngineMatch | null = null;
   let serviceUp = true;
@@ -579,8 +672,12 @@ export async function verifySpeaker(opts: { companyId: number; userId: number; w
   if (hasVoices || config.voiceAccessMode !== "standard") {
     try {
       match = config.voiceAccessMode === "personal"
-        ? await engineVerify(opts.companyId, opts.userId, opts.wavBase64)
-        : await engineIdentify(opts.companyId, opts.wavBase64);
+        ? await (async () => {
+          const mine = await sealedVoiceprint(opts.companyId, opts.userId);
+          if (!mine) throw new SpeakerEngineError("Voice not learnt.", 422, "NOT_ENROLLED");
+          return engineVerify(opts.companyId, mine, opts.wavBase64);
+        })()
+        : await engineIdentify(opts.companyId, await companyVoiceprints(opts.companyId), opts.wavBase64);
     } catch (err: any) {
       if (err instanceof SpeakerEngineError && err.code !== SPEAKER_UNAVAILABLE && err.status === 422) {
         audioError = err.message; // silent / too short / noisy clip: the voice is simply unknown

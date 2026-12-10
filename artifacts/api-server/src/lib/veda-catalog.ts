@@ -1,5 +1,6 @@
 /** Central Veda catalog: navigation map and tool schemas (data, not route logic). */
 import { ORGANIZATION_TOOLS } from "./veda-organization-catalog.js";
+import { OPEN_FORM_KEYS } from "./veda-form-targets.js";
 
 export const NAV_KEY_TO_PATH: Record<string, string> = {
   dashboard: "/dashboard",
@@ -96,7 +97,7 @@ export const AGENT_TOOLS = [
         properties: {
           entity: {
             type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
+            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records", "employers"],
             description: "Entity to count.",
           },
           filters: {
@@ -156,7 +157,7 @@ export const AGENT_TOOLS = [
         properties: {
           entity: {
             type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
+            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records", "employers"],
           },
           filters: { type: "object", description: "Optional filters: { status?: string, overdue?: boolean, period?: string, by?: 'sales' }." },
           sort: { type: "string", enum: ["recent", "amount", "sales"] },
@@ -176,7 +177,7 @@ export const AGENT_TOOLS = [
         properties: {
           entity: {
             type: "string",
-            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records"],
+            enum: ["employees", "customers", "vendors", "sales_persons", "address_book", "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "projects", "assets", "licenses", "stock_items", "payroll_records", "employers"],
           },
           idOrName: { type: "string", description: "Record ID, number, or name." },
         },
@@ -198,7 +199,7 @@ export const AGENT_TOOLS = [
             enum: [
               "employees", "customers", "vendors", "sales_persons", "address_book",
               "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders",
-              "projects", "assets", "licenses", "stock_items", "payroll_records",
+              "projects", "assets", "licenses", "stock_items", "payroll_records", "employers",
             ],
           },
         },
@@ -210,7 +211,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "openRecord",
-      description: "Open a specific record's view modal/drawer, payroll details modal, edit form, credentials modal, or document/payslip modal on screen (e.g. open Madhavi's details, open Amirti Tanuja's payroll, or edit her profile).",
+      description: "Open a specific record's view modal/drawer, payroll details modal, edit form, credentials modal, or document/payslip modal on screen (e.g. open Madhavi's details, open Amirti Tanuja's payroll, edit her profile, open asset FA12, or open the employer Netopsys). Get the id first with searchRecords/getRecord.",
       parameters: {
         type: "object",
         properties: {
@@ -219,6 +220,7 @@ export const AGENT_TOOLS = [
             enum: [
               "employees", "payroll", "customers", "vendors", "sales_persons", "address_book",
               "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "stock_items",
+              "assets", "employers",
             ],
           },
           id: { type: "integer", description: "Numeric record id from search/getRecord/focusRecord." },
@@ -541,6 +543,34 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "setSaveAccess",
+      description: "Turn asking before saving off or on, when the user says so: allow=true for \"don't ask me, just save\", \"save without asking\", \"I give you access\"; allow=false for \"ask me before saving again\". While it is on, save, create and post without asking (void, send and delete are not covered).",
+      parameters: {
+        type: "object",
+        properties: { allow: { type: "boolean", description: "true: save without asking. false: ask again." } },
+        required: ["allow"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "pageAction",
+      description: "Use the current page's own Export, Import or Print feature: 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. Presses the page's button (and the format, when a menu offers several). Import opens the page's import window; the person then picks the file themselves. If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["export", "import", "print"] },
+          format: { type: "string", enum: ["excel", "csv", "pdf"], description: "For export: the file type asked for, if any." },
+          summary: { type: "string", description: "Optional one-line summary, e.g. 'Exporting stock items to Excel'" },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "clickUiControl",
       description: "ONLY for explicit UI click commands (e.g. 'click Browse Folder', 'press Create Backup Now'). NEVER use for questions about numbers, counts, totals, or records — use countRecords/queryMetric/listRecords instead.",
       parameters: {
@@ -596,14 +626,22 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "openForm",
-      description: "Open a New <entity> creation form (customer, vendor, invoice, quotation, purchase_order, sales_order, delivery_order, employee, asset, license, project, stock_item, expense, income, journal, etc.). Use whenever the user says 'create a customer form', 'add a vendor', 'open new invoice', etc.",
+      description: "Open a New <entity> creation form. Use whenever the user wants to create or add a record ('create a customer', 'add a vendor', 'new invoice').",
       parameters: {
         type: "object",
         properties: {
-          entity: { type: "string", description: "Entity name to create, e.g. customer, vendor, invoice, quotation, purchase order, employee, etc." },
+          entity: { type: "string", enum: OPEN_FORM_KEYS, description: "Which New form to open. Pick the key that matches what the user wants to create (\"add a supplier\" is vendor, \"new bill\" is vendor_invoice)." },
         },
         required: ["entity"],
       },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "getScreenState",
+      description: "Read what is on the user's screen right now: page path and title, any open dialog, the open form's fields (key, label, type, current value, options for dropdowns, required) and visible buttons, plus any errors the form shows. The screen at the start of the turn is already in your context; call this after you acted (navigated, filled, clicked, saved) to see the result before you tell the user. Never guess the page or a field's value.",
+      parameters: { type: "object", properties: {} },
     },
   },
   {
@@ -618,10 +656,13 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "scrollPage",
-      description: "Scroll the current page up, down, to top, or to bottom.",
+      description: "Scroll up, down, to the top or to the bottom. target: \"main\" = the page (default), \"sidebar\" = the left navigation menu (\"scroll the sidebar / menu\", to reach modules such as Projects or Payroll above Fixed Assets), \"modal\" = the open dialog or picker. The result says whether it moved or was already at the top / bottom.",
       parameters: {
         type: "object",
-        properties: { direction: { type: "string", enum: ["up", "down", "top", "bottom"] } },
+        properties: {
+          direction: { type: "string", enum: ["up", "down", "top", "bottom"] },
+          target: { type: "string", enum: ["main", "sidebar", "modal"] },
+        },
         required: ["direction"],
       },
     },

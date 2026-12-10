@@ -13,6 +13,10 @@ export type AssistantIdentity = {
   endOfSpeechMs?: number;
   /** Someone in this company has a voice learnt by the server's speaker recognition. */
   hasEnrolledVoices?: boolean;
+  /** Voice Match: the signed-in user's voice is learnt, so only their voice runs voice commands. */
+  myVoiceEnrolled?: boolean;
+  /** Voice Match strictness for the signed-in user's voice. */
+  voiceMatchStrictness?: "standard" | "strict";
   /** The server's agent engine is on (VEDA_BRAIN=engine): every message goes to it, no browser shortcuts. */
   agentBrain?: boolean;
 };
@@ -37,6 +41,8 @@ export const DEFAULT_ASSISTANT: AssistantIdentity = {
   allowInterruptions: true,
   endOfSpeechMs: 1400,
   hasEnrolledVoices: false,
+  myVoiceEnrolled: false,
+  voiceMatchStrictness: "standard",
   agentBrain: false,
 };
 
@@ -70,18 +76,16 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     hasEnrolledVoices: Array.isArray((next as any)?.speakers)
       ? (next as any).speakers.length > 0
       : typeof next?.hasEnrolledVoices === "boolean" ? next.hasEnrolledVoices : Boolean(current.hasEnrolledVoices),
-    // Only GET /api/ai-assistant reports it; a settings save keeps what we knew.
+    // Only GET /api/ai-assistant reports these; a settings save keeps what we knew.
+    myVoiceEnrolled: typeof (next as any)?.myVoiceEnrolled === "boolean" ? (next as any).myVoiceEnrolled : Boolean(current.myVoiceEnrolled),
+    voiceMatchStrictness: (next as any)?.voiceMatchStrictness === "strict" ? "strict"
+      : (next as any)?.voiceMatchStrictness === "standard" ? "standard" : (current.voiceMatchStrictness || "standard"),
     agentBrain: typeof next?.agentBrain === "boolean" ? next.agentBrain : Boolean(current.agentBrain),
   };
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("ai-assistant-config", { detail: current }));
   }
   return current;
-}
-
-/** The pause (ms) that ends a spoken command: never shorter than the company setting. */
-export function endOfSpeechMs(): number {
-  return normalizeEndOfSpeechMs(current.endOfSpeechMs);
 }
 
 function normalizeEndOfSpeechMs(value: unknown, fallback?: unknown): number {
@@ -193,7 +197,10 @@ function consonants(key: string): string {
   return key.replace(/[aeiou]/g, "");
 }
 
-const GREETING_WORD = /^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh)$/;
+/** Words that may come right before her name when she is being spoken to. */
+const ADDRESS_LEAD = /^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh|said|so|and|then|now|well|right)$/;
+
+const GREETING_WORD =/^(?:hey|hi|hello|ok|okay|yo|oye|please|um|uh)$/;
 
 /**
  * Speech recognition spells a custom name many ways ("maya" → "mayaa", "maia", "maa ya"). At the
@@ -218,6 +225,11 @@ function fuzzyWakeAtStart(words: string[], identity: AssistantIdentity): { at: n
       // not shorter ("may" is not "maya", "mary" is not "maya").
       if (len === 1 && target.length >= 4 && heard.length >= target.length
         && consonants(heard) === consonants(target) && editDistance(heard, target) <= 1) return { at, len };
+      // A longer name heard with its vowels swapped ("shekar" → "shaker", "seeker"): same consonants
+      // in the same places, same length. Not for short names, where that is too loose.
+      if (len === 1 && heard.length === target.length && consonants(target).length >= 3
+        && consonants(heard) === consonants(target)
+        && [...heard].every((c, i) => c === target[i] || (/[aeiou]/.test(c) && /[aeiou]/.test(target[i])))) return { at, len };
     }
   }
   return null;
@@ -236,7 +248,17 @@ export function matchAssistantWake(raw: string, identity: AssistantIdentity = cu
     const follow = words.slice(fuzzy.at + fuzzy.len).join(" ").replace(/^(?:please|um|uh)\s+/, "").trim();
     return { hit: true, followOn: follow.length > 1 ? follow : undefined };
   }
-  re.lastIndex = 0;
+  // Her name inside a request ("open shekar traders", "open agent list") is data, not her being
+  // addressed: keep the whole sentence as the command. Addressed means at the start, after a
+  // filler ("i said veda open …"), or at the end ("close veda").
+  const m = wakePattern(identity).exec(t)!;
+  const before = t.slice(0, m.index).trim();
+  const after = t.slice(m.index + m[0].length).trim();
+  if (before && after) {
+    if (!ADDRESS_LEAD.test(before.split(" ").pop() || "")) return { hit: true, followOn: t };
+    // "i said veda open projects": what came before her name was not the command.
+    return { hit: true, followOn: after.replace(/^(?:please|um|uh)\s+/, "").trim() || undefined };
+  }
   let follow = t.replace(wakePattern(identity), " ").replace(/\s+/g, " ").trim();
   follow = follow.replace(/^(hey|hi|hello|ok|okay|please|um|uh|yo|oye)\s+/i, "").trim();
   const names = wakeTerms(identity).join("|");
@@ -281,4 +303,9 @@ export function isAssistantWake(raw: string, identity: AssistantIdentity = curre
 
 export function stripAssistantWake(raw: string, identity: AssistantIdentity = current): string {
   return matchAssistantWake(raw, identity).followOn || "";
+}
+
+/** Voice Match is on for this user: their voice is learnt, so other voices are ignored. */
+export function voiceMatchOn(): boolean {
+  return Boolean(current.myVoiceEnrolled);
 }

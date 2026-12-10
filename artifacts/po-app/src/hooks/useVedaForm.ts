@@ -88,7 +88,7 @@ export function useVedaForm(
         let value = rawValue;
         if (!meta || !["select", "radio", "checkbox"].includes(meta.type)) {
           const check = checkFieldValue(name, rawValue, meta?.label || "", inputType);
-          if (!check.ok) return { ok: false, error: check.reason };
+          if (!check.ok) return { ok: false, error: `${name}: wrong_type, expected ${check.expected_type}` };
           // Date fields are stored as Date objects (z.date()): a spoken date becomes a real Date.
           const isoDate = typeof check.value === "string" ? check.value.match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
           value = meta?.type === "date" && isoDate ? new Date(+isoDate[1], +isoDate[2] - 1, +isoDate[3]) : check.value;

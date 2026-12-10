@@ -44,34 +44,26 @@ export function claimsChange(text: string): boolean {
   }
 }
 
-function phraseIn(text: string, phrases: string[]): boolean {
-  return phrases.some((p) => {
-    const w = String(p || "").trim().toLowerCase();
-    if (!w) return false;
-    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-    return new RegExp(`(?:^|[^a-z'])${esc}(?:$|[^a-z'])`, "i").test(text);
-  });
+/**
+ * True when the reply announces an action instead of doing it ("I will navigate to Projects",
+ * "Let me open that"). Used only when no tool ran this turn: the model is sent back once to act.
+ * The pattern is config "brain.actionPromisePattern"; without it this check is off.
+ */
+export function promisesAction(text: string): boolean {
+  const pattern = String(getVedaRuntimeConfig().brain?.actionPromisePattern || "").trim();
+  if (!pattern) return false;
+  try {
+    return new RegExp(pattern, "i").test(String(text || ""));
+  } catch {
+    return false;
+  }
 }
 
-/**
- * While a run waits for approval, turn a clear natural answer ("Yes, yes, bro, yes", "save this")
- * into a plain "yes" (or "no"), so the engine is not left guessing. Anything mixed or unclear
- * ("yes but change the code first") is passed through unchanged.
- * Word lists are config "brain.approvalWords" (yes / no / mixed); without them nothing changes.
- */
-export function normalizeApprovalReply(message: string, pendingStatus: string | undefined): string {
-  if (pendingStatus !== "awaiting_approval") return message;
-  const words = getVedaRuntimeConfig().brain?.approvalWords;
-  if (!words?.yes?.length && !words?.no?.length) return message;
-  const t = String(message || "").toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ").trim();
-  const maxWords = Number(words.maxWords) > 0 ? Number(words.maxWords) : Infinity;
-  if (!t || t.split(" ").length > maxWords) return message;
-  const yes = phraseIn(t, words.yes || []);
-  const no = phraseIn(t, words.no || []);
-  const mixed = phraseIn(t, words.mixed || []);
-  if (yes && !no && !mixed) return "yes";
-  if (no && !yes) return "no";
-  return message;
+/** What the model is told when it announced an action but called no tool. */
+export function actNowMessage(userText: string, reply: string): string {
+  const nudge = String(getVedaRuntimeConfig().brain?.messages?.actNow || "").trim()
+    || "You replied \"{reply}\" but called no tool, so nothing happened. Do it now by calling the right tool, or say plainly that you can't.";
+  return `${userText}\n\n(${nudge.replace("{reply}", reply.slice(0, 200))})`;
 }
 
 function brainMaxRounds(): number {
@@ -89,8 +81,11 @@ export function brainOwner(companyId: number | string, userId: number | string):
 }
 
 /** Tools with their safety metadata. The engine strips x_veda before the model sees them. */
-export function brainTools<T extends { function: { name: string } }>(tools: readonly T[]): Array<T & { x_veda: ReturnType<typeof vedaToolMeta> }> {
-  return tools.map((t) => ({ ...t, x_veda: vedaToolMeta(t.function.name) }));
+export function brainTools<T extends { function: { name: string } }>(
+  tools: readonly T[],
+  opts?: { preApproved?: (name: string) => boolean },
+): Array<T & { x_veda: ReturnType<typeof vedaToolMeta> }> {
+  return tools.map((t) => ({ ...t, x_veda: vedaToolMeta(t.function.name, opts) }));
 }
 
 export type PendingBrainRun = { runId: string; pendingId: string; status: string; owner: string; at: number };
@@ -119,6 +114,28 @@ export type BrainOutcome =
 
 type ContinueFn = typeof continueAgentRun;
 
+/** A newer turn from the same user took over (or their browser left): this one stops quietly. */
+export class BrainTurnSuperseded extends Error {
+  constructor() {
+    super("superseded by a newer turn");
+    this.name = "BrainTurnSuperseded";
+  }
+}
+
+/**
+ * One turn at a time per user. Two turns at once (her own voice heard as a second command, a
+ * double send) take turns on the one model and each throws away what the other had ready, so
+ * both become several times slower. The newest turn wins; an older one, still running, asks the
+ * engine for nothing more.
+ */
+const CURRENT_TURN = new Map<string, symbol>();
+
+export function claimBrainTurn(owner: string): () => boolean {
+  const mine = Symbol(owner);
+  CURRENT_TURN.set(owner, mine);
+  return () => CURRENT_TURN.get(owner) === mine;
+}
+
 /**
  * One chat turn: continue the user's paused run with what they just said, or
  * start a new one; execute every tool the engine asks for; stop when the run
@@ -133,14 +150,24 @@ export async function driveBrainTurn(input: {
   execute: BrainExecutor;
   maxRounds?: number;
   continueRun?: ContinueFn;
+  /**
+   * The user said "don't ask, just save" (save access): an approval the engine asks for is answered
+   * yes here when every call waiting is covered. Tools that always ask (void, send…) still reach the user.
+   */
+  autoApprove?: (toolNames: string[]) => boolean;
+  /** False once a newer turn took over: then no tool runs and the engine is asked for nothing more. */
+  isCurrent?: () => boolean;
 }): Promise<BrainOutcome> {
   const cont = input.continueRun ?? continueAgentRun;
+  const stillMine = () => {
+    if (input.isCurrent && !input.isCurrent()) throw new BrainTurnSuperseded();
+  };
   let view: AgentRunView;
   if (input.pending) {
     try {
       view = await cont(input.pending.runId, {
         owner: input.owner, pendingId: input.pending.pendingId,
-        userInput: normalizeApprovalReply(input.message, input.pending.status), requestId: input.requestId,
+        userInput: input.message, requestId: input.requestId,
       });
     } catch (e) {
       // Expired, finished or already answered: treat what they said as a new request.
@@ -154,9 +181,24 @@ export async function driveBrainTurn(input: {
   }
 
   const maxRounds = input.maxRounds ?? brainMaxRounds();
-  for (let round = 0; view.status === "awaiting_tool_execution" && round < maxRounds; round++) {
+  for (let round = 0; round < maxRounds; round++) {
+    const waiting = (view.approval_for || []).map((c) => c.name);
+    if (view.status === "awaiting_approval" && waiting.length && input.autoApprove?.(waiting)) {
+      stillMine();
+      try {
+        view = await cont(view.run_id, {
+          owner: input.owner, pendingId: String(view.pending_id), approved: true, requestId: input.requestId,
+        });
+      } catch (e) {
+        if (!(e instanceof AgentRunConflict)) throw e;
+        view = e.view;
+      }
+      continue;
+    }
+    if (view.status !== "awaiting_tool_execution") break;
     const results: Array<{ id: string; ok: boolean; content: unknown }> = [];
     for (const call of view.tool_calls || []) {
+      stillMine(); // the user has moved on: do not act on the screen or the data for an old request
       let out: { ok: boolean; content: unknown };
       try {
         out = await input.execute({
@@ -167,6 +209,7 @@ export async function driveBrainTurn(input: {
       }
       results.push({ id: call.id, ...out });
     }
+    stillMine();
     try {
       view = await cont(view.run_id, {
         owner: input.owner, pendingId: String(view.pending_id), toolResults: results, requestId: input.requestId,

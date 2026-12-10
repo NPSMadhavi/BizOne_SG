@@ -12,7 +12,6 @@ export type VedaRuntimeConfig = {
     defaultTimeoutMs?: number;
     minTimeoutMs?: number;
     maxTimeoutMs?: number;
-    chatPath?: string;
   };
   gateway?: {
     chatTimeoutMs?: number;
@@ -56,15 +55,22 @@ export type VedaRuntimeConfig = {
     uiActions?: string[];
     /** Changes data but is harmless enough to run without asking (agent engine only). */
     noApproval?: string[];
+    /** Still asked every time when the user has said "don't ask, just save" (see veda-save-access.ts). */
+    askEvenWithSaveAccess?: string[];
+    /** How long "don't ask, just save" lasts (hours, default 8, at most 24). */
+    saveAccessHours?: number;
   };
+  /** Phrases the browser handles itself (stop, pause, shutdown, closePanel, interrupt); see po-app voice-controls.ts. */
+  voiceControls?: Record<string, string[]>;
   /** VEDA_BRAIN=engine settings (see veda-brain.ts). */
   brain?: {
     maxToolRounds?: number;
-    messages?: Partial<Record<"askFallback" | "tooManySteps" | "lostConnection" | "doneFallback" | "notChanged", string>>;
+    messages?: Partial<Record<"askFallback" | "tooManySteps" | "lostConnection" | "doneFallback" | "notChanged" | "actNow", string>>;
     /** Regex (case-insensitive) for a reply that claims a change was made. */
     changeClaimPattern?: string;
+    /** Regex (case-insensitive) for a reply that announces an action ("I will open…") instead of doing it. */
+    actionPromisePattern?: string;
     /** Words that mean yes / no when a run is waiting for the user's approval. */
-    approvalWords?: { yes?: string[]; no?: string[]; mixed?: string[]; maxWords?: number };
   };
 };
 

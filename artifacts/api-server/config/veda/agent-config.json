@@ -6,8 +6,7 @@
   "engine": {
     "defaultTimeoutMs": 60000,
     "minTimeoutMs": 5000,
-    "maxTimeoutMs": 180000,
-    "chatPath": "/api/v1/agent/run"
+    "maxTimeoutMs": 180000
   },
   "gateway": {
     "chatTimeoutMs": 180000,
@@ -52,37 +51,45 @@
       "getPurchaseOrder", "searchDeliveryOrders", "getDeliveryOrder",
       "searchVendorInvoices", "searchGRN", "searchStockItems", "getStockItem",
       "searchEmployees", "searchAssets", "getAsset", "getCompanySettings",
-      "recallMemory", "findOrganizations", "listOrganizationSites", "listSiteLevels"
+      "recallMemory", "findOrganizations", "listOrganizationSites", "listSiteLevels", "getScreenState"
     ],
     "requiresApproval": [
+      "submitCurrentForm",
       "confirmDocument", "voidInvoice", "knockOffInvoice", "sendDocumentEmail",
       "createInvoice", "createQuotation", "createPurchaseOrder", "createEmployee", "createAsset",
       "createStockItem", "applyPreviewToApp", "forgetMemory",
       "updateOrganization", "updateSite", "updateSiteLevel"
     ],
-    "noApproval": ["rememberAboutUser"],
+    "noApproval": ["rememberAboutUser", "setSaveAccess"],
+    "askEvenWithSaveAccess": [
+      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory"
+    ],
+    "saveAccessHours": 8,
     "uiActions": [
-      "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl",
+      "navigateTo", "goBack", "scrollPage", "clickUiControl", "clickControl", "pageAction",
       "fillCurrentForm", "submitCurrentForm", "previewCurrentDocument", "downloadCurrentDocument",
       "openForm", "openDirectoryForm", "openRecord", "closeDialog", "cancelForm", "closePanel",
       "waitForPath", "assertVisible"
     ]
   },
   "brain": {
-    "maxToolRounds": 12,
+    "maxToolRounds": 24,
     "messages": {
       "askFallback": "Could you tell me a bit more?",
-      "tooManySteps": "That took more steps than I can do at once, so I stopped. Some of it may not be done.",
+      "tooManySteps": "That needed more steps than I can take at once, so I stopped partway. Say \"continue\" and I'll carry on with what's left.",
       "lostConnection": "I lost my connection partway through, so some of that may not be finished. Please check before trying again.",
       "doneFallback": "Done.",
-      "notChanged": "Sorry, I didn't actually do that yet. Say it once more and I'll do it now."
+      "notChanged": "Sorry, I didn't actually do that yet. Say it once more and I'll do it now.",
+      "actNow": "You replied \"{reply}\" but called no tool, so nothing happened on screen. Do it now by calling the right tool, or say plainly that you can't."
     },
-    "changeClaimPattern": "\\b(?:i(?:'ve|\\s+have)?|it(?:'s|\\s+(?:has\\s+been|is|was))|has\\s+been|have\\s+been)\\s+(?:now\\s+|successfully\\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|navigated|opened|filled|filtered|taken\\s+you|moved\\s+you)\\b",
-    "approvalWords": {
-      "yes": ["yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "go ahead", "do it", "proceed", "confirm", "confirmed", "approve", "approved", "save", "save it", "save this", "please do"],
-      "no": ["no", "nope", "nah", "don't", "do not", "cancel", "stop", "wait", "hold on", "not now", "never mind"],
-      "mixed": ["but", "change", "instead", "except", "first"],
-      "maxWords": 8
-    }
+    "actionPromisePattern": "\\b(?:i\\s*(?:will|'ll|am\\s+going\\s+to|'m\\s+going\\s+to)|let\\s+me|i\\s*(?:am|'m)\\s+(?:now\\s+)?(?:navigating|opening|taking\\s+you|going))\\s+(?:now\\s+)?(?:navigate|open|take\\s+you|go|bring\\s+you|show|fill|set|save|submit|update|change|create|add|delete|remove|click|switch|move|close|cancel|search|look|find|check|pull\\s+up)",
+    "changeClaimPattern": "\\b(?:i(?:'ve|\\s+have)?|it(?:'s|\\s+(?:has\\s+been|is|was))|has\\s+been|have\\s+been)\\s+(?:now\\s+|successfully\\s+)?(?:updated|saved|renamed|changed|created|deleted|removed|submitted|confirmed|voided|recorded|sent|emailed|paid|navigated|opened|filled|filtered|taken\\s+you|moved\\s+you)\\b"
+  },
+  "voiceControls": {
+    "shutdown": ["shutdown", "shut down", "shut yourself down", "shutdown yourself", "shut down yourself", "turn yourself off", "go silent", "shutdown and go silent", "shut down and go silent", "stop listening"],
+    "stop": ["bye", "bye bye", "goodbye", "good bye", "exit", "that's all", "thats all", "end conversation", "end the conversation", "end chat", "end the chat"],
+    "pause": ["stop", "stop veda", "stop it", "stop talking", "stop speaking", "wait", "hold on", "pause", "quiet", "be quiet", "shut up"],
+    "closePanel": ["close veda", "close the panel", "close panel", "close the chat", "close chat", "close the assistant", "close assistant", "hide veda", "hide the panel", "hide panel", "hide the chat", "hide chat", "hide the assistant", "hide assistant", "minimize veda", "minimize the panel", "minimize panel", "minimize the chat", "minimize chat"],
+    "interrupt": ["wait", "hold on", "hang on", "one sec", "one second", "one moment", "excuse me", "sorry", "hey veda", "veda"]
   }
 }

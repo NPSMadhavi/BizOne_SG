@@ -24,6 +24,8 @@ export type EngineEnrollResult = {
   modelVersion: string;
   samples: EngineSampleResult[];
   minPairSimilarity: number | null;
+  /** The sealed voiceprint to store (client storage mode). */
+  voiceprint?: SealedVoiceprint | null;
   error?: { code: string; message: string };
 };
 
@@ -66,15 +68,43 @@ const MATCH_STATUSES = new Set<EngineMatchStatus>([
   "not_matched", "not_enrolled",
 ]);
 
-type Config = { baseUrl: string; apiKey: string; timeoutMs: number };
+type Config = { baseUrl: string; apiKey: string; timeoutMs: number; viaGateway: boolean };
 
+/**
+ * Where the engine is reached:
+ *  - SPEAKER_RECOGNITION_URL (+ SPEAKER_RECOGNITION_API_KEY): the engine itself (same machine / dev).
+ *  - otherwise the platform gateway Veda already uses (VEDA_GATEWAY_URL + VEDA_API_KEY), which
+ *    forwards /api/v1/speaker/* to the engine with this project's engine key. Production on Plesk
+ *    needs no extra settings for voice.
+ */
 function config(): Config {
   const timeout = Number(process.env.SPEAKER_RECOGNITION_TIMEOUT_MS || 8000);
+  const direct = String(process.env.SPEAKER_RECOGNITION_URL || "").trim();
+  const viaGateway = !direct && Boolean(String(process.env.VEDA_GATEWAY_URL || "").trim());
   return {
-    baseUrl: String(process.env.SPEAKER_RECOGNITION_URL || "http://127.0.0.1:8010").trim().replace(/\/$/, ""),
-    apiKey: String(process.env.SPEAKER_RECOGNITION_API_KEY || "").trim(),
+    baseUrl: (direct || String(process.env.VEDA_GATEWAY_URL || "").trim() || "http://127.0.0.1:8010").replace(/\/$/, ""),
+    apiKey: String((direct ? process.env.SPEAKER_RECOGNITION_API_KEY : process.env.SPEAKER_RECOGNITION_API_KEY || process.env.VEDA_API_KEY) || "").trim(),
     timeoutMs: Number.isFinite(timeout) && timeout >= 1000 ? Math.min(timeout, 60_000) : 8000,
+    viaGateway,
   };
+}
+
+/** Engine path → the gateway's (/api/v1/voiceprints/verify → /api/v1/speaker/voiceprints/verify). */
+function route(enginePath: string, cfg: Config): string {
+  if (!cfg.viaGateway) return enginePath;
+  if (enginePath === "/ready") return "/api/v1/speaker/ready";
+  return enginePath.replace(/^\/api\/v1\//, "/api/v1/speaker/");
+}
+
+/** What BizOne stores for a learnt voice: the engine's sealed voiceprint (only the engine can open it). */
+export type SealedVoiceprint = { speaker_id: string; user_id: string; voiceprint: string; model_version: string };
+
+export function parseSealedVoiceprint(raw: unknown): SealedVoiceprint | null {
+  let v: any = raw;
+  if (typeof raw === "string") { try { v = JSON.parse(raw); } catch { return null; } }
+  if (!v || typeof v !== "object") return null;
+  const ok = ["speaker_id", "user_id", "voiceprint", "model_version"].every((k) => typeof v[k] === "string" && v[k]);
+  return ok ? { speaker_id: v.speaker_id, user_id: v.user_id, voiceprint: v.voiceprint, model_version: v.model_version } : null;
 }
 
 export function isSpeakerEngineConfigured(): boolean {
@@ -97,13 +127,15 @@ function wavBlob(base64: string): Blob {
 
 async function call(path: string, init: RequestInit & { timeoutMs?: number; auth?: boolean } = {}): Promise<{ status: number; body: any }> {
   const cfg = config();
-  if (init.auth !== false && !cfg.apiKey) throw unavailable("SPEAKER_RECOGNITION_API_KEY is not set");
+  // The gateway checks the project key on every route, /ready included.
+  const auth = init.auth !== false || cfg.viaGateway;
+  if (auth && !cfg.apiKey) throw unavailable("SPEAKER_RECOGNITION_API_KEY / VEDA_API_KEY is not set");
   const headers = new Headers(init.headers);
-  if (init.auth !== false) headers.set("X-API-Key", cfg.apiKey);
+  if (auth) headers.set("X-API-Key", cfg.apiKey);
   headers.set("Accept", "application/json");
   let res: Response;
   try {
-    res = await fetch(`${cfg.baseUrl}${path}`, {
+    res = await fetch(`${cfg.baseUrl}${route(path, cfg)}`, {
       ...init,
       headers,
       signal: AbortSignal.timeout(init.timeoutMs ?? cfg.timeoutMs),
@@ -172,7 +204,8 @@ export async function engineEnroll(opts: {
   form.set("consent_confirmed", "true");
   form.set("consent_at", opts.consentAt.toISOString());
   opts.samples.forEach((s, i) => form.append("samples", wavBlob(s), `sample-${i + 1}.wav`));
-  const { status, body } = await call("/api/v1/enroll", { method: "POST", body: form, timeoutMs: Math.max(config().timeoutMs, 20_000) });
+  // Client storage: the engine keeps nothing and hands back a sealed voiceprint for BizOne to store.
+  const { status, body } = await call("/api/v1/voiceprints/enroll", { method: "POST", body: form, timeoutMs: Math.max(config().timeoutMs, 20_000) });
   const samples: EngineSampleResult[] = Array.isArray(body.samples)
     ? body.samples.map((s: any) => ({
       index: Number(s?.index) || 0,
@@ -183,13 +216,17 @@ export async function engineEnroll(opts: {
     }))
     : [];
   const base = {
-    modelName: String(body?.speaker?.model_name || ""),
-    modelVersion: String(body?.speaker?.model_version || ""),
+    modelName: String(body?.voiceprint?.model_name || ""),
+    modelVersion: String(body?.voiceprint?.model_version || ""),
     samples,
     minPairSimilarity: typeof body?.consistency?.min_pair_similarity === "number" ? body.consistency.min_pair_similarity : null,
   };
-  if ((status === 200 || status === 201) && body.enrolled === true && typeof body?.speaker?.speaker_id === "string") {
-    return { ...base, enrolled: true, status: status === 201 ? "enrolled" : "re_enrolled", speakerId: body.speaker.speaker_id };
+  const sealed = parseSealedVoiceprint(body?.voiceprint);
+  if ((status === 200 || status === 201) && body.enrolled === true && sealed) {
+    return {
+      ...base, enrolled: true, status: body.status === "re_enrolled" ? "re_enrolled" : "enrolled",
+      speakerId: sealed.speaker_id, voiceprint: sealed,
+    };
   }
   if (status === 422 && body.status === "rejected") {
     return { ...base, enrolled: false, status: "rejected", speakerId: null, error: body.error };
@@ -197,21 +234,24 @@ export async function engineEnroll(opts: {
   throw engineError(status, body);
 }
 
-export async function engineIdentify(companyId: number, wavBase64: string): Promise<EngineMatch> {
+/** Who of the company's learnt voices is speaking (1:N), using the voiceprints BizOne stores. */
+export async function engineIdentify(companyId: number, voiceprints: SealedVoiceprint[], wavBase64: string): Promise<EngineMatch> {
   const form = new FormData();
   form.set("tenant_id", tenantForCompany(companyId));
   form.set("audio", wavBlob(wavBase64), "clip.wav");
-  const { status, body } = await call("/api/v1/identify", { method: "POST", body: form });
+  form.set("voiceprints", new Blob([JSON.stringify(voiceprints)], { type: "application/json" }), "voiceprints.json");
+  const { status, body } = await call("/api/v1/voiceprints/identify", { method: "POST", body: form });
   if (status !== 200) throw engineError(status, body);
   return asMatch(body, "identified");
 }
 
-export async function engineVerify(companyId: number, userId: number, wavBase64: string): Promise<EngineMatch> {
+/** Is this the user whose sealed voiceprint is given (1:1)? */
+export async function engineVerify(companyId: number, voiceprint: SealedVoiceprint, wavBase64: string): Promise<EngineMatch> {
   const form = new FormData();
   form.set("tenant_id", tenantForCompany(companyId));
-  form.set("user_id", String(userId));
+  form.set("voiceprint", JSON.stringify(voiceprint));
   form.set("audio", wavBlob(wavBase64), "clip.wav");
-  const { status, body } = await call("/api/v1/verify", { method: "POST", body: form });
+  const { status, body } = await call("/api/v1/voiceprints/verify", { method: "POST", body: form });
   if (status !== 200) throw engineError(status, body);
   return asMatch(body, "verified");
 }
@@ -225,11 +265,3 @@ export async function engineCompare(first: string, second: string): Promise<{ si
   return { similarity: body.similarity, sameSpeaker: body.same_speaker === true, threshold: Number(body.threshold) || 0 };
 }
 
-/** True when deleted or already gone; throws when the engine cannot be reached. */
-export async function engineDeleteSpeaker(companyId: number, speakerId: string): Promise<boolean> {
-  const tenant = encodeURIComponent(tenantForCompany(companyId));
-  const { status, body } = await call(`/api/v1/speakers/${encodeURIComponent(speakerId)}?tenant_id=${tenant}`, { method: "DELETE" });
-  if (status === 200) return true;
-  if (status === 404 && body?.error?.code === "SPEAKER_NOT_FOUND") return true;
-  throw engineError(status, body);
-}

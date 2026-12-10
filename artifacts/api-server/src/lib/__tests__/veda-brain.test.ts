@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { AgentEngineError, AgentRunConflict, type AgentRunView } from "../agent-engine-client.ts";
 import {
+  BrainTurnSuperseded,
   brainOwner,
+  claimBrainTurn,
   brainTools,
   driveBrainTurn,
   savePendingBrainRun,
   takePendingBrainRun,
   toolSucceeded,
+  promisesAction,
+  actNowMessage,
   vedaBrainEnabled,
 } from "../veda-brain.ts";
 
@@ -57,6 +61,39 @@ async function main() {
       continueRun: async (_r, p) => { sent.push(p); return view({ status: "failed", response: "Could not." }); },
     });
     assert.deepEqual(sent[0].toolResults, [{ id: "c1", ok: false, content: { error: "db down" } }]);
+  }
+
+  // Save access ("don't ask, just save"): an approval the engine asks for is answered yes here and
+  // the save runs in the same turn; a tool that always asks still reaches the user.
+  {
+    const sent: any[] = [];
+    const executed: Array<{ name: string; approved: boolean }> = [];
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "post it", pending: null, requestId: "qa",
+      autoApprove: (names) => names.every((n) => n === "submitCurrentForm"),
+      start: async () => view({ status: "awaiting_approval", pending_id: "p1", question: "Shall I post it?",
+        approval_for: [{ name: "submitCurrentForm", arguments: {} }] }),
+      execute: async (call) => { executed.push({ name: call.name, approved: call.approved }); return { ok: true, content: { saved: true } }; },
+      continueRun: async (_r, p) => {
+        sent.push(p);
+        if (p.approved) return view({ status: "awaiting_tool_execution", pending_id: "p2",
+          tool_calls: [{ id: "c1", name: "submitCurrentForm", arguments: {}, approved: true }] });
+        return view({ status: "completed", response: "Posted the journal entry." });
+      },
+    });
+    assert.equal(sent[0].approved, true, "approved without asking the user");
+    assert.deepEqual(executed, [{ name: "submitCurrentForm", approved: true }]);
+    assert.deepEqual({ kind: out.kind, text: out.text }, { kind: "answer", text: "Posted the journal entry." });
+
+    const asked = await driveBrainTurn({
+      owner: OWNER, message: "void it", pending: null, requestId: "qb",
+      autoApprove: (names) => names.every((n) => n === "submitCurrentForm"),
+      start: async () => view({ status: "awaiting_approval", pending_id: "p9", question: "Void INV1?",
+        approval_for: [{ name: "voidInvoice", arguments: {} }] }),
+      execute: async () => { throw new Error("must not run"); },
+      continueRun: async () => { throw new Error("must not continue"); },
+    });
+    assert.deepEqual({ kind: asked.kind, text: asked.text }, { kind: "ask", text: "Void INV1?" });
   }
 
   // Approval pauses the turn and is kept for the next message, which continues the same run.
@@ -133,6 +170,51 @@ async function main() {
     });
     assert.equal(rounds, 3);
     assert.equal(out.status, "partial");
+  }
+  {
+    // A reply that announces an action is not the action (the tester's "I will navigate to Projects").
+    for (const t of ["I will navigate to the Projects section for you.", "I'll open payroll now.", "Let me take you to invoices."]) {
+      assert.equal(promisesAction(t), true, t);
+    }
+    for (const t of ["I've opened the payroll module for you.", "You're on the Invoices page.",
+      "Could you tell me the project code?", "I will need the employee name first.", "Shall I save it?"]) {
+      assert.equal(promisesAction(t), false, t);
+    }
+    const nudge = actNowMessage("open project", "I will navigate to the Projects section for you.");
+    assert.ok(nudge.startsWith("open project"));
+    assert.ok(nudge.includes("called no tool"));
+  }
+  // One turn at a time per user: a newer turn takes over; the older one runs no tool and asks the
+  // engine for nothing more (two turns at once on one model make both several times slower).
+  {
+    const isCurrent = claimBrainTurn(OWNER);
+    const executed: string[] = [];
+    let continued = 0;
+    const older = driveBrainTurn({
+      owner: OWNER, message: "open payroll", pending: null, requestId: "old", isCurrent,
+      start: async () => {
+        claimBrainTurn(OWNER); // a newer message arrives while the engine is thinking
+        return view({ status: "awaiting_tool_execution", pending_id: "p1", tool_calls: [{ id: "c1", name: "navigateTo", arguments: { key: "payroll" } }] });
+      },
+      execute: async (call) => { executed.push(call.name); return { ok: true, content: {} }; },
+      continueRun: async () => { continued++; return view({ status: "completed", response: "x" }); },
+    });
+    await assert.rejects(older, BrainTurnSuperseded);
+    assert.deepEqual(executed, []);
+    assert.equal(continued, 0);
+
+    // The newest turn runs normally; another user is not affected.
+    const mine = claimBrainTurn(OWNER);
+    const other = claimBrainTurn(brainOwner(1, 8));
+    assert.equal(mine(), true);
+    assert.equal(other(), true);
+    const out = await driveBrainTurn({
+      owner: OWNER, message: "open payroll", pending: null, requestId: "new", isCurrent: mine,
+      start: async () => view({ status: "awaiting_tool_execution", pending_id: "p1", tool_calls: [{ id: "c1", name: "navigateTo", arguments: {} }] }),
+      execute: async () => ({ ok: true, content: {} }),
+      continueRun: async () => view({ status: "completed", response: "Opened Payroll." }),
+    });
+    assert.equal(out.text, "Opened Payroll.");
   }
   console.log("veda-brain tests passed");
 }

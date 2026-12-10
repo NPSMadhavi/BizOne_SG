@@ -57,6 +57,7 @@ export const DATA_ENTITIES: Record<string, DataEntityConfig> = {
   purchase_orders: fromRegistry("purchase_orders")!,
   delivery_orders: fromRegistry("delivery_orders")!,
   stock_items: fromRegistry("stock_items")!,
+  employers: fromRegistry("employers")!,
   projects: {
     table: "projects",
     module: "projects",
@@ -400,6 +401,11 @@ function sanitizeRecordRow(entity: string, row: any, auth: AgentAuthContext, inc
       if (row.passport_number) out.passportNumber = maskIdValue(row.passport_number);
     }
     return out;
+  }
+  if (entity === "employers") {
+    // The signature is an image: no use read aloud and too big for the model.
+    const { signature: _signature, ...rest } = row;
+    return { ...rest, name: row.employer_name, hasSignature: Boolean(_signature) };
   }
   return row;
 }

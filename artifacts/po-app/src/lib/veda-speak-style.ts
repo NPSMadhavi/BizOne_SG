@@ -16,12 +16,47 @@ export function cleanForSpeech(text: string): string {
     .trim();
 }
 
+const spellDigits = (digits: string) => digits.split("").join(" ");
+
+/** Words that say "the number after me is an id or code, not a quantity". */
+const ID_WORD_ANY_CASE = "id|ids|code|tag|ref|reference|asset|employee|emp|invoice|inv|quotation|quote|order|account|acct|serial|pin|postal|ticket|record|item|phone|mobile|contact|passport|nric|uen|voucher|receipt|batch|lot|sku|barcode";
+const ID_WORD_UPPER = "PO|DO|SO|GRN|FIN|No\\.";
+const ID_THEN_NUMBER = new RegExp(
+  `(\\b(?:${ID_WORD_ANY_CASE})\\b|\\b(?:${ID_WORD_UPPER})(?=[\\s#:])|#)(\\s*(?:#|:|no\\.?|number)?\\s*)(\\d{3,}(?:[ -]\\d{3,})*)(?![\\dA-Za-z]|[.,]\\d|\\s*%)`,
+  "gi",
+);
+const ID_WORD_TEST = new RegExp(`^(?:${ID_WORD_ANY_CASE})$`, "i");
+const ID_WORD_UPPER_TEST = new RegExp(`^(?:${ID_WORD_UPPER})$`); // case matters: "do 300 things" is not a DO
+
+/**
+ * Read ids and codes digit by digit, as people say them: "Asset 3056" → "Asset 3 0 5 6",
+ * "FA1056" → "FA 1 0 5 6", "INV-2026-0012" → "INV 2 0 2 6 0 0 1 2". Amounts (SGD, $, commas,
+ * decimals, %), counts, dates, years, "FY2026", "10am" and "30-day" stay as numbers.
+ */
+export function speakCodes(text: string): string {
+  let t = String(text || "");
+  // A number right after an id word or "#".
+  t = t.replace(ID_THEN_NUMBER, (m, word: string, gap: string, num: string) => {
+    if (word !== "#" && !ID_WORD_TEST.test(word) && !ID_WORD_UPPER_TEST.test(word)) return m;
+    return `${word}${gap || " "}${num.split(/[ -]/).map(spellDigits).join(" ")}`;
+  });
+  // A code made of letters and digits together.
+  t = t.replace(/(?<![\w$.,/])(?=[A-Za-z0-9/-]*[A-Za-z])(?=[A-Za-z0-9/-]*\d)[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![\w@])/g, (tok) => {
+    if (/^FY\d{2,4}(?:[-/]\d{2,4})?$/i.test(tok)) return tok; // financial year
+    if (/^\d{1,4}(?:st|nd|rd|th|am|pm|k|m|kg|km|g|gb|mb|tb|h|hr|hrs|min|mins|s|x|d)$/i.test(tok)) return tok; // 1st, 10am, 5k
+    if (/^\d+-[A-Za-z]+$/.test(tok)) return tok; // 30-day, 12-month
+    if (/^[A-Za-z]+-\d$/.test(tok) || /^[A-Za-z]\d$/.test(tok)) return tok; // Q1, Step-2: one digit is already clear
+    return tok.replace(/[-/]/g, " ").replace(/\d+/g, (d) => ` ${spellDigits(d)} `).replace(/\s+/g, " ").trim();
+  });
+  return t;
+}
+
 /**
  * Soften robotic form confirmations into natural speech.
  * e.g. "Name: Rahul. Got it. What's their email?" → "Okay — name is Rahul. What's their email?"
  */
 export function humanizeForSpeech(text: string): string {
-  let t = cleanForSpeech(text);
+  let t = speakCodes(cleanForSpeech(text));
   if (!t) return "";
 
   // "Label: value. Got it." → "Okay — label is value."

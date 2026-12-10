@@ -13,6 +13,7 @@ export interface VedaTurnContext {
     entity?: string;
     activeFilter?: string;
     visibleRows?: string[];
+    columns?: string[];
   } | null;
   today?: string;
   timezone?: string;
@@ -184,7 +185,8 @@ export function buildVedaLiveContextBlock(ctx: VedaTurnContext): string {
     ? `Open form: ${ctx.openForm.openForm} (dirty=${Boolean(ctx.openForm.isDirty)}, fields=${(ctx.openForm.fields || []).map((f: any) => f.name).join(", ")})`
     : "Open form: none";
   const screenRows = ctx.screenContext?.visibleRows?.length
-    ? `\n- Visible table rows (${ctx.screenContext.entity || "page"}, ${ctx.screenContext.visibleRows.length}): ${ctx.screenContext.visibleRows.slice(0, 50).join(" | ")}`
+    ? (ctx.screenContext.columns?.length ? `\n- Table columns: ${ctx.screenContext.columns.slice(0, 12).join(" · ")}` : "")
+      + `\n- Visible table rows (${ctx.screenContext.entity || "page"}, ${ctx.screenContext.visibleRows.length}): ${ctx.screenContext.visibleRows.slice(0, 50).join(" | ")}`
     : "";
   const screenFilter = ctx.screenContext?.activeFilter
     ? `\n- Active screen filter: "${ctx.screenContext.activeFilter}"`

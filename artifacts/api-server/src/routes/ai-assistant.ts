@@ -15,10 +15,13 @@ import {
   saveCompanyAssistant,
   speakerEngineReady,
   verifySpeaker,
+  getUserVoiceMatch,
+  setUserVoiceMatchStrictness,
   VOICE_ENGINE_MISSING,
   ASSISTANT_DEFAULTS,
 } from "../lib/ai-assistant.js";
 import { vedaBrainEnabled } from "../lib/veda-brain.js";
+import { getVedaRuntimeConfig } from "../lib/veda-config.js";
 import { getCachedAvailableVoices } from "../lib/veda-gateway.js";
 
 const router = Router();
@@ -66,15 +69,17 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
     config = await getCompanyAssistant(ids.companyId);
   } catch (err: any) {
     console.error("[ai-assistant] settings unavailable:", err?.message || err);
-    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true, agentBrain: vedaBrainEnabled() });
+    res.json({ ...ASSISTANT_DEFAULTS, speakers: [], voices: [], voiceEngineReady: false, settingsUnavailable: true, agentBrain: vedaBrainEnabled(), voiceControls: getVedaRuntimeConfig().voiceControls ?? null });
     return;
   }
   // Samples saved while the speaker service was down are learnt now (one at a time).
   await enrollStoredVoices(ids.companyId).catch(() => undefined);
-  const [speakers, voices, voiceEngineReady] = await Promise.all([
+  const [speakers, voices, voiceEngineReady, myVoice] = await Promise.all([
     listSpeakers(ids.companyId).catch(() => []),
     listVoices(ids.companyId).catch(() => []),
     speakerEngineReady().catch(() => false),
+    // Voice Match: once learnt, only this user's voice runs their voice commands.
+    getUserVoiceMatch(ids.companyId, ids.userId).catch(() => ({ enrolled: false, strictness: "standard" as const })),
   ]);
   // agentBrain: the agent engine decides every turn, so the browser must send each message to it
   // instead of answering from its own shortcuts.
@@ -82,7 +87,7 @@ router.get("/ai-assistant", async (req, res): Promise<void> => {
   const speakingVoices = getCachedAvailableVoices().map((v) => ({
     voiceId: v.voiceId, languageCode: v.languageCode, gender: v.gender, displayName: v.displayName, engine: v.engine,
   }));
-  res.json({ ...config, speakers, voices, voiceEngineReady, speakingVoices, agentBrain: vedaBrainEnabled() });
+  res.json({ ...config, speakers, voices, voiceEngineReady, speakingVoices, myVoiceEnrolled: myVoice.enrolled, voiceMatchStrictness: myVoice.strictness, agentBrain: vedaBrainEnabled(), voiceControls: getVedaRuntimeConfig().voiceControls ?? null });
 });
 
 router.put("/ai-assistant", async (req, res): Promise<void> => {
@@ -213,6 +218,18 @@ router.delete("/ai-assistant/speakers/:id", async (req, res): Promise<void> => {
 });
 
 /** Does the candidate recording sound like the same person as the reference? (Nothing is stored.) */
+/** Voice Match strictness for the signed-in user's own voice: "standard" or "strict". */
+router.put("/ai-assistant/voice-match", async (req, res): Promise<void> => {
+  const ids = sessionIds(req, res);
+  if (!ids) return;
+  try {
+    const strictness = await setUserVoiceMatchStrictness(ids.companyId, ids.userId, req.body?.strictness);
+    res.json({ ok: true, strictness });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || "Could not save the setting." });
+  }
+});
+
 router.post("/ai-assistant/compare", async (req, res): Promise<void> => {
   const ids = sessionIds(req, res);
   if (!ids) return;

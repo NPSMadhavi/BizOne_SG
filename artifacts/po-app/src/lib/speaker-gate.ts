@@ -1,5 +1,6 @@
-import { getAssistantIdentity } from "@/lib/assistant-identity";
+import { getAssistantIdentity, voiceMatchOn } from "@/lib/assistant-identity";
 import { recentWavBase64 } from "@/lib/voice-sample";
+import { decideVoiceGate } from "@/lib/voice-match-gate";
 
 /**
  * Server-side voice check of what was just said (POST /api/ai-assistant/verify).
@@ -13,8 +14,6 @@ import { recentWavBase64 } from "@/lib/voice-sample";
  * Login and permissions always apply; a recognised voice never grants anything.
  */
 
-/** The assistant acts on anyone's voice; voice checks are switched off. */
-const ACCEPT_ANY_VOICE = true;
 const CONTEXT_WAIT_MS = 1200;
 const CHECK_ID_TTL_MS = 25_000;
 
@@ -46,22 +45,29 @@ async function runCheck(signal?: AbortSignal): Promise<{ ok: boolean; checkId: s
   return { ok: res.ok, checkId };
 }
 
-/** Blocks spoken commands for the wrong speaker (personal / restricted). Standard: always true. */
+/**
+ * Voice Match: may this spoken command run? Users without a learnt voice: always (nothing is
+ * checked, no waiting). Users with one: only their own voice, checked by the server against their
+ * voiceprint (strict also blocks when it can't check). Typed chat never comes here.
+ */
 export function assertSpeakerForVoice(): Promise<boolean> {
-  // Anyone's voice is accepted: no voice check, no waiting. (The check below is kept for later.)
-  if (ACCEPT_ANY_VOICE) return Promise.resolve(true);
-  const identity = getAssistantIdentity();
-  if (identity.voiceAccessMode === "standard") return noteSpeakerForContext().then(() => true);
+  if (!voiceMatchOn()) {
+    lastRejectCode = null;
+    return Promise.resolve(true);
+  }
+  const strictness = getAssistantIdentity().voiceMatchStrictness === "strict" ? "strict" : "standard";
   if (inflight) return inflight;
   inflight = (async () => {
+    let result: { ok: boolean; checkId: string | null } | null = null;
+    let failed = false;
     try {
-      const result = await runCheck();
-      if (!result) lastRejectCode = "NO_CLIP";
-      return Boolean(result?.ok);
+      result = await runCheck();
     } catch {
-      lastRejectCode = "SPEAKER_SERVICE_UNAVAILABLE";
-      return false;
+      failed = true;
     }
+    const gate = decideVoiceGate({ enrolled: true, strictness, result: result && { ok: result.ok, code: lastRejectCode }, failed });
+    lastRejectCode = gate.run ? null : gate.code;
+    return gate.run;
   })().finally(() => {
     inflight = null;
   });

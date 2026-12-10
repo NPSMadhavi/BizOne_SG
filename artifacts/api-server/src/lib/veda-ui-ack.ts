@@ -12,6 +12,8 @@ export type UiAck = {
   fields?: string[];
   /** action "screen": what the browser really shows after a UI action. */
   screen?: ScreenInfo | null;
+  /** action "page_action": what was pressed, or the buttons the page has when nothing fitted. */
+  detail?: Record<string, unknown>;
   /** Server receive time (browser clocks can differ from the server's). */
   at: number;
   sessionId?: string;

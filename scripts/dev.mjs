@@ -157,36 +157,6 @@ const webEnv = {
   NODE_ENV: "development",
 };
 
-// Speaker service (voice lock: "only my voice"). Optional — started when it is installed
-// (see speaker-service/README.md); the app runs without it, with the voice lock unavailable.
-const speakerPython = path.join(
-  root,
-  "speaker-service",
-  ".venv",
-  process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
-);
-const speakerUp = await fetch("http://127.0.0.1:8098/health", { signal: AbortSignal.timeout(1500) })
-  .then((res) => res.ok)
-  .catch(() => false);
-if (speakerUp) {
-  console.log("Speaker service already running on http://127.0.0.1:8098");
-} else if (fs.existsSync(speakerPython)) {
-  console.log("Starting speaker service on http://127.0.0.1:8098 ...");
-  const speaker = spawn(speakerPython, [path.join(root, "speaker-service", "app.py")], {
-    cwd: path.join(root, "speaker-service"),
-    env: { ...process.env, ...fileEnv },
-    stdio: "inherit",
-    shell: false,
-    windowsHide: true,
-  });
-  speaker.on("exit", (code) => {
-    if (code) console.warn(`[speaker] exited with code ${code}; the voice lock is unavailable until it runs.`);
-  });
-  children.push(speaker);
-} else {
-  console.warn("Speaker service not installed: the voice lock is unavailable. See speaker-service/README.md.");
-}
-
 console.log("Building API...");
 await runSync([path.join(apiDir, "build.mjs")], apiEnv, apiDir);
 

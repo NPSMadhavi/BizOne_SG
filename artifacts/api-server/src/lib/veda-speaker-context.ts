@@ -24,6 +24,8 @@ export type SpeakerCheck = {
   outcome: SpeakerCheckOutcome;
   speakerId: string | null;
   speakerUserId: number | null;
+  /** Voice Match decision for this clip (absent on checks made before Voice Match). */
+  allow?: boolean;
 };
 
 export type VedaSpeakerContext = {
@@ -92,4 +94,31 @@ export function speakerPromptBlock(ctx: VedaSpeakerContext | null): string {
     default:
       return "";
   }
+}
+
+/**
+ * A spoken turn from a user with Voice Match on (an enrolled voice):
+ *  - a voice check named by the request must be this session's, fresh, and passed;
+ *  - strict: a passed check is required;
+ *  - standard: with no check at all (no audio could be captured) it runs, as the browser decided.
+ * Typed turns and users without an enrolled voice are never checked. Defence in depth: the
+ * browser already drops a voice that did not match.
+ */
+export function voiceTurnAllowed(
+  input: {
+    inputMode: unknown;
+    enrolled: boolean;
+    strictness?: "standard" | "strict";
+    check: SpeakerCheck | null | undefined;
+    requestedCheckId: unknown;
+  },
+  now: number = Date.now(),
+): boolean {
+  if (input.inputMode !== "voice" || !input.enrolled) return true;
+  const named = typeof input.requestedCheckId === "string" && input.requestedCheckId !== "";
+  if (!named) return input.strictness !== "strict";
+  const c = input.check;
+  if (!c || c.checkId !== input.requestedCheckId) return false;
+  if (!(now - c.at >= 0 && now - c.at <= SPEAKER_CHECK_TTL_MS)) return false;
+  return c.allow === true;
 }

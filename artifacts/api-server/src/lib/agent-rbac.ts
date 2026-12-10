@@ -387,6 +387,18 @@ export function authorizeTool(
     return accessDenied("settings");
   }
 
+  // The page's own Export / Print need what viewing the page needs; Import adds records, so create or edit.
+  if (name === "pageAction") {
+    const access = pathAccess(currentPath || "");
+    if (!access) return null;
+    if (String(args?.action || "") === "import") {
+      if (hasPermission(auth, access.module, "create") || hasPermission(auth, access.module, "edit")) return null;
+      return accessDenied(access.module);
+    }
+    if (hasPermission(auth, access.module, "view")) return null;
+    return accessDenied(access.module);
+  }
+
   if (name === "fillCurrentForm" || name === "submitCurrentForm" || name === "previewCurrentDocument" || name === "downloadCurrentDocument") {
     const access = pathAccess(currentPath || "");
     if (!access) return null;
