@@ -7,7 +7,13 @@ import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
-import { isSilentReply, speakingWatchdogMs } from "@/lib/veda-voice-engine";
+import {
+  BARGE_HOLD_MAX_MS,
+  isSilentReply,
+  speakDeadlineMs,
+  speakingReleaseTarget,
+  speakingWatchdogMs,
+} from "@/lib/veda-voice-engine";
 import {
   classifyEchoDrop,
   ECHO_TAIL_MS as ECHO_TAIL_MS_SHARED,
@@ -134,6 +140,37 @@ function setPhase(next: MicPhase, detail?: string) {
   _phase = next;
   voiceTimelineMark("mic_phase", { from: prev, to: next, detail: detail || null, session: _sessionActive });
   _callbacks.onPhase?.(next, detail);
+}
+
+/** Was the recogniser wanted before she started talking (kept across back-to-back lines). */
+let _resumeRecAfterSpeak = false;
+
+/** Something is still being fetched or played. */
+function speechBusy(): boolean {
+  if (_ttsAbort || _isSpeaking) return true;
+  if (_gatewayAudio && !_gatewayAudio.paused && !_gatewayAudio.ended) return true;
+  return typeof window !== "undefined" && Boolean(window.speechSynthesis?.speaking);
+}
+
+/**
+ * She is not talking any more: drop the SPEAKING phase and hand the mic back. A stuck SPEAKING
+ * phase keeps "Speaking…" on screen and stops the recogniser from ever restarting.
+ * Returns true when it released something.
+ */
+export function releaseSpeaking(reason: string): boolean {
+  const target = speakingReleaseTarget({
+    busy: speechBusy(),
+    phase: _phase,
+    sessionActive: _sessionActive,
+    resumeRec: _resumeRecAfterSpeak,
+  });
+  if (!target) return false;
+  voiceTimelineMark("speaking_released", { reason, to: target.phase });
+  setSpeakingFlag(false);
+  if (target.resumeRec) _recDesired = true;
+  setPhase(target.phase, reason);
+  if (target.resumeRec) ensureRecognition();
+  return true;
 }
 
 function micBlocked(): boolean {
@@ -515,7 +552,17 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
       };
       audio.onloadedmetadata = () => { if (started) arm(); };
       // Paused for a possible barge-in: the clock stops until she resumes (or is cut).
-      audio.onpause = () => { if (started && !settled && !audio.ended) clearTimeout(watch); };
+      // Nobody deciding within BARGE_HOLD_MAX_MS (resume or cut): end the line, never hang paused.
+      audio.onpause = () => {
+        if (!started || settled || audio.ended) return;
+        clearTimeout(watch);
+        watch = setTimeout(() => {
+          if (settled || !audio.paused) return;
+          voiceTimelineMark("tts_gateway_hold_expired", { ms: BARGE_HOLD_MAX_MS });
+          try { audio.src = ""; } catch { /* ignore */ }
+          settle();
+        }, BARGE_HOLD_MAX_MS);
+      };
       audio.onplaying = () => voiceTimelineMark("tts_gateway_audio_playing");
       audio.onended = () => { voiceTimelineMark("tts_gateway_audio_ended"); settle(); };
       audio.onerror = () => { voiceTimelineMark("tts_gateway_audio_error"); settle(new Error("audio error")); };
@@ -791,9 +838,18 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
   const onParent = () => localAbort.abort();
   parent?.addEventListener("abort", onParent, { once: true });
 
-  // Abort mic for half-duplex
-  const wantRec = _recDesired;
+  // Abort mic for half-duplex. Back-to-back lines: the mic was already paused by the previous
+  // line, so remember whether it was wanted before she started, not the paused state.
+  if (_phase === "SPEAKING") _resumeRecAfterSpeak = _resumeRecAfterSpeak || _recDesired;
+  else _resumeRecAfterSpeak = _recDesired;
+  const wantRec = _resumeRecAfterSpeak;
   pauseRecognition("before_tts");
+  // Hard limit for the whole line (audio fetch included): a stall can never hold "Speaking…".
+  const deadline = setTimeout(() => {
+    if (myGen !== _speakGen) return;
+    voiceTimelineMark("tts_speak_deadline", { textPreview: clean.slice(0, 40) });
+    cancelSpeak("speak_deadline");
+  }, speakDeadlineMs(clean));
 
   const prevPhase = _phase;
   setPhase("SPEAKING");
@@ -843,6 +899,7 @@ export async function speakText(text: string, opts?: { signal?: AbortSignal; mes
       _voiceUnavailableNotice?.("Voice unavailable — showing text instead");
     }
   } finally {
+    clearTimeout(deadline);
     parent?.removeEventListener("abort", onParent);
     if (_ttsAbort === localAbort) _ttsAbort = null;
     if (myGen === _speakGen) {
@@ -908,6 +965,12 @@ export function cancelSpeak(reason = "cancel"): void {
   try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
   setSpeakingFlag(false);
   if (wasSpeaking) _ttsFinishedAt = Date.now();
+  // The cancelled line's own cleanup skips the mic hand-back (its generation is stale). Unless a
+  // new line starts right away, release SPEAKING after the echo tail so the mic comes back.
+  const gen = _speakGen;
+  setTimeout(() => {
+    if (gen === _speakGen) releaseSpeaking(`cancel:${reason}`);
+  }, ECHO_TAIL_MS);
 }
 
 function pauseRecognition(reason: string) {
@@ -1196,6 +1259,7 @@ export function startVoiceRuntime(opts?: { session?: boolean }) {
 export function stopVoiceRuntime() {
   _sessionActive = false;
   _recDesired = false;
+  _resumeRecAfterSpeak = false;
   clearTimers();
   killRec("stop");
   stopVoiceRing();
@@ -1205,6 +1269,7 @@ export function stopVoiceRuntime() {
 
 export function stopIdleVoiceListening() {
   _sessionActive = false;
+  _resumeRecAfterSpeak = false;
   pauseRecognition("idle_listening_disabled");
 }
 

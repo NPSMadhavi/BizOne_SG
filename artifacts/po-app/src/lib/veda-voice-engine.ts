@@ -563,6 +563,39 @@ export function speakingWatchdogMs(text: string | null | undefined): number {
   return Math.min(60_000, Math.max(4_000, 2_500 + n * 90));
 }
 
+/** Longest one spoken line may take, fetching its audio included; past this it is cancelled. */
+export const SPEAK_FETCH_SLACK_MS = 20_000;
+export function speakDeadlineMs(text: string | null | undefined): number {
+  return speakingWatchdogMs(text) + SPEAK_FETCH_SLACK_MS;
+}
+
+/** A line paused for a possible interruption is ended if nothing decides within this time. */
+export const BARGE_HOLD_MAX_MS = 10_000;
+
+/**
+ * Longest a voice turn waits for its whole reply to be spoken (plus the user's interruption
+ * being captured) before it gives up, stops the voice and goes back to listening.
+ */
+export function replyWaitLimitMs(text: string | null | undefined, captureSlackMs = 0): number {
+  return speakingWatchdogMs(text) + SPEAK_FETCH_SLACK_MS + 10_000 + Math.max(0, captureSlackMs);
+}
+
+/**
+ * Where the microphone goes once she stops talking. null: leave it (still playing, or the
+ * phase already moved on, e.g. to THINKING). Otherwise the phase to show and whether the
+ * recogniser restarts.
+ */
+export function speakingReleaseTarget(s: {
+  busy: boolean;
+  phase: string;
+  sessionActive: boolean;
+  resumeRec: boolean;
+}): { phase: "LISTENING" | "IDLE"; resumeRec: boolean } | null {
+  if (s.busy || s.phase !== "SPEAKING") return null;
+  if (s.sessionActive) return { phase: "LISTENING", resumeRec: true };
+  return { phase: "IDLE", resumeRec: s.resumeRec };
+}
+
 const ECHO_NORM = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
 
 /** Share of the heard words that are in what she is saying (0–1). */

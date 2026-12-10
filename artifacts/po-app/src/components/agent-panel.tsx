@@ -25,6 +25,7 @@ import {
   clearPendingSpeech,
   endSessionToIdle,
   enterListening,
+  releaseSpeaking,
   getLastSpokenText,
   getMicPhase,
   isSpeakingNow,
@@ -97,6 +98,7 @@ import {
   repeatsOwnCommand,
   isSilentReply,
   speakingWatchdogMs,
+  replyWaitLimitMs,
   worthInterruptingThinking,
   adaptiveEndpointMs,
   ENDPOINT_CUT_OFF_MS,
@@ -2971,6 +2973,8 @@ export function AgentPanel() {
   const shutdownRef = useRef(false);
   // Ambient conversation state machine
   const [convState, setConvState] = useState<ConvState>("idle");
+  const convStateRef = useRef<ConvState>("idle");
+  convStateRef.current = convState;
   const replyPending = thinking || convState === "processing";
   useEffect(() => {
     const onStep = (e: Event) => setStepDone(String((e as CustomEvent).detail?.text || "") || null);
@@ -3026,19 +3030,28 @@ export function AgentPanel() {
   /** runTurn (defined further down), so the voice loop can hand a turn to the agent engine. */
   const runTurnRef = useRef<((text: string, fromVoice?: boolean) => Promise<void>) | null>(null);
   const isSpeakingRef = useRef(false);
+  const [vedaTalking, setVedaTalking] = useState(false);
+  useEffect(() => subscribeSpeaking(setVedaTalking), []);
+  // "Speaking…" shows for any of these; the safety net below watches all of them.
+  const speakingShown = convState === "speaking" || vedaTalking;
   // "Speaking…" safety net: it never stays up without sound. Nothing playing for 1.5 s → back to
   // Listening (or idle). Still "playing" past the line's length (a clip or device voice that
   // never reported its end) → stop it and reset.
   useEffect(() => {
-    if (convState !== "speaking") return;
+    if (!speakingShown) return;
     const began = Date.now();
     let quietSince = 0;
     const reset = (why: string) => {
       voiceTimelineMark("speaking_watchdog_reset", { why });
       isSpeakingRef.current = false;
       _isSpeakingTts = false;
+      // The runtime's own SPEAKING phase too: while it stays, the mic cannot restart.
+      releaseSpeaking(`watchdog:${why}`);
+      setVedaTalking(false);
       setConvState(convActiveRef.current ? "listening" : "idle");
       setConvText(convActiveRef.current ? "Listening…" : "");
+      // Between turns, open the conversation mic again (a running turn hands it back itself).
+      if (convActiveRef.current && !inFlightRef.current) enterListening(true);
     };
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -3058,7 +3071,18 @@ export function AgentPanel() {
       }
     }, 500);
     return () => window.clearInterval(timer);
-  }, [convState]);
+  }, [speakingShown]);
+  /** She has stopped talking (finished, failed or cancelled): drop "Speaking…" and reopen the mic. */
+  const releaseSpeakingUi = useCallback((why: string) => {
+    if (isSpeakingNow() || isSpeakingRef.current || Boolean(window.speechSynthesis?.speaking)) return;
+    _isSpeakingTts = false;
+    releaseSpeaking(why);
+    setVedaTalking(false);
+    if (convStateRef.current !== "speaking") return;
+    voiceTimelineMark("speaking_ui_released", { why });
+    setConvState(convActiveRef.current ? "listening" : "idle");
+    setConvText(convActiveRef.current ? "Listening…" : "");
+  }, []);
   const lastAssistantReplyRef = useRef<string>("");
   const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
   const pendingDiscardBackRef = useRef(false);
@@ -3882,8 +3906,6 @@ export function AgentPanel() {
 
 
   const interruptSpeechRef = useRef<(then: "listen" | "keep") => boolean>(() => false);
-  const [vedaTalking, setVedaTalking] = useState(false);
-  useEffect(() => subscribeSpeaking(setVedaTalking), []);
   // Esc: first stops Veda talking, then stops hands-free conversation; Alt+M wakes Veda
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -4347,9 +4369,26 @@ export function AgentPanel() {
           lastAssistantReplyRef.current = full;
           isSpeakingRef.current = true;
           const p = speaker ? speaker.flush() : speak(isGuidedCreatePath(agentPath) ? full.slice(0, 120) : full, abortRef.current?.signal);
-          const doneSpeak = p.finally(() => { isSpeakingRef.current = false; });
+          const doneSpeak = p.finally(() => {
+            isSpeakingRef.current = false;
+            // Spoken (or failed / cancelled): hand the mic back now, not after the watchdog.
+            releaseSpeakingUi("reply_spoken");
+          });
           if (fromVoice) {
-            await doneSpeak;
+            // Bounded: a reply whose audio never reports its end must not hold the voice loop
+            // (and the "Speaking…" bar) forever. Past the limit, stop her and listen again.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const limit = replyWaitLimitMs(full, ENDPOINT_CUT_OFF_MS + 8000);
+            const finished = await Promise.race([
+              doneSpeak.then(() => true, () => true),
+              new Promise<boolean>((r) => { timer = setTimeout(() => r(false), limit); }),
+            ]);
+            clearTimeout(timer);
+            if (!finished) {
+              voiceTimelineMark("reply_speak_timeout", { ms: limit });
+              cancelSpeech();
+              releaseSpeakingUi("reply_speak_timeout");
+            }
           } else {
             void doneSpeak;
           }
@@ -4375,6 +4414,8 @@ export function AgentPanel() {
       // The thinking-time listener must not outlive a turn that ended without speaking.
       if (fromVoice && speaker && !speaker.interrupting) speaker.stop();
       isSpeakingRef.current = false; setThinking(false); abortRef.current = null;
+      // Turn complete: nothing left playing → never leave "Speaking…" up or the mic closed.
+      releaseSpeakingUi("turn_complete");
     }
   }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
   runTurnRef.current = runTurn;
