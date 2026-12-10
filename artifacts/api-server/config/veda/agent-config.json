@@ -4,7 +4,7 @@
   "timezone": "Asia/Singapore",
   "currency": "SGD",
   "engine": {
-    "defaultTimeoutMs": 60000,
+    "defaultTimeoutMs": 180000,
     "minTimeoutMs": 5000,
     "maxTimeoutMs": 180000
   },
