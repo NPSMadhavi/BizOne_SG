@@ -97,6 +97,7 @@ import {
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
+import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage } from "../lib/veda-confirm-loop.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -2654,6 +2655,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // Saves that run without the approval question this turn: save access, or the message
         // itself says to save / create / post ("create organization Prem Sai and save it").
         const turnApproves = turnPreApproval(owner, String(latestUserText));
+        // "yes" to Veda's own "Shall I send INV13, QT13, PO30 and DO10 …?": that is the approval. If the
+        // engine asks it again this turn, the yes answers it (every item at once) instead of the user.
+        const yesTo = confirmedQuestion(messages, String(latestUserText));
         // "Why?" / "what happened?" right after a request that stopped short: answer from what really
         // stopped it (kept below at the end of that turn), not from a fresh look at the screen.
         const stopped = isWhyQuestion(String(latestUserText)) ? lastStopReason(req.session) : null;
@@ -2690,7 +2694,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             pending: turnPending,
             requestId: turnRequestId,
             isCurrent,
-            autoApprove: (names) => names.every(turnApproves),
+            autoApprove: (names) => names.every((n) => turnApproves(n) || coveredByYes(yesTo, n)),
             start: () => createAgentRun({
               owner,
               message: turnMessage,
@@ -2791,6 +2795,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             || (!changedStoredData && claimsDataChange(outcome.text)))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
+          }
+          // The user said yes, yet the reply asks the same kind of question again with nothing done:
+          // send the model back once to act on that yes (the send then runs; it is not asked again).
+          if (yesTo && !executedAnyTool && asksConfirmation(outcome.text)
+            && (outcome.kind === "answer" || outcome.status === "awaiting_input")) {
+            req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked again after the user's yes; acting on it");
+            outcome = await drive(doItNowMessage(yesTo), `${requestId}-yes`, null);
           }
           // "Shall I save it?" although the user said not to ask (save access is on): save, don't ask.
           if (outcome.kind === "answer" && hasSaveAccess(owner) && asksPermissionToSave(outcome.text)) {
