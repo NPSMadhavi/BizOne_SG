@@ -14,7 +14,11 @@
  * model call continues the previous prompt exactly (the server's prompt cache
  * depends on it). Tools keep their catalog order.
  *
- * Set VEDA_TOOL_SELECTION=off to send every tool again.
+ * Off by default (VEDA_TOOL_SELECTION=on turns it on). With the engine's prefix warm-up the
+ * system prompt and tools are read from the model server's cache on every request (~1 s), so
+ * the same tools on every request is faster than fewer tools that change from one request to
+ * the next (each change means reading the whole prompt again). Turn it on only where that
+ * cache is not available.
  */
 
 type NamedTool = { function?: { name?: string } };
@@ -87,7 +91,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
 const GROUPED = new Set(Object.values(TOOL_GROUPS).flatMap((g) => g.tools));
 
 export function toolSelectionEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return !/^(off|0|false|no|all)$/i.test(String(env.VEDA_TOOL_SELECTION || "").trim());
+  return /^(on|1|true|yes)$/i.test(String(env.VEDA_TOOL_SELECTION || "").trim());
 }
 
 /** Which module groups this turn needs. */

@@ -8,24 +8,25 @@ import { TOOL_GROUPS, groupsForTurn, selectToolsForTurn, turnTextForToolSelectio
 const t = (name: string) => ({ type: "function", function: { name } });
 const CORE = ["navigateTo", "getScreenState", "fillCurrentForm", "submitCurrentForm", "pageAction", "searchRecords", "openRecord", "rememberAboutUser"];
 const ALL = [...CORE, ...new Set(Object.values(TOOL_GROUPS).flatMap((g) => g.tools))].map(t);
+const ON = { VEDA_TOOL_SELECTION: "on" };
 const names = (tools: Array<{ function?: { name?: string } }>) => tools.map((x) => x.function?.name);
 
 // Plain navigation: core only.
 {
-  const r = selectToolsForTurn(ALL, { text: "Open projects.", paths: ["/projects"] }, {});
+  const r = selectToolsForTurn(ALL, { text: "Open projects.", paths: ["/projects"] }, ON);
   assert.deepEqual(r.groups, []);
   assert.deepEqual(names(r.tools), CORE);
 }
 
 // Form edits on the open page need no module group ("change gender to male").
 {
-  const r = selectToolsForTurn(ALL, { text: "hello, change gender to male", paths: ["/projects"] }, {});
+  const r = selectToolsForTurn(ALL, { text: "hello, change gender to male", paths: ["/projects"] }, ON);
   assert.ok(names(r.tools).includes("fillCurrentForm"));
 }
 
 // The request names a module.
 {
-  const r = selectToolsForTurn(ALL, { text: "create an invoice for ABC Pte Ltd", paths: ["/dashboard"] }, {});
+  const r = selectToolsForTurn(ALL, { text: "create an invoice for ABC Pte Ltd", paths: ["/dashboard"] }, ON);
   assert.ok(r.groups.includes("sales"));
   for (const n of ["createInvoice", "searchCustomers", "searchStockItems"]) assert.ok(names(r.tools).includes(n), n);
   assert.ok(!names(r.tools).includes("createEmployee"));
@@ -39,8 +40,8 @@ assert.ok(groupsForTurn({ text: "how much did we sell this month?", paths: [] })
 
 // Catalog order is kept, so the same turn always gives the same prompt.
 {
-  const a = selectToolsForTurn(ALL, { text: "update the vendor", paths: [] }, {});
-  const b = selectToolsForTurn(ALL, { text: "update the vendor", paths: [] }, {});
+  const a = selectToolsForTurn(ALL, { text: "update the vendor", paths: [] }, ON);
+  const b = selectToolsForTurn(ALL, { text: "update the vendor", paths: [] }, ON);
   assert.deepEqual(names(a.tools), names(b.tools));
   const order = names(ALL);
   const idx = names(a.tools).map((n) => order.indexOf(n));
@@ -48,9 +49,10 @@ assert.ok(groupsForTurn({ text: "how much did we sell this month?", paths: [] })
 }
 
 // Unknown (ungrouped) tools are never dropped.
-assert.ok(names(selectToolsForTurn([t("brandNewTool")], { text: "", paths: [] }, {}).tools).includes("brandNewTool"));
+assert.ok(names(selectToolsForTurn([t("brandNewTool")], { text: "", paths: [] }, ON).tools).includes("brandNewTool"));
 
-// Switch off: every tool.
+// Off by default, and when switched off: every tool, in catalog order.
+assert.equal(selectToolsForTurn(ALL, { text: "hi", paths: [] }, {}).tools.length, ALL.length);
 assert.equal(selectToolsForTurn(ALL, { text: "hi", paths: [] }, { VEDA_TOOL_SELECTION: "off" }).tools.length, ALL.length);
 
 // Follow-ups keep the module from the earlier turn.

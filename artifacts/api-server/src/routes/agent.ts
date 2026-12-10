@@ -2565,7 +2565,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
   const assistant = getAssistantChat();
   const latestUserText = [...messages].reverse().find((m: any) => m?.role === "user")?.content || "";
-  // Send only the tools this turn needs (core + matched modules); fixed for the whole run.
+  // Every tool, the same on each request (cached by the model server). VEDA_TOOL_SELECTION=on sends
+  // only the tools this turn needs instead (core + matched modules), fixed for the whole run.
   const turnTools = selectToolsForTurn([...allowedTools, ...memoryTools()], {
     text: turnTextForToolSelection(messages),
     paths: [String(currentPath || ""), String(formContext?.openForm || "")],
