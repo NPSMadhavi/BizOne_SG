@@ -643,3 +643,30 @@ export function bargeInDelivery(input: { cut: boolean; heard: string; alreadyHan
   if (!input.cut || input.alreadyHandled) return "ignore";
   return input.heard.trim() ? "deliver" : "ignore";
 }
+
+// ── Speech-to-text uploads (Whisper) ─────────────────────────────────────────
+/** Smallest clip worth sending: under ~2 KB or 300 ms there are no words, only a click. */
+export const STT_MIN_BYTES = 2048;
+export const STT_MIN_MS = 300;
+/** One STT attempt may take this long before it is retried (or given up). */
+export const STT_TIMEOUT_MS = 20_000;
+
+/**
+ * Send this recording to Whisper? Empty, ultra-short or silent clips (the speech detector never
+ * heard speech) are skipped on the device: they cost a GPU slot and come back empty or as noise.
+ * heardSpeech undefined = no detector ran (no Web Audio): then size and length decide.
+ */
+export function sttUploadDecision(clip: { bytes: number; durationMs?: number; heardSpeech?: boolean }):
+  { send: true } | { send: false; reason: "empty" | "too_small" | "too_short" | "silent" } {
+  if (!clip.bytes) return { send: false, reason: "empty" };
+  if (clip.bytes < STT_MIN_BYTES) return { send: false, reason: "too_small" };
+  if (clip.durationMs != null && clip.durationMs < STT_MIN_MS) return { send: false, reason: "too_short" };
+  if (clip.heardSpeech === false) return { send: false, reason: "silent" };
+  return { send: true };
+}
+
+/** A failed STT attempt worth one more try: busy/restarting server, gateway hiccup, timeout, network. */
+export function sttRetryable(failure: { status?: number; timedOut?: boolean; network?: boolean }): boolean {
+  if (failure.timedOut || failure.network) return true;
+  return failure.status === 502 || failure.status === 503 || failure.status === 504 || failure.status === 429;
+}

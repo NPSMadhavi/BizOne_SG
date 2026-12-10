@@ -292,7 +292,14 @@ export async function vedaTranscribe(audio: Buffer, filename = "audio.webm"): Pr
       signal: controller.signal,
     });
     const raw = await res.text();
-    if (!res.ok) throw new Error(publicAiError(new Error(`Veda gateway ${res.status}`)));
+    // Audio Whisper could not decode: nothing was said that can be read (not a server fault).
+    if (res.status === 422) return "";
+    if (!res.ok) {
+      // Busy GPU / restarting STT / gateway hiccup: the browser retries once.
+      throw Object.assign(new Error(publicAiError(new Error(`Veda gateway ${res.status}`))), {
+        sttRetryable: res.status === 502 || res.status === 503 || res.status === 504 || res.status === 429,
+      });
+    }
     const text = textFromGatewayBody(raw);
     if (!text.trim()) {
       try {

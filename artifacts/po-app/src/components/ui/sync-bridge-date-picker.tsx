@@ -461,13 +461,35 @@ export function SyncBridgeDatePicker({
     setOpen(false);
   };
 
+  // The assistant sets the date directly (no clicking through month and day grids): the form
+  // filler sends "veda:set-date" with YYYY-MM-DD and reads data-veda-date-value back to check it.
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
+  React.useEffect(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const onSet = (e: Event) => {
+      const raw = String((e as CustomEvent<{ value?: string }>).detail?.value || "");
+      if (!raw) { onChangeRef.current(""); return; }
+      if (mode === "year") { onChangeRef.current(raw.slice(0, 4)); return; }
+      const d = parseYmd(raw);
+      if (d) onChangeRef.current(toYmd(d));
+    };
+    el.addEventListener("veda:set-date", onSet);
+    return () => el.removeEventListener("veda:set-date", onSet);
+  }, [mode]);
+
   return (
     <div className="w-full min-w-0 max-w-full">
       <Popover open={open} onOpenChange={setOpen} modal={false}>
         <PopoverTrigger asChild>
           <button
+            ref={triggerRef}
             type="button"
             disabled={disabled}
+            data-veda-date-picker={mode}
+            data-veda-date-value={value || ""}
             className={cn(
               "box-border flex h-11 w-full max-w-full min-w-0 items-center gap-2 overflow-hidden rounded-xl border border-[#D6E4F5] bg-white px-3 py-1 text-left text-sm text-[#0F172A] shadow-[0_1px_2px_rgba(43,123,232,0.08)] transition-colors",
               "placeholder:text-[#94A3B8] hover:border-[#BFDBFE]",

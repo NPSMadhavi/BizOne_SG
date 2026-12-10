@@ -1,9 +1,11 @@
 /**
  * Schema check for every value the assistant writes into a form field (the model's fillCurrentForm,
- * DOM typing). Values come from the model, already in the field's format: this only checks the type
- * and returns a structured error. It never reads speech ("five thousand", "john at gmail dot com")
- * and never writes a sentence for the user: the model reads the error and decides what to say.
+ * DOM typing). Values come from the model, mostly in the field's format: this checks the type and
+ * returns a structured error. Dates are the exception: any written or spoken date ("20 July 2026",
+ * "20-07-2026", "twentieth July") becomes YYYY-MM-DD (veda-date-value). It never writes a sentence
+ * for the user: the model reads the error and decides what to say.
  */
+import { parseDateText } from "./veda-date-value";
 
 export type FieldKind = "date" | "number" | "email" | "phone" | "text";
 export type FieldCheck =
@@ -44,19 +46,9 @@ export function fieldKind(key: string, label = "", inputType = ""): FieldKind {
   return "text";
 }
 
-function isoDate(y: number, m: number, d: number): string | null {
-  const dt = new Date(y, m - 1, d);
-  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
-  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-}
-
-/** YYYY-MM-DD, or the form's own DD/MM/YYYY display format, as YYYY-MM-DD. Formats only. */
+/** Any written or spoken date as YYYY-MM-DD (null when it is not a date). */
 function asDate(v: string): string | null {
-  let m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
-  if (m) return isoDate(+m[1], +m[2], +m[3]);
-  m = v.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
-  if (m) return isoDate(+m[3], +m[2], +m[1]);
-  return null;
+  return parseDateText(v);
 }
 
 /** "5000", "5,000.50", "S$ 5,000": digits with grouping and currency signs. Formats only. */

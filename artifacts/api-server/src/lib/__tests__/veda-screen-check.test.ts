@@ -73,3 +73,23 @@ assert.deepEqual(screenIntentFor({ _fillForm: true, fields: {} }), { editsForm: 
 assert.equal(screenIntentFor({ matches: [] }), null); // a lookup does not touch the screen
 assert.equal(screenIntentFor(null), null);
 console.log("veda screen intent: ok");
+
+// ── Save verified by the browser (the asset trace: "Saving the asset now" with the form still open) ──
+{
+  const assetDialog = { path: "/assets", title: "Fixed Assets", dialog: "New Asset", formOpen: true, formFields: 12, fieldLabels: [], fieldErrors: [] };
+  const notSaved = screenOutcome({ editsForm: "save" }, sanitizeScreen({ ...assetDialog, saveCheck: { saved: false, stillOpen: true, emptyRequired: ["Purchase Date", "Asset Category"] } }));
+  assert.equal(notSaved.confirmed, false);
+  assert.match(notSaved.note!, /NOT saved/);
+  assert.match(notSaved.note!, /Purchase Date, Asset Category/);
+  assert.match(notSaved.note!, /Never say it is saving/);
+  const blocked = screenOutcome({ editsForm: "save" }, sanitizeScreen({ ...assetDialog, saveCheck: { saved: false, blockers: ["Asset code already exists"] } }));
+  assert.match(blocked.note!, /Asset code already exists/);
+  const silent = screenOutcome({ editsForm: "save" }, sanitizeScreen({ ...assetDialog, saveCheck: { saved: false, stillOpen: true } }));
+  assert.match(silent.note!, /save did not go through/);
+  // Saved: confirmed.
+  const ok = screenOutcome({ editsForm: "save" }, sanitizeScreen({ ...assetDialog, dialog: null, formOpen: false, saveCheck: { saved: true, via: "closed" } }));
+  assert.equal(ok.confirmed, true);
+  // Malformed verdicts are dropped (old behaviour applies).
+  assert.equal(sanitizeScreen({ ...assetDialog, saveCheck: { saved: "yes" } })!.saveCheck, undefined);
+  console.log("veda screen save check: ok");
+}

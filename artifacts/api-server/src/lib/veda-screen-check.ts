@@ -21,7 +21,32 @@ export type ScreenInfo = {
   buttons?: string[];
   /** A list page's table: column headings and the visible rows (cells joined by " · "). */
   table?: { columns: string[]; rows: string[] };
+  /** After Save: did the browser see it saved (form closed, moved on, success message)? */
+  saveCheck?: SaveCheckInfo;
 };
+
+/** The browser's verdict on a save (po-app veda-save-check). */
+export type SaveCheckInfo = {
+  saved: boolean;
+  via?: string;
+  blockers?: string[];
+  emptyRequired?: string[];
+  stillOpen?: boolean;
+};
+
+function sanitizeSaveCheck(raw: unknown): SaveCheckInfo | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.saved !== "boolean") return undefined;
+  const list = (v: unknown) => (Array.isArray(v) && v.length ? v.slice(0, 12).map((x) => clip(x, 120)).filter(Boolean) : undefined);
+  return {
+    saved: r.saved,
+    ...(r.via ? { via: clip(r.via, 20) } : {}),
+    ...(list(r.blockers) ? { blockers: list(r.blockers) } : {}),
+    ...(list(r.emptyRequired) ? { emptyRequired: list(r.emptyRequired) } : {}),
+    ...(r.stillOpen === true ? { stillOpen: true } : {}),
+  };
+}
 
 /** A value the browser could not put in: data for the model, never a sentence for the user. */
 export type FillProblemInfo = {
@@ -115,6 +140,7 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
       : {}),
     ...(sanitizeProblems(r.fillProblems) ? { fillProblems: sanitizeProblems(r.fillProblems) } : {}),
     ...(sanitizeTable(r.table) ? { table: sanitizeTable(r.table) } : {}),
+    ...(sanitizeSaveCheck(r.saveCheck) ? { saveCheck: sanitizeSaveCheck(r.saveCheck) } : {}),
   };
 }
 
@@ -164,6 +190,21 @@ export function screenOutcome(intent: ScreenIntent, screen: ScreenInfo | null): 
       confirmed: false,
       problems: screen.fillProblems,
       note: "Some fields were NOT filled (see problems). no_option: the picker was opened, searched and scrolled (see tried); retry fillCurrentForm with one of the listed options exactly as written, the one matching what the user meant; if none fits, say what was tried and which options exist, and ask. Never ask the user to pick it on screen themselves. wrong_type: send a value of expected_type (dates YYYY-MM-DD, numbers as digits) or ask the user for it. no_such_field: use one of valid_fields. Never say these fields are filled.",
+    };
+  }
+  // Save: the browser watched for the result. Not saved (form still open, errors, an error message):
+  // say so with the exact blockers; never "saving now" or "it will appear shortly".
+  if (intent.editsForm === "save" && screen.saveCheck) {
+    const c = screen.saveCheck;
+    if (c.saved) return { confirmed: true };
+    const blockers = c.blockers?.length ? c.blockers : screen.fieldErrors || [];
+    const empty = c.emptyRequired || [];
+    const why = blockers.length
+      ? `Blockers shown: ${blockers.join("; ")}.`
+      : empty.length ? "" : "The form is still open with no error shown: the save did not go through.";
+    return {
+      confirmed: false,
+      note: `NOT saved: the form is still open. ${why}${empty.length ? ` Required fields still empty: ${empty.join(", ")}.` : ""} Tell the user plainly it was not saved and exactly what is missing or wrong (name the fields). Fill what the user already told you with fillCurrentForm, ask for the rest, then save. Never say it is saving, saved, or will appear later.`.replace(/\s+/g, " ").trim(),
     };
   }
   if (intent.editsForm && screen.fieldErrors?.length) {

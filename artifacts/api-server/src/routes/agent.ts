@@ -90,6 +90,8 @@ import { rememberTurnAsync } from "../lib/veda-memory-vectors.js";
 import { listConversation, saveConversationMessages } from "../lib/veda-conversation-log.js";
 import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
+import { normalizeDateArgs } from "../lib/veda-date-args.js";
+import { asksFormCompleteness, checkFormFirstMessage, readLiveScreen } from "../lib/veda-form-question.js";
 import { hasSaveAccess, shouldSaveInsteadOfAsking, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
 import { interruptedContextLine } from "../lib/veda-interrupt.js";
 import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
@@ -869,6 +871,8 @@ async function executeTool(
           fields[k] = v.replace(/\s*\[(?:GUIDED|CONVERSATIONAL)[^\]]*\][\s\S]*$/i, "").trim();
         }
       }
+      // Dates go to the browser as YYYY-MM-DD ("20 July 2026", "20-07-2026", spoken dates).
+      Object.assign(fields, normalizeDateArgs(fields));
       // Models often invent firstName/lastName; employee forms use a single name field.
       if ((fields.firstName || fields.lastName) && !fields.name) {
         fields.name = [fields.firstName, fields.lastName].filter(Boolean).map(String).join(" ").trim();
@@ -2436,7 +2440,8 @@ async function emitExecutedTool(
   if (screenIntent && ackScope && toolResult && typeof toolResult === "object") {
     // The browser reports the settled screen (page, heading, dialog, form) after acting.
     // A fill opens dropdowns one by one before the browser reports; give it longer.
-    const ack = await awaitUiAck(ackScope, "screen", { timeoutMs: screenIntent.editsForm === "fill" ? 10000 : 4000, since: uiStart });
+    // A fill opens dropdowns one by one; a save waits for the form to close or show why it did not.
+    const ack = await awaitUiAck(ackScope, "screen", { timeoutMs: screenIntent.editsForm ? 10000 : 4000, since: uiStart });
     const screen = ack?.screen ?? null;
     const outcome = screenOutcome(screenIntent, screen);
     toolResult = {
@@ -2940,7 +2945,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               return { ok, content };
             },
           });
-          let outcome = await drive(String(latestUserText), requestId, pending);
+          // "Have I filled all the necessary details?": only the live form can answer that.
+          const formQuestion = asksFormCompleteness(String(latestUserText));
+          let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : String(latestUserText), requestId, pending);
+          if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
+            req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
+            outcome = await drive(checkFormFirstMessage(String(latestUserText)), `${requestId}-form`, null);
+          }
           // "I will navigate to Projects" with no tool behind it: nothing happened on screen.
           // Send the model back once to act (a fresh request id; the engine dedupes by it).
           // "Sending INV11 now" after only opening it: the send never ran. Same: send it back once to act
@@ -3265,12 +3276,16 @@ router.post("/agent/save-access", (req: any, res: any): void => {
   res.json({ saveWithoutAsking: grant.allow });
 });
 
+const STT_MIN_AUDIO_BYTES = 2048;
+
 router.post("/agent/transcribe", async (req: any, res: any): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const { audio } = req.body;
   if (!audio) { res.status(400).json({ error: "audio (base64) is required" }); return; }
+  const buffer = Buffer.from(String(audio), "base64");
+  // Empty or a click (under ~2 KB): nothing to read; never a GPU turn or an error.
+  if (buffer.length < STT_MIN_AUDIO_BYTES) { res.json({ text: "", skipped: "too_small" }); return; }
   try {
-    const buffer = Buffer.from(audio, "base64");
     const { buffer: compatBuffer, format } = await ensureCompatibleFormat(buffer);
     if (isVedaGatewayConfigured()) {
       const text = await vedaTranscribe(compatBuffer, `audio.${format}`);
@@ -3282,7 +3297,9 @@ router.post("/agent/transcribe", async (req: any, res: any): Promise<void> => {
   } catch (e: any) {
     console.warn("[veda/transcribe] error:", sanitizeGatewayError(e));
     req.log?.error({ err: sanitizeGatewayError(e) }, "Transcription failed");
-    res.status(500).json({ error: isVedaGatewayConfigured() ? publicAiError(e) : e.message });
+    // Busy or briefly down (or timed out): 503 so the browser retries once; anything else 500.
+    const retry = Boolean(e?.sttRetryable) || e?.name === "AbortError";
+    res.status(retry ? 503 : 500).json({ error: isVedaGatewayConfigured() ? publicAiError(e) : e.message, retryable: retry });
   }
 });
 

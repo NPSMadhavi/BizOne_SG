@@ -200,7 +200,7 @@ export function vedaGatewayConfig(): VedaGatewayConfig {
     maxTokens: numberInRange(env.VEDA_MAX_TOKENS ?? g.maxTokens, 2_048, 64, 32_768),
     temperature: numberInRange(env.VEDA_TEMPERATURE ?? g.temperature, 0.2, 0, 2),
     retryDelayMs: numberInRange(env.VEDA_RETRY_DELAY_MS ?? g.retryDelayMs, 300, 0, 60_000),
-    sttTimeoutMs: numberInRange(env.VEDA_STT_TIMEOUT_MS ?? g.sttTimeoutMs, 60_000, 1_000, 600_000),
+    sttTimeoutMs: numberInRange(env.VEDA_STT_TIMEOUT_MS ?? g.sttTimeoutMs, 18_000, 1_000, 600_000),
     sttEngine: String(env.VEDA_STT_ENGINE || g.sttEngine || "fast-whisper"),
     ttsTimeoutMs: numberInRange(env.VEDA_TTS_TIMEOUT_MS ?? g.ttsTimeoutMs, 12_000, 1_000, 300_000),
     ttsMaxChars: numberInRange(env.VEDA_TTS_MAX_CHARS ?? g.ttsMaxChars, 12_000, 100, 100_000),

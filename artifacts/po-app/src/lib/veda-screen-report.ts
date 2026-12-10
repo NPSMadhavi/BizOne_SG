@@ -16,7 +16,7 @@ export type ScreenReport = {
 };
 
 const PANEL = "[data-veda-panel], [data-veda-ignore]";
-const EDITABLE = "input:not([type=hidden]):not([type=search]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, button[role='combobox']";
+const EDITABLE = "input:not([type=hidden]):not([type=search]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, button[role='combobox'], button[data-veda-date-picker]";
 
 function visible(el: Element): boolean {
   const h = el as HTMLElement;

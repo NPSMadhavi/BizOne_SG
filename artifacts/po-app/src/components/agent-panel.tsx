@@ -85,6 +85,9 @@ import {
   ResponseGenerationGuard,
   MIC_CONSTRAINTS,
   BargeInGate,
+  sttUploadDecision,
+  sttRetryable,
+  STT_TIMEOUT_MS,
   bargeInCutPlan,
   bargeInDelivery,
   evaluateBargeInFrame,
@@ -158,7 +161,8 @@ import {
 } from "@workspace/api-client-react";
 import { VEDA_EMAIL_DOC_TYPES, vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
-import { settledScreen } from "@/lib/veda-screen-report";
+import { describeScreen, settledScreen } from "@/lib/veda-screen-report";
+import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
 import { runPageAction, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
 
@@ -1906,11 +1910,49 @@ function visibleTabLabels(): string[] {
   return [...seen];
 }
 
-function reportScreenAfter(eventType: string) {
+/** Toasts on screen now (Radix or Sonner), never Veda's own panel. */
+function visibleToasts(): Array<{ text: string; error?: boolean }> {
+  if (typeof document === "undefined") return [];
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-sonner-toast], li[role="status"][data-state="open"], [data-radix-toast-viewport] li[data-state="open"]'))
+    .filter((el) => !el.closest("[data-veda-panel]"))
+    .map((el) => ({
+      text: String(el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 160),
+      error: el.getAttribute("data-type") === "error" || /\bdestructive\b/.test(el.className || ""),
+    }))
+    .filter((t, i, all) => t.text && all.findIndex((x) => x.text === t.text) === i);
+}
+
+/**
+ * After Save is clicked: watch until the save shows its result (form closed, moved off the create
+ * screen, a success or error message) or SAVE_CHECK_MAX_MS passes. A form still open is reported
+ * as NOT saved, with what blocks it (errors shown, required fields still empty).
+ */
+async function waitForSaveResult(before: { path: string; dialog: string | null; formOpen: boolean }) {
+  const end = Date.now() + SAVE_CHECK_MAX_MS;
+  const seen = new Map<string, { text: string; error?: boolean }>();
+  let after = describeScreen();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 250));
+    after = describeScreen();
+    for (const t of visibleToasts()) seen.set(t.text, t);
+    const quick = judgeSave({ before, after, toasts: [...seen.values()], fieldErrors: after.fieldErrors });
+    if (quick.saved || quick.blockers?.length || Date.now() >= end) break;
+  }
+  const emptyRequired = after.formOpen
+    ? scanVisibleFormFields().filter((f) => f.required && !String(f.value ?? "").trim()).map((f) => f.label || f.name).slice(0, 12)
+    : [];
+  return judgeSave({ before, after, toasts: [...seen.values()], fieldErrors: after.fieldErrors, emptyRequired });
+}
+
+function reportScreenAfter(eventType: string, action?: string) {
   const startedAt = Date.now();
+  // Save: look before the click lands, then wait for the result (not just a settled screen).
+  const saving = eventType === "form_action" && action === "save";
+  const before = saving ? describeScreen() : null;
+  const saveCheckP = before ? waitForSaveResult(before).catch(() => null) : Promise.resolve(null);
   // A fill opens dropdowns one by one: report the screen once it has finished, with what did not take.
   const filling = eventType === "fill_form" ? waitForVedaFormFill() : Promise.resolve();
-  void filling.then(() => settledScreen()).then((screen) => {
+  void filling.then(() => saveCheckP).then((saveCheck) => settledScreen().then((screen) => ({ screen, saveCheck }))).then(({ screen, saveCheck }) => {
     const fillProblems = eventType === "fill_form" ? recentFillProblems(startedAt) : [];
     // The fields (with their current values and choices) and buttons the user can see: the model
     // reads these to decide its next step instead of code guessing it.
@@ -1929,6 +1971,7 @@ function reportScreenAfter(eventType: string) {
         ...(table?.visibleRows?.length ? { table: { columns: table.columns || [], rows: table.visibleRows.slice(0, 30) } } : {}),
         buttons: visibleButtonLabels(),
         ...(fillProblems.length ? { fillProblems } : {}),
+        ...(saveCheck ? { saveCheck } : {}),
       },
     });
   }).catch(() => { /* non-fatal: the server then says the screen was not confirmed */ });
@@ -2164,7 +2207,7 @@ async function streamChat(
           onRecordEvent?.(ev);
         }
         // After acting on the screen, report what it really shows (any page, any form).
-        if (SCREEN_CHANGING_EVENTS.has(ev.type)) reportScreenAfter(ev.type);
+        if (SCREEN_CHANGING_EVENTS.has(ev.type)) reportScreenAfter(ev.type, ev.action ? String(ev.action) : undefined);
         if (ev.type === "error") throw new Error("SOFT_RECOVER");
       } catch (e: any) { if (e.message && !e.message.includes("JSON")) throw e; }
     }
@@ -2172,7 +2215,17 @@ async function streamChat(
 }
 
 // ── MediaRecorder voice hook ───────────────────────────────────────────────────
-async function transcribe(blob: Blob, signal?: AbortSignal): Promise<string> {
+async function transcribe(
+  blob: Blob,
+  signal?: AbortSignal,
+  clip?: { durationMs?: number; heardSpeech?: boolean },
+): Promise<string> {
+  // Empty, ultra-short or silent recordings never go to Whisper (they only take a GPU turn).
+  const decision = sttUploadDecision({ bytes: blob.size, ...clip });
+  if (!decision.send) {
+    voiceTimelineMark("stt_skipped", { reason: decision.reason, bytes: blob.size, ms: clip?.durationMs ?? null });
+    return "";
+  }
   const t0 = Date.now();
   recordVoiceMetric({ kind: "stt_start" });
   const ab = await blob.arrayBuffer();
@@ -2180,27 +2233,47 @@ async function transcribe(blob: Blob, signal?: AbortSignal): Promise<string> {
   const bytes = new Uint8Array(ab);
   let bin = "";
   for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  const ctrl = new AbortController();
-  _sttAbort = ctrl;
-  const onParentAbort = () => ctrl.abort();
-  signal?.addEventListener("abort", onParentAbort, { once: true });
-  try {
-    const r = await fetch(`${BASE}/api/agent/transcribe`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      credentials: "include", body: JSON.stringify({ audio: btoa(bin) }),
-      signal: ctrl.signal,
-    });
-    const data = await r.json().catch(() => ({} as { text?: string; error?: string }));
-    if (!r.ok) throw new Error("SOFT_RECOVER");
-    recordVoiceMetric({ kind: "stt_end", ms: Date.now() - t0 });
-    return data.text || "";
-  } catch (err) {
-    if (signal?.aborted || ctrl.signal.aborted) return "";
-    throw err;
-  } finally {
-    signal?.removeEventListener("abort", onParentAbort);
-    if (_sttAbort === ctrl) _sttAbort = null;
+  const body = JSON.stringify({ audio: btoa(bin) });
+  // Each attempt has its own timeout; a busy or restarting STT server gets exactly one retry.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctrl = new AbortController();
+    _sttAbort = ctrl;
+    const onParentAbort = () => ctrl.abort();
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, STT_TIMEOUT_MS);
+    try {
+      const r = await fetch(`${BASE}/api/agent/transcribe`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        credentials: "include", body, signal: ctrl.signal,
+      });
+      const data = await r.json().catch(() => ({} as { text?: string; error?: string }));
+      if (r.ok) {
+        recordVoiceMetric({ kind: "stt_end", ms: Date.now() - t0 });
+        return data.text || "";
+      }
+      if (attempt === 0 && sttRetryable({ status: r.status })) {
+        voiceTimelineMark("stt_retry", { status: r.status });
+        await new Promise((res) => setTimeout(res, 400));
+        continue;
+      }
+      throw new Error("SOFT_RECOVER");
+    } catch (err) {
+      if (signal?.aborted) return "";
+      const network = err instanceof TypeError;
+      if (attempt === 0 && (timedOut || network)) {
+        voiceTimelineMark("stt_retry", { timedOut, network });
+        continue;
+      }
+      if (timedOut) throw new Error("SOFT_RECOVER");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onParentAbort);
+      if (_sttAbort === ctrl) _sttAbort = null;
+    }
   }
+  return "";
 }
 
 function useVoice() {
@@ -2464,6 +2537,9 @@ async function listenWithWhisperFallback(
     const chunks: Blob[] = [];
     mr.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
     let vadStop: (() => void) | null = null;
+    // What the speech detector saw, so silent or ultra-short clips are not sent to Whisper.
+    let heardSpeech: boolean | undefined;
+    let recordStartedAt = 0;
 
     const blob = await new Promise<Blob>((resolve) => {
       const finish = () => {
@@ -2492,10 +2568,11 @@ async function listenWithWhisperFallback(
         const cfg = vadConfigForSensitivity();
         const monitor = startLocalVad(stream!, {
           config: { ...cfg, silenceMs },
-          onSpeech: () => onInterim("Listening…"),
+          onSpeech: () => { heardSpeech = true; onInterim("Listening…"); },
           onSilenceEnd: () => finish(),
         });
         vadStop = () => monitor.stop();
+        if (heardSpeech === undefined) heardSpeech = false;
         // Hard cap if user never speaks
         setTimeout(() => { if (!finished) finish(); }, Math.min(8000, cfg.maxMs));
       } catch {
@@ -2503,6 +2580,7 @@ async function listenWithWhisperFallback(
       }
 
       maxTimer = setTimeout(finish, 12_000);
+      recordStartedAt = Date.now();
       mr!.start(250);
     });
 
@@ -2512,7 +2590,7 @@ async function listenWithWhisperFallback(
       return "";
     }
     onInterim("Transcribing…");
-    const text = await transcribe(blob, signal);
+    const text = await transcribe(blob, signal, { durationMs: recordStartedAt ? Date.now() - recordStartedAt : undefined, heardSpeech });
     const cleaned = stripTtsEcho(String(text || "").trim(), _lastTtsSpokenText);
     console.info("[VEDA-DEBUG][STT]", { source: "whisper", lang: getSpeechLang(), raw: text, cleaned, bytes: blob.size });
     return cleaned;

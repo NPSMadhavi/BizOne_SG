@@ -3,6 +3,7 @@ import type { UseFormReturn } from "react-hook-form";
 import { parseSingaporePhoneDigits } from "@/lib/singapore-phone";
 import { normalizeCurrency } from "@/lib/currencies";
 import { checkFieldValue, recordFillProblem, fillProblemsSince, type FillProblem } from "@/lib/veda-field-value";
+import { dateValueForInput, fieldValueKept, isDateFormatHint, parseDateText } from "@/lib/veda-date-value";
 
 const PENDING_KEY = "__vedaPendingFormFill";
 
@@ -122,19 +123,12 @@ function coerceValue(key: string, value: unknown): unknown {
   if (DATE_KEYS.has(key) || /(?:Date|Expiry)$/.test(key)) {
     if (value instanceof Date) return value;
     if (typeof value === "string") {
-      if (/^\d{4}-\d{2}-\d{2}/.test(value.trim())) {
-        if (key === "deliveryDate" || key === "issueDate" || key === "validUntil") {
-          return value.trim().slice(0, 10);
-        }
-        const [y, m, d] = value.trim().slice(0, 10).split("-").map(Number);
-        return new Date(y, m - 1, d);
-      }
-      const d = new Date(value);
-      if (Number.isNaN(d.getTime())) return value;
-      if (key === "deliveryDate" || key === "issueDate" || key === "validUntil") {
-        return d.toISOString().slice(0, 10);
-      }
-      return d;
+      // Any written or spoken date, in local time (toISOString() moved Singapore dates a day back).
+      const iso = parseDateText(value);
+      if (!iso) return value;
+      if (key === "deliveryDate" || key === "issueDate" || key === "validUntil") return iso;
+      const [y, m, d] = iso.split("-").map(Number);
+      return new Date(y, m - 1, d);
     }
   }
   if (key === "currency") {
@@ -203,6 +197,15 @@ function normalizeFields(fields: Record<string, unknown>): Record<string, unknow
 /** Keep the field's own type: a text field gets "2", not 2; a number field gets 2, not "2". */
 function fitToCurrentType(value: unknown, current: unknown): unknown {
   if (typeof current === "string" && typeof value === "number") return String(value);
+  // A date field kept as text ("2026-07-20", what <input type="date"> gives) gets text, not a Date;
+  // one kept as a Date gets a Date.
+  if (typeof current === "string" && value instanceof Date && !Number.isNaN(value.getTime())) {
+    return parseDateText(value) ?? value;
+  }
+  if (current instanceof Date && typeof value === "string") {
+    const iso = parseDateText(value);
+    if (iso) { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); }
+  }
   if (typeof current === "number" && typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
     return Number(value);
   }
@@ -420,9 +423,9 @@ function normalizeFieldKey(s: string): string {
  * dropdown triggers (button role=combobox) and Radix checkboxes/switches.
  */
 const CONTROL_SELECTOR =
-  'input, textarea, select, button[role="combobox"], [role="checkbox"]:not(input), [role="switch"]:not(input)';
+  'input, textarea, select, button[role="combobox"], button[data-veda-date-picker], [role="checkbox"]:not(input), [role="switch"]:not(input)';
 
-type ControlKind = "text" | "native-select" | "native-check" | "listbox" | "toggle";
+type ControlKind = "text" | "native-select" | "native-check" | "listbox" | "toggle" | "date-picker";
 
 function controlKind(el: HTMLElement): ControlKind {
   if (el instanceof HTMLSelectElement) return "native-select";
@@ -430,6 +433,8 @@ function controlKind(el: HTMLElement): ControlKind {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return "text";
   const role = el.getAttribute("role");
   if (role === "checkbox" || role === "switch") return "toggle";
+  // BizOne's calendar picker (a button with a popover, no input to type into).
+  if (el.hasAttribute("data-veda-date-picker")) return "date-picker";
   return "listbox";
 }
 
@@ -589,7 +594,7 @@ export function openDialogFormRoot(): HTMLElement | null {
     document.querySelectorAll<HTMLElement>('[role="dialog"]:not([aria-hidden="true"]):not([data-state="closed"]), [aria-modal="true"]:not([aria-hidden="true"])')
   ).filter((el) => el.getAttribute("data-state") !== "closed" && !el.closest("[data-veda-panel], [data-veda-ignore]"));
   const top = dialogs[dialogs.length - 1];
-  if (!top || !top.querySelector("input:not([type=hidden]), textarea, select, button[role='combobox']")) return null;
+  if (!top || !top.querySelector("input:not([type=hidden]), textarea, select, button[role='combobox'], button[data-veda-date-picker]")) return null;
   return top;
 }
 
@@ -772,6 +777,7 @@ function fieldValueFromDom(el: HTMLElement): string | null {
   }
   if (kind === "toggle") return el.getAttribute("aria-checked") === "true" ? "true" : "";
   if (kind === "listbox") return listboxDisplayValue(el);
+  if (kind === "date-picker") return el.getAttribute("data-veda-date-value") || "";
   const v = (el as HTMLInputElement).value;
   return v == null ? null : String(v);
 }
@@ -937,19 +943,17 @@ function isTruthyAnswer(raw: unknown): boolean {
   return /^(true|yes|y|1|on|checked|enable|enabled|active)$/i.test(String(raw ?? "").trim());
 }
 
-function toIsoDate(raw: string): string | null {
-  const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const dmy = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); // Singapore DD/MM/YYYY
-  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return null;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+/** A text input that holds a date (its placeholder is a date format like DD-MM-YYYY). */
+function isTextDateInput(el: HTMLInputElement): boolean {
+  return el.type === "text" && isDateFormatHint(el.getAttribute("data-date-format") || el.placeholder);
 }
 
 function coerceTypedValue(el: HTMLInputElement | HTMLTextAreaElement, raw: string): string {
   if (el instanceof HTMLInputElement) {
-    if (el.type === "date") return toIsoDate(raw) ?? raw;
+    // <input type="date"> only accepts YYYY-MM-DD; a text date field takes its placeholder's format.
+    if (el.type === "date" || el.type === "datetime-local" || isTextDateInput(el)) {
+      return dateValueForInput({ type: el.type, placeholder: el.placeholder, format: el.getAttribute("data-date-format") }, raw);
+    }
     if (el.type === "number") {
       const n = raw.replace(/[^0-9.-]/g, "");
       return n === "" ? raw : n;
@@ -974,16 +978,36 @@ function pressKey(target: EventTarget, key: string) {
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 }
 
-/** Type into a text/number/date input the way a person would (focus, value, input/change, blur). */
-function typeIntoControl(el: HTMLInputElement | HTMLTextAreaElement, raw: string) {
+/**
+ * Type into a text/number/date input the way a person would (focus, value, input/change, blur),
+ * then check the field kept it: a date the browser refused (wrong format) leaves the field empty.
+ * Returns false (and why) when it did not stick.
+ */
+function typeIntoControl(el: HTMLInputElement | HTMLTextAreaElement, raw: string): boolean {
   const previousFocus = document.activeElement as HTMLElement | null;
   try { el.focus({ preventScroll: true }); } catch { /* ignore */ }
-  setNativeReactValue(el, coerceTypedValue(el, raw));
+  const typed = coerceTypedValue(el, raw);
+  setNativeReactValue(el, typed);
+  // blur does not bubble; React and form libraries listen for focusout (onBlur) and blur.
+  el.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+  el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
   try { el.blur(); } catch { /* ignore */ }
+  const stuck = valueStuck(el, typed);
+  if (!stuck) lastControlProblem = { reason: "not_taken", value: raw };
   // Hand focus back (e.g. the Veda chat box) so typing there isn't interrupted.
   if (previousFocus && previousFocus !== el && previousFocus.isConnected) {
     try { previousFocus.focus({ preventScroll: true }); } catch { /* ignore */ }
   }
+  return stuck;
+}
+
+function valueStuck(el: HTMLInputElement | HTMLTextAreaElement, typed: string): boolean {
+  const input = el instanceof HTMLInputElement ? el : null;
+  return fieldValueKept(
+    { type: input?.type || "text", placeholder: input?.placeholder, dateField: Boolean(input && isTextDateInput(input)) },
+    typed,
+    el.value,
+  );
 }
 
 function popupForTrigger(trigger: HTMLElement): HTMLElement | null {
@@ -1007,6 +1031,26 @@ async function openListbox(trigger: HTMLElement): Promise<HTMLElement | null> {
     }
   }
   return waitFor(() => (isOpen() ? popupForTrigger(trigger) : null), 800);
+}
+
+/**
+ * Set BizOne's calendar picker: send it the date and wait for it to show that date
+ * (data-veda-date-value). Anything that is not a date, or a date it did not take, is reported.
+ */
+async function setDatePicker(el: HTMLElement, rawVal: unknown): Promise<boolean> {
+  lastControlProblem = null;
+  const iso = parseDateText(rawVal);
+  if (!iso) {
+    lastControlProblem = { reason: "wrong_type", expected_type: "date", value: String(rawVal ?? "") };
+    return false;
+  }
+  const mode = el.getAttribute("data-veda-date-picker") || "date";
+  const want = mode === "year" ? iso.slice(0, 4) : iso;
+  if (el.getAttribute("data-veda-date-value") === want) return true;
+  el.dispatchEvent(new CustomEvent("veda:set-date", { detail: { value: iso } }));
+  const ok = await waitFor(() => el.getAttribute("data-veda-date-value") === want, 800);
+  if (!ok) lastControlProblem = { reason: "not_taken", value: String(rawVal ?? "") };
+  return Boolean(ok);
 }
 
 /** Why the last control could not be operated (read right after operateControl returns false). */
@@ -1171,9 +1215,10 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
     }
     case "listbox":
       return chooseFromListbox(el, strVal);
+    case "date-picker":
+      return setDatePicker(el, rawVal);
     default:
-      typeIntoControl(el as HTMLInputElement | HTMLTextAreaElement, strVal);
-      return true;
+      return typeIntoControl(el as HTMLInputElement | HTMLTextAreaElement, strVal);
   }
 }
 
