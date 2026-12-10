@@ -552,3 +552,28 @@ export function worthInterruptingThinking(words: string): boolean {
 
 /** Put in front of the next message after the user cut her off. */
 export const INTERRUPTED_MARKER = "[Previous response interrupted by user]";
+
+// ── Adaptive end of speech ───────────────────────────────────────────────────
+/** Pause that ends a command that sounds finished ("open invoices", "what's my balance?"). */
+export const ENDPOINT_COMPLETE_MS = 900;
+/** Pause allowed when the words stop mid-thought ("open the", "send to", "debit"). */
+export const ENDPOINT_CUT_OFF_MS = 1300;
+
+// Short words a request never ends on, plus the first half of BizOne's two-word documents.
+const CUT_OFF_END = /\b(?:the|a|an|to|for|of|with|into|in|on|at|from|my|our|your|his|her|their|and|or|but|about|by|than|as|per|via|debit|credit|sales|purchase|delivery|proforma|pro forma|goods|journal|chart)$/i;
+const CUT_OFF_ONLY = /^(?:hey|ok|okay|so|um|uh|and|then|open|go|go to|show|show me|create|add|make|find|search|search for|take me to|navigate to|switch to|new|send|email|set|change|update|delete|remove|fill|enter|type|select|choose|pick)$/i;
+
+/** True when the words so far trail off before the request is complete. */
+export function looksCutOff(text: string): boolean {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+  if (/[,\-–—]$/.test(raw)) return true; // a comma or dash: more is coming
+  const t = raw.replace(/[.!?;:]+$/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!t) return false;
+  return CUT_OFF_ONLY.test(t) || CUT_OFF_END.test(t);
+}
+
+/** Silence (ms) to wait before taking what was said: short when complete, a little longer when cut off. */
+export function adaptiveEndpointMs(text: string): number {
+  return looksCutOff(text) ? ENDPOINT_CUT_OFF_MS : ENDPOINT_COMPLETE_MS;
+}

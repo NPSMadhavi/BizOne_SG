@@ -88,6 +88,8 @@ import {
   newBargeInVadState,
   isLikelyEcho,
   worthInterruptingThinking,
+  adaptiveEndpointMs,
+  ENDPOINT_CUT_OFF_MS,
 } from "@/lib/veda-voice-engine";
 
 const _responseGen = new ResponseGenerationGuard();
@@ -100,9 +102,10 @@ try {
 } catch { /* ignore */ }
 import {
   Send, Mic, Volume2, Loader2, Sparkles, ExternalLink,
-  Square, BarChart2, Navigation, X, CheckCircle2, Plus, Radio,
-  PanelRightClose, Columns, MicOff,
+  Square, Navigation, X, CheckCircle2, Plus, Radio,
+  PanelRightClose, Columns, MicOff, ChevronDown,
 } from "lucide-react";
+import { completedStepsSummary, liveStepStatus, toolStepLabel, userInitial } from "@/lib/veda-tool-steps";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
@@ -123,7 +126,7 @@ import {
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, endOfSpeechMs, voiceMatchOn } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, voiceMatchOn } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import { ignoredVoiceNotice } from "@/lib/voice-match-gate";
@@ -1247,7 +1250,7 @@ function createSentenceSpeaker(
   /** The user cut in: wait until their words are handed on (bounded), instead of dropping them. */
   const waitForInterrupt = async (): Promise<boolean> => {
     if (!capture) return false;
-    await Promise.race([capture, new Promise<void>((r) => setTimeout(r, endOfSpeechMs() + 8000))]);
+    await Promise.race([capture, new Promise<void>((r) => setTimeout(r, ENDPOINT_CUT_OFF_MS + 8000))]);
     return true;
   };
   const handle = { stop };
@@ -1264,7 +1267,7 @@ function createSentenceSpeaker(
       // waits for them to finish their sentence, so without this the caller read the interrupt
       // before it existed and their words were lost (voice conversation went deaf after replies).
       if (capture) {
-        await Promise.race([capture, new Promise<void>((r) => setTimeout(r, endOfSpeechMs() + 8000))]);
+        await Promise.race([capture, new Promise<void>((r) => setTimeout(r, ENDPOINT_CUT_OFF_MS + 8000))]);
       }
     } finally {
       _activeSentenceSpeakers.delete(handle);
@@ -1617,9 +1620,10 @@ function listenForBargeIn(
     let rejectedUntil = 0;
     let latestWords = "";
     // The user may still be talking: wait for their pause, not the first word.
-    const pauseMs = endOfSpeechMs();
+    // Adaptive: a finished-sounding sentence ends sooner than one that trails off ("open the").
+    const pauseMs = () => adaptiveEndpointMs(heard);
     const maxCheck = () => {
-      if (heard && Date.now() - lastWordsAt < pauseMs) maxWait = setTimeout(maxCheck, pauseMs);
+      if (heard && Date.now() - lastWordsAt < pauseMs()) maxWait = setTimeout(maxCheck, pauseMs());
       else finish();
     };
     const fireCut = (reason: string) => {
@@ -1628,7 +1632,7 @@ function listenForBargeIn(
       gate.words();
       logEchoDebug("barge-in cut", { reason });
       onCut();
-      if (!maxWait) maxWait = setTimeout(maxCheck, Math.max(2500, pauseMs * 2));
+      if (!maxWait) maxWait = setTimeout(maxCheck, Math.max(2500, pauseMs() * 2));
     };
     const release = () => {
       clearTimeout(startTimer); clearTimeout(settle); clearTimeout(maxWait);
@@ -1688,7 +1692,7 @@ function listenForBargeIn(
             heard = latestWords;
             lastWordsAt = Date.now();
             clearTimeout(settle);
-            settle = setTimeout(finish, isPauseCommand(heard) || isStopCommand(heard) ? 150 : pauseMs);
+            settle = setTimeout(finish, isPauseCommand(heard) || isStopCommand(heard) ? 150 : pauseMs());
           }, () => { verifying = false; resumeAllSpeech(); });
           return;
         }
@@ -1700,7 +1704,7 @@ function listenForBargeIn(
         lastWordsAt = Date.now();
         clearTimeout(settle);
         // Stop/pause act at once; anything else waits for the user's own pause.
-        settle = setTimeout(finish, isPauseCommand(words) || isStopCommand(words) ? 150 : pauseMs);
+        settle = setTimeout(finish, isPauseCommand(words) || isStopCommand(words) ? 150 : adaptiveEndpointMs(words));
       };
       rec.onerror = (event: { error?: string }) => {
         if (event.error === "not-allowed" || event.error === "service-not-allowed") finish();
@@ -2346,7 +2350,8 @@ async function listenWithWhisperFallback(
   }
   while (micBlocked() && !signal?.aborted) await new Promise(r=>setTimeout(r,60));
   if (signal?.aborted) return "";
-  const silenceMs = Math.max(opts?.silenceMs ?? 1200, endOfSpeechMs());
+  // No live words to judge by: wait the longer adaptive pause so a sentence is not cut off.
+  const silenceMs = opts?.silenceMs ?? ENDPOINT_CUT_OFF_MS;
   let discarded = false;
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
@@ -2474,10 +2479,10 @@ function listenForCommand(
     let rec: any = null;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
     let sawNoSpeech = false;
-    // Submit only after the user pauses: never sooner than the company's end-of-speech setting.
-    // A "final" result from the browser only means a short breath, not the end of the sentence.
-    const silenceMs = Math.max(opts?.silenceMs ?? 2000, endOfSpeechMs());
-    const wakeOnlyMs = Math.min(silenceMs, 700);
+    // Submit after the user's pause, adapted to what they said: ~0.9 s when it sounds complete,
+    // ~1.3 s when it trails off ("open the", "send to"). A "final" browser result is only a breath.
+    const silenceFor = (text: string) => opts?.silenceMs ?? adaptiveEndpointMs(text);
+    const wakeOnlyMs = 700;
     let lastHeardAt = 0;
 
     const scheduleSilenceSubmit = (candidate: string, timeoutMs: number) => {
@@ -2598,7 +2603,7 @@ function listenForCommand(
                 return;
               }
               const isWakeOnly = isWakeOnlyUtterance(finalText.trim());
-              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceMs);
+              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceFor(latestText));
             } else {
               if (isKnownVedaEcho(t)) continue;
               interimText = t;
@@ -2609,7 +2614,7 @@ function listenForCommand(
                 return;
               }
               const isWakeOnly = isWakeOnlyUtterance(latestText.trim());
-              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceMs);
+              scheduleSilenceSubmit(latestText, isWakeOnly ? wakeOnlyMs : silenceFor(latestText));
             }
           }
         };
@@ -2658,7 +2663,7 @@ function listenForCommand(
 
     // Never cut someone off mid-sentence: past 10s, keep listening while words still arrive.
     const maxCheck = () => {
-      if (latestText && Date.now() - lastHeardAt < silenceMs) { maxTimer = setTimeout(maxCheck, silenceMs); return; }
+      if (latestText && Date.now() - lastHeardAt < ENDPOINT_CUT_OFF_MS) { maxTimer = setTimeout(maxCheck, ENDPOINT_CUT_OFF_MS); return; }
       done(latestText ? normalizeVoiceTranscript(latestText) : "");
     };
     maxTimer = setTimeout(maxCheck, 10_000);
@@ -2965,6 +2970,17 @@ export function AgentPanel() {
   const pendingNavGroupRef = useRef<string | null>(null);
   const [memory] = useState(() => loadMemory());
   const { selectedCompany, user, hasModuleAccess, isAdmin } = useAuth();
+  // The user's own initial on their chat bubbles ("U" when the name is unknown).
+  const myInitial = userInitial(user?.username);
+  // Which replies have their "Completed N steps" list opened (for checking what she did).
+  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
+  const toggleSteps = useCallback((id: string) => {
+    setExpandedSteps((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }, []);
   // Veda's long-term memory: every conversation is saved and restored on reload.
   const chatHistory = useVedaHistorySync({ messages, setMessages, companyId: selectedCompany?.id, busy: thinking });
   // The auth response includes fullName, but the generated User type omits it.
@@ -4437,30 +4453,33 @@ export function AgentPanel() {
                   "flex flex-col gap-1.5",
                   msg.role === "user" ? "items-end max-w-[80%]" : "items-start max-w-[85%]",
                 )}>
-                  {/* Tool badges */}
-                  {msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {msg.toolCalls.map((tc, i) => {
-                        const done = !!msg.complete;
-                        const icon = done
-                          ? <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
-                          : tc === "getFinancialStats" ? <BarChart2 className="h-2.5 w-2.5" />
-                          : tc === "navigateTo" ? <Navigation className="h-2.5 w-2.5" />
-                          : <Loader2 className="h-2.5 w-2.5 animate-spin" />;
-                        return (
-                          <span key={i} className={cn(
-                            "text-xs rounded-full px-2 py-0.5 flex items-center gap-1 border",
-                            done
-                              ? "bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-400"
-                              : "bg-muted border-border text-muted-foreground",
-                          )}>
-                            {icon}
-                            {TOOL_LABELS[tc] || tc}
-                          </span>
-                        );
-                      })}
+                  {/* Internal steps: one live status while working, one collapsible summary after. */}
+                  {msg.toolCalls && msg.toolCalls.length > 0 && (msg.complete || !thinking ? (
+                    <div className="flex flex-col items-start gap-1" data-veda-steps="done">
+                      <button
+                        type="button"
+                        onClick={() => toggleSteps(msg.id)}
+                        aria-expanded={expandedSteps.has(msg.id)}
+                        className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                        {completedStepsSummary(msg.toolCalls.length)}
+                        <ChevronDown className={cn("h-3 w-3 transition-transform", expandedSteps.has(msg.id) && "rotate-180")} />
+                      </button>
+                      {expandedSteps.has(msg.id) && (
+                        <ol className="ml-1.5 space-y-0.5 border-l border-border pl-2.5 text-[11px] text-muted-foreground">
+                          {msg.toolCalls.map((tc, i) => (
+                            <li key={i} title={tc}>{toolStepLabel(tc, TOOL_LABELS)}</li>
+                          ))}
+                        </ol>
+                      )}
                     </div>
-                  )}
+                  ) : !msg.progressNote && (
+                    <span className="flex items-center gap-1 text-[11px] text-muted-foreground" data-veda-steps="live">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      {liveStepStatus(msg.toolCalls, TOOL_LABELS)}
+                    </span>
+                  ))}
 
                   {msg.planSteps && msg.planSteps.length > 0 && (
                     <div className="text-[11px] text-muted-foreground space-y-0.5 rounded-md border border-border px-2 py-1.5">
@@ -4616,8 +4635,12 @@ export function AgentPanel() {
                 </div>
 
                 {msg.role === "user" && (
-                  <div className="shrink-0 w-6 h-6 rounded-lg bg-muted text-foreground/60 flex items-center justify-center text-xs font-bold mt-0.5">
-                    Y
+                  <div
+                    className="shrink-0 w-6 h-6 rounded-lg bg-muted text-foreground/60 flex items-center justify-center text-xs font-bold mt-0.5"
+                    title={user?.username || undefined}
+                    aria-hidden="true"
+                  >
+                    {myInitial}
                   </div>
                 )}
               </div>

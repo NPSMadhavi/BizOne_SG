@@ -88,11 +88,6 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
   return current;
 }
 
-/** The pause (ms) that ends a spoken command: never shorter than the company setting. */
-export function endOfSpeechMs(): number {
-  return normalizeEndOfSpeechMs(current.endOfSpeechMs);
-}
-
 function normalizeEndOfSpeechMs(value: unknown, fallback?: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) {

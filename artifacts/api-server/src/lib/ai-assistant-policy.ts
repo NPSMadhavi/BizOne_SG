@@ -66,8 +66,13 @@ export type VoiceMatchInput = {
   replay: boolean;
   /** The clip was unusable (silent, too short, clipped). */
   audioError: boolean;
-  /** Strict also needs at least this similarity (VOICE_MATCH_STRICT_MIN, default 0.65). */
+  /** Strict needs at least this similarity (VOICE_MATCH_STRICT_MIN, default 0.80). */
   strictMin: number;
+  /**
+   * Standard needs at least this cosine similarity to the voiceprint (VOICE_MATCH_THRESHOLD,
+   * default 0.72). Without it (or without a score) the engine's own match decides.
+   */
+  minSimilarity?: number;
 };
 
 export const IGNORED_VOICE_MESSAGE = "Ignored voice (speaker did not match)";
@@ -92,14 +97,27 @@ export function decideVoiceMatch(input: VoiceMatchInput): VoiceDecision {
       ? { allow: false, code: "NO_CLIP", error: "Didn't catch enough of your voice to check it. Please say it again." }
       : { allow: true, code: "UNVERIFIED_SHORT_CLIP", error: "" };
   }
-  if (!input.matched) return { allow: false, code: "UNAUTHORIZED_SPEAKER", error: IGNORED_VOICE_MESSAGE };
-  if (strict && (input.similarity ?? 0) < input.strictMin) {
+  const score = input.similarity;
+  const matched = score != null && input.minSimilarity != null ? score >= input.minSimilarity : input.matched;
+  if (!matched) return { allow: false, code: "UNAUTHORIZED_SPEAKER", error: IGNORED_VOICE_MESSAGE };
+  if (strict && (score ?? 0) < Math.max(input.strictMin, input.minSimilarity ?? 0)) {
     return { allow: false, code: "UNAUTHORIZED_SPEAKER", error: IGNORED_VOICE_MESSAGE };
   }
   return { allow: true, code: "SPEAKER_VERIFIED", error: "" };
 }
 
+function similarityEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const n = Number(raw);
+  return raw != null && raw !== "" && Number.isFinite(n) && n > 0 && n < 1 ? n : fallback;
+}
+
+/** Cosine similarity a voice needs to count as the enrolled user (standard). */
+export function voiceMatchThreshold(): number {
+  return similarityEnv("VOICE_MATCH_THRESHOLD", 0.72);
+}
+
+/** Strict: a closer match than standard, never looser. */
 export function strictMinSimilarity(): number {
-  const n = Number(process.env.VOICE_MATCH_STRICT_MIN);
-  return Number.isFinite(n) && n > 0 && n < 1 ? n : 0.65;
+  return Math.max(similarityEnv("VOICE_MATCH_STRICT_MIN", 0.8), voiceMatchThreshold());
 }

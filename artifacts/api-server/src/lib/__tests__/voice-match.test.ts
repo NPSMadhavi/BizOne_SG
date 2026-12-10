@@ -1,6 +1,6 @@
 /** Voice Match decisions. Run: npx tsx src/lib/__tests__/voice-match.test.ts */
 import assert from "node:assert/strict";
-import { decideVoiceMatch, IGNORED_VOICE_MESSAGE, strictMinSimilarity } from "../ai-assistant-policy.ts";
+import { decideVoiceMatch, IGNORED_VOICE_MESSAGE, strictMinSimilarity, voiceMatchThreshold } from "../ai-assistant-policy.ts";
 import { voiceTurnAllowed, type SpeakerCheck } from "../veda-speaker-context.ts";
 
 const base = { enrolled: true, strictness: "standard" as const, serviceUp: true, matched: true, similarity: 0.7, replay: false, audioError: false, strictMin: 0.65 };
@@ -29,14 +29,35 @@ assert.equal(decideVoiceMatch({ ...base, strictness: "strict", audioError: true,
 // A replayed enrolment recording is always refused.
 assert.equal(decideVoiceMatch({ ...base, replay: true }).code, "REPLAY_REJECTED");
 
-// Strict minimum from the environment, with a safe default.
+// Standard with a cosine threshold (0.72): the score decides, not the engine's looser match.
+const std = { ...base, minSimilarity: 0.72 };
+assert.equal(decideVoiceMatch({ ...std, similarity: 0.74 }).allow, true, "0.74 passes 0.72");
+assert.equal(decideVoiceMatch({ ...std, similarity: 0.6, matched: true }).allow, false, "engine match at 0.60 is not enough");
+assert.equal(decideVoiceMatch({ ...std, similarity: 0.6 }).error, IGNORED_VOICE_MESSAGE);
+assert.equal(decideVoiceMatch({ ...std, similarity: null, matched: true }).allow, true, "no score: engine decides");
+// Strict is never looser than standard.
+assert.equal(decideVoiceMatch({ ...std, strictness: "strict", strictMin: 0.65, similarity: 0.7 }).allow, false);
+// Fallbacks keep voice working in standard: service down, unusable clip.
+assert.equal(decideVoiceMatch({ ...std, serviceUp: false, matched: false, similarity: null }).allow, true);
+assert.equal(decideVoiceMatch({ ...std, audioError: true, matched: false, similarity: null }).allow, true);
+
+// Thresholds from the environment, with safe defaults.
 delete process.env.VOICE_MATCH_STRICT_MIN;
-assert.equal(strictMinSimilarity(), 0.65);
-process.env.VOICE_MATCH_STRICT_MIN = "0.72";
+delete process.env.VOICE_MATCH_THRESHOLD;
+assert.equal(voiceMatchThreshold(), 0.72);
+assert.equal(strictMinSimilarity(), 0.8);
+process.env.VOICE_MATCH_THRESHOLD = "0.65";
+assert.equal(voiceMatchThreshold(), 0.65);
+process.env.VOICE_MATCH_THRESHOLD = "abc";
+assert.equal(voiceMatchThreshold(), 0.72);
+process.env.VOICE_MATCH_STRICT_MIN = "0.85";
+assert.equal(strictMinSimilarity(), 0.85);
+process.env.VOICE_MATCH_STRICT_MIN = "0.6"; // below the standard threshold: raised to it
 assert.equal(strictMinSimilarity(), 0.72);
 process.env.VOICE_MATCH_STRICT_MIN = "7";
-assert.equal(strictMinSimilarity(), 0.65);
+assert.equal(strictMinSimilarity(), 0.8);
 delete process.env.VOICE_MATCH_STRICT_MIN;
+delete process.env.VOICE_MATCH_THRESHOLD;
 
 // The chat request: voice turns of enrolled users need a passed check.
 const now = 1_000_000;

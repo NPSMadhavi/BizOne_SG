@@ -2,7 +2,7 @@ import crypto from "crypto";
 import pg from "pg";
 import { companyDbContext, masterPool } from "@workspace/db";
 import {
-  decideVoiceAccess, decideVoiceMatch, IGNORED_VOICE_MESSAGE, strictMinSimilarity,
+  decideVoiceAccess, decideVoiceMatch, IGNORED_VOICE_MESSAGE, strictMinSimilarity, voiceMatchThreshold,
   type VoiceAccessMode, type VoiceMatchStrictness,
 } from "./ai-assistant-policy.js";
 import {
@@ -624,6 +624,7 @@ async function verifyEnrolledSpeaker(
     else serviceUp = false;
   }
   const strictMin = strictMinSimilarity();
+  const minSimilarity = voiceMatchThreshold();
   const decision = decideVoiceMatch({
     enrolled: true,
     strictness,
@@ -633,23 +634,26 @@ async function verifyEnrolledSpeaker(
     replay: match?.status === "replay_detected",
     audioError: Boolean(audioError),
     strictMin,
+    minSimilarity,
   });
   if (!decision.allow) await audit(opts.companyId, opts.userId, "verify_reject", decision.code);
+  // Matched here means it passed our threshold, not only the engine's looser one.
+  const verified = decision.code === "SPEAKER_VERIFIED";
   const check: SpeakerCheck = {
     checkId: newSpeakerCheckId(),
     at: Date.now(),
-    outcome: !serviceUp ? "unavailable" : match ? outcomeFromEngine(match.status, match.matched) : "unknown",
-    speakerId: match?.matched ? match.speakerId : null,
-    speakerUserId: match?.matched ? opts.userId : null,
+    outcome: !serviceUp ? "unavailable" : match ? outcomeFromEngine(match.status, verified) : "unknown",
+    speakerId: verified && match ? match.speakerId : null,
+    speakerUserId: verified ? opts.userId : null,
     allow: decision.allow,
   };
   return {
     ...decision,
-    status: decision.allow ? (match?.matched ? "Speaker Verified" : "Voice check skipped") : IGNORED_VOICE_MESSAGE,
+    status: decision.allow ? (verified ? "Speaker Verified" : "Voice check skipped") : IGNORED_VOICE_MESSAGE,
     speaker: check.outcome,
-    verified: Boolean(match?.matched) && decision.code === "SPEAKER_VERIFIED",
+    verified,
     score: match?.similarity ?? null,
-    threshold: strictness === "strict" ? strictMin : null,
+    threshold: strictness === "strict" ? strictMin : minSimilarity,
     strictness,
     ...(audioError ? { audioError } : {}),
     checkId: check.checkId,

@@ -45,7 +45,6 @@ const EMPTY = {
   voiceAccessMode: "standard" as VoiceAccessMode,
   continuousListening: true,
   allowInterruptions: true,
-  endOfSpeechMs: 1400,
 };
 
 /** Seconds per recording. The same sentence each time makes the three easy to compare. */
@@ -97,7 +96,6 @@ export function AiAssistantSettings() {
       voiceAccessMode: (data.voiceAccessMode || "standard") as VoiceAccessMode,
       continuousListening: data.continuousListening !== false,
       allowInterruptions: data.allowInterruptions !== false,
-      endOfSpeechMs: Number(data.endOfSpeechMs) > 0 ? Number(data.endOfSpeechMs) : EMPTY.endOfSpeechMs,
     };
     setForm(next);
     setSaved(next);
@@ -121,7 +119,8 @@ export function AiAssistantSettings() {
     const mine = list.find((row) => row.userId === user?.id);
     setSteps((current) => {
       if (current.some((s) => s.status !== "empty" && !s.stored)) return current;
-      return mine && mine.samples >= 3
+      // Samples are dropped once the voice is learnt, so a learnt voice counts as recorded too.
+      return mine && (mine.samples >= 3 || mine.enrolled)
         ? [0, 1, 2].map(() => ({ status: "confirmed" as const, stored: true, match: true }))
         : EMPTY_STEPS;
     });
@@ -140,6 +139,15 @@ export function AiAssistantSettings() {
   const activeIndex = steps.findIndex((s) => s.status !== "confirmed");
   const allConfirmed = activeIndex === -1;
   const allStored = steps.every((s) => s.stored);
+  const learning = allConfirmed && allStored && !myVoiceEnrolled;
+
+  // Saved but not learnt yet: the server learns stored samples as soon as voice recognition
+  // answers (on each settings load), so check back until the badge can say Voice Match is on.
+  useEffect(() => {
+    if (!learning) return;
+    const timer = setInterval(() => { void loadVoicesOnly(); }, 10_000);
+    return () => clearInterval(timer);
+  }, [learning]);
   const busy = recordingIndex >= 0 || checking || saving || savingVoice || resetting;
 
   // English voices from the TTS service, female first. "default"/"female"/"male" (older saves)
@@ -395,8 +403,12 @@ export function AiAssistantSettings() {
     if (savingVoice) return { tone: "progress", text: "Saving your voice…" };
     if (recordingIndex >= 0) return { tone: "live", text: `Recording ${STEP_LOOK[recordingIndex].label.toLowerCase()} · ${Math.max(0, SAMPLE_SECONDS - elapsed).toFixed(0)}s left` };
     if (checking) return { tone: "progress", text: "Checking that the voices match…" };
-    if (allConfirmed && allStored && myVoiceEnrolled) return { tone: "done", text: "Recording Complete" };
-    if (allConfirmed && allStored) return { tone: "progress", text: "Saved — waiting for voice recognition to learn it" };
+    if (allConfirmed && allStored && myVoiceEnrolled) return { tone: "done", text: `Voice Match active — ${name} responds only to your voice` };
+    if (learning) {
+      return engineReady === false
+        ? { tone: "warn", text: "Saved — voice recognition server not reachable yet" }
+        : { tone: "progress", text: "Saved — learning your voice…" };
+    }
     if (allConfirmed) return { tone: "progress", text: "Saving your voice…" };
     const step = steps[activeIndex];
     if (step.status === "review" && step.match === false) return { tone: "warn", text: "Voices don't match — re-record" };
@@ -454,29 +466,6 @@ export function AiAssistantSettings() {
           </div>
         </div>
         {!isAdmin && <p className="-mt-4 text-xs text-slate-500">Only a company administrator can change the name, wake word and voice.</p>}
-
-        {/* ── Pause before the assistant takes your words ── */}
-        <div className="space-y-2">
-          <Label htmlFor="ai-end-of-speech" className="text-base font-semibold text-slate-900">Wait after you stop speaking</Label>
-          <div className="flex items-center gap-3">
-            <Input
-              id="ai-end-of-speech"
-              type="number"
-              min={0.6}
-              max={4}
-              step={0.1}
-              className="h-12 w-32 rounded-xl border-slate-200 text-base"
-              value={(form.endOfSpeechMs / 1000).toString()}
-              disabled={!isAdmin}
-              onChange={(e) => {
-                const sec = Number(e.target.value);
-                if (Number.isFinite(sec)) setForm({ ...form, endOfSpeechMs: Math.round(Math.min(4, Math.max(0.6, sec)) * 1000) });
-              }}
-            />
-            <span className="text-sm text-slate-600">seconds</span>
-          </div>
-          <p className="text-xs text-slate-500">How long {name} waits for you to go on before taking what you said. Raise it if you get cut off mid-sentence.</p>
-        </div>
 
         {/* ── Speaking voice ── */}
         <section className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/70 via-white to-violet-50/60 p-5 sm:p-7">
@@ -655,9 +644,9 @@ export function AiAssistantSettings() {
             )}
             {allConfirmed && allStored && (
               <p className="text-xs text-slate-500">
-                {voices.find((v) => v.userId === user?.id)?.enrolled
-                  ? `${name} recognises your voice.`
-                  : "Saved. Used as soon as the server's voice recognition runs."}
+                {myVoiceEnrolled
+                  ? `Other voices in the room are ignored for your voice commands. Typing always works.`
+                  : `Voice commands work as usual meanwhile. ${name} learns your voice automatically once the server's voice recognition answers.`}
               </p>
             )}
           </div>
