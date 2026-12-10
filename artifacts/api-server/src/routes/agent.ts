@@ -1,12 +1,12 @@
 import { Router, type IRouter } from "express";
-import { sanitizePageCatalog, extraPagePromptLines } from "../lib/veda-page-catalog.js";
+import { sanitizePageCatalog, extraPagePromptLines, sanitizeScreenControls, screenControlsPromptLine } from "../lib/veda-page-catalog.js";
 import express from "express";
 import {
   db, invoicesTable, quotationsTable, customersTable, stockItemsTable,
   settingsTable, purchaseOrdersTable, vendorsTable, deliveryOrdersTable,
-  vendorInvoicesTable, grnTable, creditNotesTable, debitNotesTable, pool,
+  vendorInvoicesTable, grnTable, creditNotesTable, debitNotesTable, salesOrdersTable, pool,
 } from "@workspace/db";
-import { eq, and, ilike, or, desc, SQL, ne } from "drizzle-orm";
+import { eq, and, ilike, or, desc, SQL, ne, sql } from "drizzle-orm";
 import { guardModelText, unavailable } from "../lib/veda-metric-answer.js";
 import { showForTool, type ShowTarget } from "../lib/veda-show.js";
 import {
@@ -98,6 +98,7 @@ import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage } from "../lib/veda-confirm-loop.js";
+import { instantReply, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -2056,6 +2057,52 @@ function parseGatewayAssistantReply(text: string): { toolCalls: GatewayToolCall[
   return { toolCalls: [], spoken: cleaned };
 }
 
+// Documents an instant command can open: table, number column and entity key (veda-entity-registry).
+const INSTANT_DOCS: Record<InstantDocType, { table: any; column: string; entity: string }> = {
+  inv: { table: invoicesTable, column: "invNumber", entity: "invoices" },
+  qt: { table: quotationsTable, column: "qtNumber", entity: "quotations" },
+  so: { table: salesOrdersTable, column: "soNumber", entity: "sales_orders" },
+  po: { table: purchaseOrdersTable, column: "poNumber", entity: "purchase_orders" },
+  do: { table: deliveryOrdersTable, column: "doNumber", entity: "delivery_orders" },
+};
+
+/**
+ * The one document of this company that "INV13" / "invoice 13" names ("INV-0013" too: letters and
+ * number compared apart from dashes and zeros). Null when none or more than one match: then the
+ * model handles the message.
+ */
+async function findInstantDocument(cmd: Extract<InstantCommand, { kind: "record" }>, companyId: number) {
+  const types = cmd.docType ? [cmd.docType] : (Object.keys(INSTANT_DOCS) as InstantDocType[]);
+  const digits = cmd.digits.replace(/^0+/, "");
+  if (!digits) return null;
+  const found: Array<{ entity: string; id: number; number: string }> = [];
+  await Promise.all(types.map(async (type) => {
+    const { table, column, entity } = INSTANT_DOCS[type];
+    const col = table[column];
+    const rows = await db.select({ id: table.id, number: col }).from(table).where(and(
+      eq(table.companyId, companyId), eq(table.isDeleted, 0),
+      sql`ltrim(regexp_replace(${col}, '[^0-9]', '', 'g'), '0') = ${digits}`,
+      ...(cmd.prefix ? [sql`lower(regexp_replace(${col}, '[^A-Za-z]', '', 'g')) = ${cmd.prefix}`] : []),
+    )).limit(2);
+    for (const r of rows) found.push({ entity, id: Number(r.id), number: String(r.number || "") });
+  }));
+  return found.length === 1 ? found[0] : null;
+}
+
+/** The tool call an instant command makes, or null when it names nothing that exists. */
+async function instantToolCall(cmd: InstantCommand, companyId: number): Promise<{ name: string; args: Record<string, unknown>; reply: string } | null> {
+  if (cmd.kind === "back") return { name: "goBack", args: {}, reply: instantReply(cmd) };
+  if (cmd.kind === "page") return { name: "navigateTo", args: { path: cmd.path }, reply: instantReply(cmd) };
+  if (cmd.kind === "tab") return { name: "clickUiControl", args: { name: cmd.label, summary: `Opening ${cmd.label}` }, reply: instantReply(cmd) };
+  const doc = await findInstantDocument(cmd, companyId);
+  if (!doc) return null;
+  return {
+    name: "openRecord",
+    args: { entity: doc.entity, id: doc.id, mode: cmd.mode, name: doc.number },
+    reply: instantReply(cmd, doc.number),
+  };
+}
+
 async function emitExecutedTool(
   res: any,
   tc: GatewayToolCall,
@@ -2377,6 +2424,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
   const { messages, memory, currentPath, selectedCompanyId, formContext, screenContext, formSnapshot, agentSessionId, requestId: bodyRequestId } = req.body;
   const pageCatalog = sanitizePageCatalog(req.body?.pageCatalog);
+  // Tabs and buttons the user can see now (from the panel): a name on screen means that control.
+  const screenControls = sanitizeScreenControls(req.body?.screenControls);
   const companyId = req.session.companyId;
   if (selectedCompanyId != null && Number(selectedCompanyId) !== companyId) {
     res.status(403).json({ error: "Company selection changed. Refresh the page." });
@@ -2554,6 +2603,44 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
+  // Instant commands: "open invoices", "open INV13", "edit QT13", "go back" are done now, without
+  // waiting seconds for the model. Only an exact command naming a page in the user's menu or a
+  // document that exists; anything else, or any doubt, goes to the model below. Not while a form
+  // has unsaved changes (leaving it must be the model's careful call, with the discard question).
+  if (!formContext?.isDirty && String(rawQuestion).trim()) {
+    const instant = parseInstantCommand(question, pageCatalog, [assistantName, ...(assistantConfig.aliases || [])], screenControls.tabs);
+    const call = instant ? await instantToolCall(instant, companyId).catch(() => null) : null;
+    if (call) {
+      const result = await runTool(call.name, call.args).catch((e: any) => ({ error: String(e?.message || e) }));
+      if (toolSucceeded(result)) {
+        req.log?.info?.({ turnId, tool: call.name, ms: Date.now() - turnStartedAt }, "[veda] instant command");
+        const tc: GatewayToolCall = { id: `instant-${turnId}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } };
+        noteTool(call.name, call.args, result);
+        // The screen moves now; no waiting for the browser's report (the reply says "Opening…").
+        // A tab click waits for the browser's own "clicked" (well under a second): never "Opening"
+        // a tab that did not open.
+        const sent: any[] = [];
+        await emitExecutedTool(res, tc, result, sent, { companyId, userId, sessionId: String(agentSessionId || "") });
+        let reply = call.reply;
+        if (call.name === "clickUiControl") {
+          const last = sent[sent.length - 1];
+          let acked = false;
+          try { acked = Boolean(JSON.parse(String(last?.content || "{}")).acked); } catch { /* not confirmed */ }
+          if (!acked) reply = `I couldn't open ${String(call.args.name)} on this screen.`;
+        }
+        // The user moved on: a question Veda was waiting on is no longer the topic.
+        takePendingBrainRun(req.session, brainOwner(companyId, userId));
+        res.write(`data: ${JSON.stringify({ type: "text", content: reply, turnId, status: "completed" })}\n\n`);
+        await orch.finish(reply, [call.name]);
+        writeShow();
+        emitDoneOnce();
+        res.end();
+        return;
+      }
+      // Denied or failed: the model explains it to the user, as for any other request.
+    }
+  }
+
   const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
   const systemPrompt = buildAgentSystemPrompt({
     assistantName,
@@ -2722,7 +2809,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
-                  formCtxLine, memoryBlock, speakerLine, interruptedLine,
+                  formCtxLine, screenControlsPromptLine(screenControls), memoryBlock, speakerLine, interruptedLine,
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
                     : "",

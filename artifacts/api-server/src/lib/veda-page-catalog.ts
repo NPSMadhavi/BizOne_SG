@@ -33,3 +33,34 @@ export function extraPagePromptLines(pages: ClientPage[], knownPaths: Iterable<s
   if (!extra.length) return "";
   return extra.map((p) => `  - ${p.group ? `${p.group} › ` : ""}${p.label}: ${p.path}`).join("\n");
 }
+
+export type ScreenControls = { tabs: string[]; buttons: string[] };
+
+function controlLabels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw.slice(0, 40)) {
+    const label = clean(item, 40);
+    if (label) out.add(label);
+  }
+  return [...out].slice(0, 30);
+}
+
+/** The tabs and buttons the panel saw on screen when the message was sent. */
+export function sanitizeScreenControls(raw: unknown): ScreenControls {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return { tabs: controlLabels(r.tabs), buttons: controlLabels(r.buttons) };
+}
+
+/**
+ * For the model: what is on screen by name. "Open AI Assistant" on Settings is the AI Assistant tab
+ * (clickUiControl), not the assistant itself.
+ */
+export function screenControlsPromptLine(c: ScreenControls): string {
+  if (!c.tabs.length && !c.buttons.length) return "";
+  return [
+    c.tabs.length ? `Tabs on screen: ${c.tabs.join(" | ")}` : "",
+    c.buttons.length ? `Buttons on screen: ${c.buttons.join(" | ")}` : "",
+    "A name the user says that matches one of these means that tab or button (open it with clickUiControl), even when it sounds like you (\"AI Assistant\").",
+  ].filter(Boolean).join("\n");
+}

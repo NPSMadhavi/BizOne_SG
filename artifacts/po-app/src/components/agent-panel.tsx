@@ -1850,6 +1850,25 @@ function visibleButtonLabels(): string[] {
   return [...seen];
 }
 
+/**
+ * The tabs the user can see ("Email", "AI Assistant" on Settings), sent with every message: "open AI
+ * Assistant" there means that tab, and the server can switch to it at once.
+ */
+function visibleTabLabels(): string[] {
+  if (typeof document === "undefined") return [];
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'));
+  const root = dialogs[dialogs.length - 1] || document.querySelector("main") || document.body;
+  const seen = new Set<string>();
+  for (const t of Array.from(root.querySelectorAll<HTMLElement>('[role="tab"]'))) {
+    if (t.closest("[data-veda-panel]") || t.getAttribute("aria-disabled") === "true") continue;
+    if (!t.offsetParent && t.getClientRects().length === 0) continue;
+    const label = (t.getAttribute("aria-label") || t.innerText || "").replace(/\s+/g, " ").trim();
+    if (label && label.length <= 40) seen.add(label);
+    if (seen.size >= 30) break;
+  }
+  return [...seen];
+}
+
 function reportScreenAfter(eventType: string) {
   const startedAt = Date.now();
   // A fill opens dropdowns one by one: report the screen once it has finished, with what did not take.
@@ -1973,6 +1992,8 @@ async function streamChat(
       // Voice turns only: lets the server attach its own record of who is speaking.
       speakerCheckId: takeSpeakerCheckId(),
       pageCatalog: pageCatalogForServer(),
+      // Tabs and buttons on screen now, so a name on screen is read as that control.
+      screenControls: { tabs: visibleTabLabels(), buttons: visibleButtonLabels() },
       focusRecord: _focusRecordForServer(),
     }),
     signal,
