@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isDanglingFragment, writeSpokenEmails } from "../veda-voice-text.ts";
+import { fixCommonSlips, isDanglingFragment, writeSpokenEmails } from "../veda-voice-text.ts";
 
 // E-mail said aloud or spelled out → written.
 const cases: Array<[string, string]> = [
@@ -70,4 +70,15 @@ import { installFilePickerWatch } from "../veda-voice-text.ts";
   fire("click", { tagName: "INPUT", type: "file" });
   assert.equal(isFilePickerFollowUp("open"), false, "uninstalled");
 }
+// Slips from the Credit Notes case: "sned cn2 to isayipavankumar3 gmailx".
+assert.equal(writeSpokenEmails(fixCommonSlips("sned cn2 to isayipavankumar3 gmailx")), "send cn2 to isayipavankumar3@gmail.com");
+assert.equal(writeSpokenEmails("email ravi12 gmail dot com the invoice"), "email ravi12@gmail.com the invoice");
+assert.equal(writeSpokenEmails("send it to ravi@gmailx"), "send it to ravi@gmail.com");
+assert.equal(writeSpokenEmails("send it to ravi@gmail"), "send it to ravi@gmail.com");
+assert.equal(writeSpokenEmails("send it to ravi@gmail.com"), "send it to ravi@gmail.com");
+// Not addresses: left alone.
+assert.equal(writeSpokenEmails("go to gmail"), "go to gmail");
+assert.equal(writeSpokenEmails("send it to my gmail"), "send it to my gmail");
+assert.equal(fixCommonSlips("Sned the emial now"), "Send the email now");
+assert.equal(fixCommonSlips("snedding is not a word we fix"), "snedding is not a word we fix");
 console.log("veda-voice-text tests passed");

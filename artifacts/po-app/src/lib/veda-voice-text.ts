@@ -23,13 +23,40 @@ export function writeSpokenEmails(text: string): string {
     String.raw`(?:\s+(?:dot|point)\s+([a-z]{2,})(?:\s+(?:dot|point)\s+([a-z]{2,}))?|(?=\s|$|[.,!?]))`,
     "gi",
   );
-  return t.replace(SPOKEN, (m, before: string, dom: string, tld?: string, tld2?: string) => {
+  t = t.replace(SPOKEN, (m, before: string, dom: string, tld?: string, tld2?: string) => {
     const domain = dom.toLowerCase();
     if (!tld && !new RegExp(`^(?:${PROVIDERS})$`).test(domain)) return m; // "at the office", "at 5"
     const local = localPart(before);
     if (!local.part) return m;
     const address = `${local.part}@${domain}.${(tld || "com").toLowerCase()}${tld2 ? `.${tld2.toLowerCase()}` : ""}`;
     return `${local.rest}${local.rest ? " " : ""}${address}`;
+  });
+
+  // "at" lost: "send cn2 to isayipavankumar3 gmailx", "email ravi12 gmail dot com". Only right after
+  // to / email / mail / cc, and only with a known provider, so "go to gmail" is untouched.
+  t = t.replace(
+    new RegExp(String.raw`\b(to|email|e-mail|mail|cc)\s+([a-z0-9][a-z0-9._-]{2,})\s+(${PROVIDERS})(?:x|\s+(?:dot|point)\s+com|\.com|com)?\b`, "gi"),
+    (m, lead: string, local: string, provider: string) =>
+      /^(?:the|my|our|your|his|her|their|it|this|that|me|us|them)$/i.test(local)
+        ? m : `${lead} ${local.toLowerCase()}@${provider.toLowerCase()}.com`,
+  );
+  // Written with a stray letter or no ".com": "ravi@gmailx", "ravi@gmail" → ravi@gmail.com.
+  t = t.replace(new RegExp(String.raw`\b([a-z0-9._%+-]+)@(${PROVIDERS})(?:x|com)?\b(?!\.)`, "gi"),
+    (_m, local: string, provider: string) => `${local.toLowerCase()}@${provider.toLowerCase()}.com`);
+  return t;
+}
+
+/** Common recognition and typing slips in command words ("sned cn2" → "send cn2"). */
+const SLIPS: Record<string, string> = {
+  sned: "send", snd: "send", semd: "send", sedn: "send",
+  emial: "email", emali: "email", eamil: "email",
+  invocie: "invoice", inovice: "invoice",
+};
+export function fixCommonSlips(text: string): string {
+  return String(text || "").replace(/\b[a-z]+\b/gi, (w) => {
+    const fix = SLIPS[w.toLowerCase()];
+    if (!fix) return w;
+    return w[0] === w[0].toUpperCase() ? fix[0].toUpperCase() + fix.slice(1) : fix;
   });
 }
 

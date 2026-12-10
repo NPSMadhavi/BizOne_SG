@@ -1046,16 +1046,16 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "sendDocumentEmail",
-      description: "Email a document PDF (invoice, quotation, PO, or DO) to one or more addresses. This triggers a real browser-side PDF generate + SMTP send, then marks the document as sent. Recipients are required. After calling, tell the user you are sending the email now and they should see Sent / Sent To update shortly. Do NOT claim delivery succeeded unless the tool result includes triggered:true — and even then say you have started sending, not that the inbox already received it.",
+      description: "Email a document PDF (invoice, quotation, PO, DO, credit note or debit note) to one or more addresses. Give the id, or the document number (e.g. CN2) if you do not know the id. This triggers a real browser-side PDF generate + SMTP send, then marks the document as sent. Recipients are required. After calling, tell the user you are sending the email now and they should see Sent / Sent To update shortly. Do NOT claim delivery succeeded unless the tool result includes triggered:true — and even then say you have started sending, not that the inbox already received it.",
       parameters: {
         type: "object",
         properties: {
-          docType: { type: "string", enum: ["inv", "qt", "po", "do"], description: "Document type" },
-          id: { type: "integer", description: "Document ID" },
+          docType: { type: "string", enum: ["inv", "qt", "po", "do", "cn", "dn"], description: "Document type: inv invoice, qt quotation, po purchase order, do delivery order, cn credit note, dn debit note" },
+          id: { type: "integer", description: "Document ID (or give docNumber)" },
           docNumber: { type: "string", description: "Document number e.g. PO26 or INV-0042" },
           recipients: { type: "array", items: { type: "string" }, description: "Email addresses to send to" },
         },
-        required: ["docType", "id", "recipients"],
+        required: ["docType", "recipients"],
       },
     },
   },

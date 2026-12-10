@@ -86,6 +86,8 @@ const DOC_TYPE_MODULE: Record<string, string> = {
   pi: "vendor_invoices",
   vpi: "vendor_proforma_invoices",
   grn: "grn",
+  cn: "credit_notes",
+  dn: "debit_notes",
 };
 
 const PATH_PREFIXES: { prefix: string; module: string }[] = [

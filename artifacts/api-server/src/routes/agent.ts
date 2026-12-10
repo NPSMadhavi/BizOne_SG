@@ -4,7 +4,7 @@ import express from "express";
 import {
   db, invoicesTable, quotationsTable, customersTable, stockItemsTable,
   settingsTable, purchaseOrdersTable, vendorsTable, deliveryOrdersTable,
-  vendorInvoicesTable, grnTable, pool,
+  vendorInvoicesTable, grnTable, creditNotesTable, debitNotesTable, pool,
 } from "@workspace/db";
 import { eq, and, ilike, or, desc, SQL, ne } from "drizzle-orm";
 import { guardModelText, unavailable } from "../lib/veda-metric-answer.js";
@@ -97,6 +97,7 @@ import {
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
+import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
   formatFormSessionForPrompt,
@@ -1722,28 +1723,45 @@ async function executeTool(
 
     case "sendDocumentEmail": {
       if (!args.confirmed && !args.userConfirmed) {
+        const to = (Array.isArray(args.recipients) ? args.recipients : [args.recipients]).map(normalizeEmailAddress).filter(Boolean);
         return {
           needsConfirmation: true,
-          message: `Send ${args.docNumber || "this document"} by email? Say yes to confirm.`,
+          message: `Send ${args.docNumber || "this document"} by email${to.length ? ` to ${to.join(", ")}` : ""}? Say yes to confirm.`,
         };
       }
-      const { docType, id, recipients, docNumber } = args;
-      const list = Array.isArray(recipients)
-        ? recipients.map((e: any) => String(e || "").trim()).filter(Boolean)
-        : [];
+      const { docType, docNumber } = args;
+      // Voice and typing slips ("isayipavankumar3 gmailx") become real addresses; anything still not an
+      // address is refused, so the user is asked again instead of mail going to a guess.
+      const raw = Array.isArray(args.recipients) ? args.recipients : (args.recipients ? [args.recipients] : []);
+      const list = [...new Set(raw.map(normalizeEmailAddress).filter(Boolean))] as string[];
       if (list.length === 0) {
         return { error: "At least one recipient email is required." };
       }
-      const emailOk = list.every((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
-      if (!emailOk) {
+      if (!list.every(isEmailAddress)) {
         return { error: "One or more recipient addresses look invalid. Ask the user for a valid email." };
       }
-      const pathMap: Record<string, string> = { inv: "invoices", qt: "quotations", po: "purchase-orders", do: "delivery-orders" };
+      const pathMap: Record<string, string> = {
+        inv: "invoices", qt: "quotations", po: "purchase-orders", do: "delivery-orders",
+        cn: "credit-notes", dn: "debit-notes",
+      };
       const tableMap: Record<string, any> = {
         inv: invoicesTable, qt: quotationsTable, po: purchaseOrdersTable, do: deliveryOrdersTable,
+        cn: creditNotesTable, dn: debitNotesTable,
+      };
+      const numberCol: Record<string, string> = {
+        inv: "invNumber", qt: "qtNumber", po: "poNumber", do: "doNumber", cn: "cnNumber", dn: "dnNumber",
       };
       const tbl = tableMap[docType];
       if (!tbl) return { error: `Unknown docType: ${docType}` };
+      // The model often knows only the number ("CN2"): find the id from it.
+      let id = Number(args.id) || 0;
+      if (!id && docNumber) {
+        const [found] = await db.select({ id: tbl.id }).from(tbl)
+          .where(and(eq(tbl.companyId, companyId), ilike(tbl[numberCol[docType]], String(docNumber).trim()),
+            ...(tbl.isDeleted ? [eq(tbl.isDeleted, 0)] : [])));
+        id = found?.id || 0;
+      }
+      if (!id) return { error: `I couldn't find ${docNumber || "that document"}. Check the number.` };
       const [existing] = await db.select({ id: tbl.id }).from(tbl)
         .where(and(eq(tbl.id, id), eq(tbl.companyId, companyId)));
       if (!existing) return { error: "Document not found or does not belong to this company." };

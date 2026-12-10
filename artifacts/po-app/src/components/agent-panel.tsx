@@ -8,7 +8,7 @@ import {
 } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { runScroll, type ScrollDirection, type ScrollTarget } from "@/lib/veda-scroll";
-import { FILE_PICKER_HINT, installFilePickerWatch, isDanglingFragment, isFilePickerFollowUp, writeSpokenEmails } from "@/lib/veda-voice-text";
+import { FILE_PICKER_HINT, installFilePickerWatch, isDanglingFragment, fixCommonSlips, isFilePickerFollowUp, writeSpokenEmails } from "@/lib/veda-voice-text";
 import { matchVoiceControl, logVoiceControl } from "@/lib/voice-controls";
 import {
   installVoiceTimelineGlobals,
@@ -149,7 +149,7 @@ import {
   getGetDeliveryOrderQueryKey,
   getListDeliveryOrdersQueryKey,
 } from "@workspace/api-client-react";
-import { vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
+import { VEDA_EMAIL_DOC_TYPES, vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { settledScreen } from "@/lib/veda-screen-report";
 import { runPageAction, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
@@ -785,6 +785,11 @@ function applyVedaDocumentCache(
     : docType === "qt" ? getGetQuotationQueryKey(id)
     : docType === "do" ? getGetDeliveryOrderQueryKey(id)
     : null;
+  if (docType === "cn" || docType === "dn") {
+    // Credit / Debit Notes pages read their own query keys: refetch them so Status / Sent To update.
+    void queryClient.invalidateQueries({ queryKey: [docType === "cn" ? "credit-notes" : "debit-notes"] });
+    return;
+  }
   const listKey =
     docType === "po" ? getListPurchaseOrdersQueryKey()
     : docType === "inv" ? getListInvoicesQueryKey()
@@ -1380,7 +1385,7 @@ function collapseRepeatedWords(text: string): string {
  *  works out mishearings ("cotations", "pairol") from the screen and the conversation. */
 function normalizeVoiceTranscript(raw: string): string {
   // Addresses first: spelled letters ("p r e e m") must not be collapsed as repeated words.
-  return collapseRepeatedWords(writeSpokenEmails(String(raw || "").replace(/\s+/g, " ").trim()));
+  return collapseRepeatedWords(writeSpokenEmails(fixCommonSlips(String(raw || "").replace(/\s+/g, " ").trim())));
 }
 
 const ERP_SCORE_WORDS = [
@@ -3019,7 +3024,12 @@ export function AgentPanel() {
     recipients: string[],
     docNumber?: string,
   ) => {
-    const typed = (["inv", "qt", "po", "do"].includes(docType) ? docType : "po") as VedaEmailDocType;
+    if (!(VEDA_EMAIL_DOC_TYPES as readonly string[]).includes(docType)) {
+      // Never send a different kind of document than the one asked for.
+      toast({ title: "Email not sent", description: `Veda can't email this kind of document (${docType}).`, variant: "destructive" });
+      return;
+    }
+    const typed = docType as VedaEmailDocType;
     toast({
       title: "Sending email…",
       description: `Preparing ${docNumber || "document"} PDF for ${recipients.join(", ")}`,
