@@ -16,7 +16,9 @@ export const NAV_KEY_TO_PATH: Record<string, string> = {
   vendor_invoices: "/vendor-invoices",
   vendor_proforma_invoices: "/vendor-proforma-invoices",
   grn: "/grn",
-  projects: "/projects",
+  // Sidebar "Projects" = Organizations & Sites; the project expense list has its own key.
+  projects: "/projects/organizations-sites",
+  project_vouchers: "/projects",
   point_of_sale: "/point-of-sale",
   pos_reports: "/point-of-sale/reports",
   bill_of_materials: "/bill-of-materials",
@@ -707,7 +709,7 @@ export const AGENT_TOOLS = [
           key: {
             type: "string",
             enum: NAV_ROUTE_KEYS,
-            description: "Registry route key for standard pages (e.g. dashboard, invoices, quotations, sales_orders, proforma_invoices, credit_notes, debit_notes, delivery_orders, purchase_quotations, purchase_orders, vendor_invoices, grn, customers, vendors, sales_persons, address_book, stock, warehouses, assets, licenses, employees, payroll, accounting_coa, accounting_je, accounting_gl, accounting_tb, accounting_bs, accounting_pl, accounting_cf, accounting_expenses, accounting_income, accounting_bank_recon, accounting_ar, accounting_ap, settings, backups, admin, audit_log, etc.).",
+            description: "Registry route key for standard pages (e.g. dashboard, invoices, quotations, sales_orders, proforma_invoices, credit_notes, debit_notes, delivery_orders, purchase_quotations, purchase_orders, vendor_invoices, grn, customers, vendors, sales_persons, address_book, stock, warehouses, projects (Organizations & Sites), project_vouchers (project expense list), assets, licenses, employees, payroll, accounting_coa, accounting_je, accounting_gl, accounting_tb, accounting_bs, accounting_pl, accounting_cf, accounting_expenses, accounting_income, accounting_bank_recon, accounting_ar, accounting_ap, settings, backups, admin, audit_log, etc.).",
           },
           path: {
             type: "string",

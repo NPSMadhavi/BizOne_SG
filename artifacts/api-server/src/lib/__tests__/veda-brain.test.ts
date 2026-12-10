@@ -4,6 +4,9 @@ import {
   BrainTurnSuperseded,
   brainOwner,
   claimBrainTurn,
+  releaseBrainTurn,
+  activeBrainTurns,
+  TURN_STALE_MS,
   brainTools,
   driveBrainTurn,
   savePendingBrainRun,
@@ -215,6 +218,27 @@ async function main() {
       continueRun: async () => view({ status: "completed", response: "Opened Payroll." }),
     });
     assert.equal(out.text, "Opened Payroll.");
+  }
+  // The same user on another computer / tab has its own session: it never cancels this one
+  // (repeated calls from a second system used to stop the first answering).
+  {
+    const laptop = claimBrainTurn(OWNER, "veda-engine:laptop");
+    const desktop = claimBrainTurn(OWNER, "veda-engine:desktop");
+    assert.equal(laptop(), true);
+    assert.equal(desktop(), true);
+    for (let i = 0; i < 5; i++) claimBrainTurn(OWNER, "veda-engine:desktop");
+    assert.equal(laptop(), true, "repeated calls from the other system leave this turn running");
+    // Within one session the newest turn still wins.
+    const again = claimBrainTurn(OWNER, "veda-engine:laptop");
+    assert.equal(laptop(), false);
+    assert.equal(again(), true);
+    // Finished turns free their slot; a slot left behind is swept after 60 s.
+    releaseBrainTurn(OWNER, "veda-engine:laptop", again);
+    const t0 = Date.now();
+    claimBrainTurn(OWNER, "veda-engine:forgotten", t0);
+    assert.ok(activeBrainTurns(t0) >= 1);
+    const before = activeBrainTurns(t0);
+    assert.equal(activeBrainTurns(t0 + TURN_STALE_MS + 1) < before, true, "stale turn cleared after 60 s");
   }
   console.log("veda-brain tests passed");
 }

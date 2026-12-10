@@ -41,7 +41,11 @@ export const NAV_ROUTES: NavRouteEntry[] = [
   { key: "grn", label: "Goods Receipt Notes", path: "/grn", newPath: "/grn/new", aliases: ["grn", "goods receipt", "goods receipt note", "goods receipt notes", "goods received"], module: "grn", group: "transactions" },
 
   // Projects / POS / BOM
-  { key: "projects", label: "Projects", path: "/projects", newPath: "/projects/new", aliases: ["project", "projects"], module: "projects" },
+  // "Projects" is the sidebar's Projects page: Organizations & Sites. The project expense list
+  // (vouchers) at /projects stays reachable by its own name. Vouchers first, so "back" from
+  // /projects/new returns to that list.
+  { key: "project_vouchers", label: "Project Vouchers", path: "/projects", newPath: "/projects/new", aliases: ["project vouchers", "project voucher", "projects list", "project list", "project expenses", "project expense", "projects vouchers"], module: "projects", exactOnly: true },
+  { key: "projects", label: "Projects", path: "/projects/organizations-sites", newPath: "/projects/new", aliases: ["project", "projects", "organizations and sites", "organisations and sites", "organizations sites", "projects organizations"], module: "projects" },
   { key: "point_of_sale", label: "Point of Sale", path: "/point-of-sale", aliases: ["point of sale", "pos"], module: "point_of_sale" },
   { key: "pos_reports", label: "POS Reports", path: "/point-of-sale/reports", aliases: ["pos report", "pos reports"], module: "pos_reports" },
   { key: "bill_of_materials", label: "Bill of Materials", path: "/bill-of-materials", aliases: ["bill of materials", "bom"], module: "bill_of_materials" },
@@ -305,6 +309,9 @@ export function normalizeNavSpeech(raw: string): string {
     .replace(/\bquat(?:at)?ions?\b/g, "quotations")
     .replace(/\bp\s+and\s+l\b/g, "profit and loss")
     .replace(/\b(can you|could you|please|veda|hey veda|hi veda)\b/g, " ")
+    // "projects list" / "list of projects" is the project expense list, not the Projects page
+    // (Organizations & Sites): keep it apart before "list" is dropped as a filler word.
+    .replace(/\b(?:projects? list|list of projects?)\b/g, "project vouchers")
     .replace(/\b(open|go to|goto|show|take me to|navigate to|switch to|launch|visit|page|screen|section|menu|folder|list)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();

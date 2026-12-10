@@ -58,6 +58,7 @@ import {
   actNowMessage,
   BrainTurnSuperseded,
   claimBrainTurn,
+  releaseBrainTurn,
   driveBrainTurn,
   savePendingBrainRun,
   takePendingBrainRun,
@@ -2543,9 +2544,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     res.write(`data: ${JSON.stringify({ type: "done", turnId })}\n\n`);
   };
   const normQuestion = question.toLowerCase().replace(/\s+/g, " ").trim();
-  const uttKey = `${String(agentSessionId || userId)}::${normQuestion}`;
+  // Per browser session: the same words from another computer are a new request, not a repeat.
+  const uttKey = `${String(agentSessionId || req.sessionID || userId)}::${normQuestion}`;
   const uttNow = Date.now();
   if (normQuestion && _recentChatUtterances.has(uttKey) && uttNow - (_recentChatUtterances.get(uttKey) || 0) < 2000) {
+    // Same words twice within 2 s from this session: the first request answers. Say so clearly
+    // (the panel treats it like a superseded turn) instead of ending with nothing.
+    res.write(`data: ${JSON.stringify({ type: "duplicate", turnId, message: "Already working on that request." })}\n\n`);
     emitDoneOnce();
     res.end();
     return;
@@ -2819,7 +2824,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const pending = takePendingBrainRun(req.session, owner);
         // One turn at a time per user: a newer message (or the browser leaving) stops this one from
         // running tools or asking the engine for more. Two at once on one model slow both badly.
-        const turnIsNewest = claimBrainTurn(owner);
+        // Scoped to this browser session (agent session id), so the same user on another computer
+        // or tab never cancels it.
+        const turnScope = agentSessionId ? sessionId : `sid:${String(req.sessionID || "")}`;
+        const turnIsNewest = claimBrainTurn(owner, turnScope);
+        const releaseTurn = () => releaseBrainTurn(owner, turnScope, turnIsNewest);
+        res.on("finish", releaseTurn);
+        res.on("close", releaseTurn);
         let browserLeft = false;
         res.on("close", () => { if (!res.writableEnded) browserLeft = true; });
         const isCurrent = () => turnIsNewest() && !browserLeft;

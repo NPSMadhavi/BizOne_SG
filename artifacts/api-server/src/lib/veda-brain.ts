@@ -123,17 +123,50 @@ export class BrainTurnSuperseded extends Error {
 }
 
 /**
- * One turn at a time per user. Two turns at once (her own voice heard as a second command, a
- * double send) take turns on the one model and each throws away what the other had ready, so
- * both become several times slower. The newest turn wins; an older one, still running, asks the
- * engine for nothing more.
+ * One turn at a time per user session (browser tab / agent session), not per user. Two turns at
+ * once from the same tab (her own voice heard as a second command, a double send) take turns on
+ * the one model and each throws away what the other had ready: the newest wins there. The same
+ * user working from another computer or tab has their own session and never cancels this one
+ * (that is what made repeated calls from a second system stop answering).
+ * A turn not released within TURN_STALE_MS is dropped from the table, so nothing is left behind.
  */
-const CURRENT_TURN = new Map<string, symbol>();
+export const TURN_STALE_MS = 60_000;
+const CURRENT_TURN = new Map<string, { mine: symbol; at: number }>();
 
-export function claimBrainTurn(owner: string): () => boolean {
-  const mine = Symbol(owner);
-  CURRENT_TURN.set(owner, mine);
-  return () => CURRENT_TURN.get(owner) === mine;
+export function brainTurnKey(owner: string, session?: string | null): string {
+  const s = String(session || "").trim().slice(0, 160);
+  return s ? `${owner}#${s}` : owner;
+}
+
+function sweepStaleTurns(now: number): void {
+  for (const [key, t] of CURRENT_TURN) {
+    if (now - t.at > TURN_STALE_MS) CURRENT_TURN.delete(key);
+  }
+}
+
+export function claimBrainTurn(owner: string, session?: string | null, now = Date.now()): () => boolean {
+  sweepStaleTurns(now);
+  const key = brainTurnKey(owner, session);
+  const mine = Symbol(key);
+  CURRENT_TURN.set(key, { mine, at: now });
+  // Still current while no newer turn of this session took over (a stale sweep alone does not
+  // stop a turn that is still running: it only clears what was left behind).
+  return () => {
+    const t = CURRENT_TURN.get(key);
+    return !t || t.mine === mine;
+  };
+}
+
+/** The turn finished (answered, failed or superseded): free its session slot. */
+export function releaseBrainTurn(owner: string, session: string | null | undefined, isCurrent: () => boolean): void {
+  const key = brainTurnKey(owner, session);
+  if (isCurrent() && CURRENT_TURN.has(key)) CURRENT_TURN.delete(key);
+}
+
+/** Turns still registered (for tests and diagnostics). */
+export function activeBrainTurns(now = Date.now()): number {
+  sweepStaleTurns(now);
+  return CURRENT_TURN.size;
 }
 
 /**

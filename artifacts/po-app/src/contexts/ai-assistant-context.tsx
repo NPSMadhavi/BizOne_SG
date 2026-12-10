@@ -3,8 +3,11 @@ import { setVoiceControls } from "@/lib/voice-controls";
 import { useAuth } from "@/contexts/auth-context";
 import {
   DEFAULT_ASSISTANT,
-  getAssistantName,
+  assistantIdentityLoaded,
+  displayAssistantName,
   setAssistantIdentity,
+  setAssistantScope,
+  startupIdentity,
   type AssistantIdentity,
 } from "@/lib/assistant-identity";
 
@@ -13,11 +16,18 @@ const Ctx = createContext<AssistantIdentity>(DEFAULT_ASSISTANT);
 export function AiAssistantProvider({ children }: { children: ReactNode }) {
   const { selectedCompany, user } = useAuth();
   const companyId = selectedCompany?.id ?? null;
-  const [identity, setIdentity] = useState<AssistantIdentity>(DEFAULT_ASSISTANT);
+  const userId = (user as any)?.id ?? null;
+  // Start from the name remembered for this user and company (read synchronously), so a reload
+  // never flashes the built-in "Veda" before the settings arrive.
+  const [identity, setIdentity] = useState<AssistantIdentity>(() => {
+    setAssistantScope(userId, companyId);
+    return startupIdentity();
+  });
 
   useEffect(() => {
+    setAssistantScope(userId, companyId);
     setAssistantIdentity(DEFAULT_ASSISTANT);
-    setIdentity(DEFAULT_ASSISTANT);
+    setIdentity(startupIdentity());
     if (!companyId || !user) return;
     let cancelled = false;
     void fetch("/api/ai-assistant", { credentials: "include" })
@@ -32,12 +42,13 @@ export function AiAssistantProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [companyId, user]);
+  }, [companyId, user, userId]);
 
   useEffect(() => {
     const onConfig = (event: Event) => {
       const detail = (event as CustomEvent<AssistantIdentity>).detail;
-      if (detail?.agentName) setIdentity(detail);
+      // The built-in defaults (before the settings load) are not shown: only the real setting.
+      if (detail?.agentName && assistantIdentityLoaded()) setIdentity(detail);
     };
     window.addEventListener("ai-assistant-config", onConfig);
     return () => window.removeEventListener("ai-assistant-config", onConfig);
@@ -51,5 +62,5 @@ export function useAiAssistant(): AssistantIdentity {
 }
 
 export function useAssistantName(): string {
-  return useAiAssistant().agentName || getAssistantName();
+  return displayAssistantName(useAiAssistant().agentName);
 }

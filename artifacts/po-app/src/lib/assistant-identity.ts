@@ -81,6 +81,61 @@ function rememberedSpeakingVoice(): string {
   }
 }
 
+// The assistant's name, kept in the browser per user and company, so a page reload shows the
+// chosen name ("Shekar", "Maya") at once instead of flashing the built-in "Veda" for a moment.
+const AGENT_NAME_KEY = "veda_agent_name";
+/** Shown while the settings load when no name is remembered yet (never the built-in "Veda"). */
+export const LOADING_ASSISTANT_NAME = "Assistant";
+let nameScope = "";
+
+/** Who is signed in where: names are remembered per user and company. */
+export function setAssistantScope(userId: unknown, companyId: unknown): void {
+  nameScope = userId != null && userId !== "" && companyId != null && companyId !== "" ? `${userId}:${companyId}` : "";
+}
+
+/** The name saved for this user and company (or the last one used in this browser), "" if none. */
+export function rememberedAgentName(scope: string = nameScope): string {
+  try {
+    if (typeof localStorage === "undefined") return "";
+    const scoped = scope ? localStorage.getItem(`${AGENT_NAME_KEY}:${scope}`) : null;
+    return sanitizeName(scoped || (scope ? "" : localStorage.getItem(AGENT_NAME_KEY)) || "");
+  } catch {
+    return "";
+  }
+}
+
+function rememberAgentName(name: string): void {
+  try {
+    if (typeof localStorage === "undefined" || !name) return;
+    localStorage.setItem(AGENT_NAME_KEY, name);
+    if (nameScope) localStorage.setItem(`${AGENT_NAME_KEY}:${nameScope}`, name);
+  } catch { /* private mode */ }
+}
+
+/** Has the company's assistant setting arrived from the server yet? */
+export function assistantIdentityLoaded(): boolean {
+  return identityLoaded;
+}
+
+/**
+ * The identity to start with before the settings load: the remembered name (so wake words and the
+ * header use it at once), else the defaults. For display, agentName is "" when nothing is
+ * remembered: the header then shows the neutral LOADING_ASSISTANT_NAME, never "Veda".
+ */
+export function startupIdentity(scope: string = nameScope): AssistantIdentity {
+  const remembered = rememberedAgentName(scope);
+  if (remembered) {
+    current = { ...current, agentName: remembered, aliases: sanitizeAliases(current.aliases, remembered) };
+  }
+  return { ...DEFAULT_ASSISTANT, agentName: remembered };
+}
+
+/** The name to show now: the loaded one, the remembered one, or a neutral word while loading. */
+export function displayAssistantName(contextName?: string): string {
+  if (identityLoaded) return current.agentName || DEFAULT_ASSISTANT.agentName;
+  return sanitizeName(contextName) || rememberedAgentName() || LOADING_ASSISTANT_NAME;
+}
+
 export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | undefined): AssistantIdentity {
   // The built-in defaults (before the company's settings load) are not a choice: keep the memory.
   const fromServer = Boolean(next) && next !== DEFAULT_ASSISTANT;
@@ -105,6 +160,7 @@ export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | u
     agentBrain: typeof next?.agentBrain === "boolean" ? next.agentBrain : Boolean(current.agentBrain),
   };
   identityLoaded = fromServer;
+  if (fromServer) rememberAgentName(current.agentName);
   if (fromServer && typeof next?.speakingVoice === "string") {
     try { localStorage.setItem(SPEAKING_VOICE_KEY, current.speakingVoice); } catch { /* private mode */ }
   }

@@ -754,7 +754,8 @@ const PATH_LABELS: Record<string, string> = {
   "/accounting/expenses/new": "New Expense",
   "/accounting/income": "Income",
   "/accounting/income/new": "New Income",
-  "/projects": "Projects",
+  "/projects": "Project Vouchers",
+  "/projects/organizations-sites": "Projects",
   "/projects/new": "New Project",
   "/admin": "User Management",
   "/admin/users": "User Management",
@@ -1974,6 +1975,9 @@ function announceStepDone(text: string | null, path?: string): void {
 
 const _processedSseTurnIds = new Set<string>();
 
+/** No data from the server for this long: the turn ends with a message instead of hanging. */
+const STREAM_IDLE_MS = 200_000;
+
 async function streamChat(
   messages: { role: string; content: string }[],
   memory: string[],
@@ -2043,8 +2047,18 @@ async function streamChat(
   const refreshIfSubmitted = () => {
     if (submittedForm) window.dispatchEvent(new CustomEvent("veda:data-changed", { detail: { tool: "submitCurrentForm" } }));
   };
+  // Never wait forever (server stuck, connection half-open): after STREAM_IDLE_MS with no real
+  // event (the server's ": ping" keep-alives do not count) the turn ends with a clear message.
+  let lastEventAt = Date.now();
+  const readWithIdleLimit = () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try { void reader.cancel(); } catch { /* ignore */ }
+      reject(new Error("STREAM_STALLED"));
+    }, Math.max(1000, STREAM_IDLE_MS - (Date.now() - lastEventAt)));
+    reader.read().then((r) => { clearTimeout(timer); resolve(r); }, (e) => { clearTimeout(timer); reject(e); });
+  });
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readWithIdleLimit();
     if (done) { refreshIfSubmitted(); break; }
     buf += dec.decode(value, { stream: true });
     const lines = buf.split("\n"); buf = lines.pop() ?? "";
@@ -2052,6 +2066,7 @@ async function streamChat(
       // Cancelled (the user talked over her): nothing more from this turn may touch the screen.
       if (signal.aborted) { refreshIfSubmitted(); return; }
       if (!line.startsWith("data: ")) continue;
+      lastEventAt = Date.now();
       try {
         const ev = JSON.parse(line.slice(6));
         const evTurnId = ev.turnId ? String(ev.turnId) : "";
@@ -2065,6 +2080,8 @@ async function streamChat(
         }
         // A newer message from this user took over on the server: this turn ends with no reply.
         if (ev.type === "superseded") { refreshIfSubmitted(); return "superseded"; }
+        // The same words were just sent from this session: the first request answers this.
+        if (ev.type === "duplicate") { refreshIfSubmitted(); return "superseded"; }
         // Voice Match: the server ignored a voice that isn't this user's. Nothing ran.
         if (ev.type === "voice_ignored") {
           window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: "UNAUTHORIZED_SPEAKER" } }));
