@@ -2593,7 +2593,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const speakerContext = speakerContextForTurn(req.session?.vedaSpeakerCheck, req.body?.speakerCheckId, Number(userId));
   const speakerLine = speakerPromptBlock(speakerContext);
   // The user cut off her last reply (barge-in): answer the new message directly.
-  const interruptedLine = interruptedContextLine(req.body?.previousInterrupted);
+  // Cut off last turn: finish its unfinished request first when the new message carries on with it.
+  const interruptedLine = interruptedContextLine(req.body?.previousInterrupted, messages);
   const gatewaySystemBase = assistant.gateway
     ? clipSystemPrompt(
       gatewayNeedsTools

@@ -106,6 +106,7 @@ import {
   PanelRightClose, Columns, MicOff, ChevronDown,
 } from "lucide-react";
 import { completedStepsSummary, liveStepStatus, toolStepLabel, userInitial } from "@/lib/veda-tool-steps";
+import { historyForServer } from "@/lib/veda-turn-history";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
@@ -187,6 +188,8 @@ interface Message {
   verifyClaim?: string;
   /** A quiet status line in the log ("Ignored voice (speaker did not match)"); never sent to the model. */
   notice?: boolean;
+  /** The user cut this reply off (barge-in): shown as "Interrupted", sent as the interrupted marker. */
+  interrupted?: boolean;
 }
 
 // ── Memory ────────────────────────────────────────────────────────────────────
@@ -3757,7 +3760,8 @@ export function AgentPanel() {
     };
   }, [handsFree]);
 
-  const history = messages.filter(m => m.content && !m.notice).map(m => ({ role: m.role, content: m.content }));
+  // Cut-off replies stay in (as the interrupted marker), so the model still sees the unfinished request.
+  const history = historyForServer(messages);
 
   const dispatchDirectoryCreateIfNeeded = useCallback((targetPath: string) => {
     if (targetPath.includes("/customers?vedaNew=1")) {
@@ -4108,8 +4112,9 @@ export function AgentPanel() {
       // They cut in: hand their words on before this turn ends (the voice loop runs them next).
       if (speaker?.interrupting) await speaker.waitForInterrupt();
       if (!full.trim() && (streamStatus === "superseded" || !_responseGen.isCurrent(genId))) {
-        // A newer turn took over (the user spoke again): it answers; this one leaves no bubble behind.
-        setMessages(p => p.filter(m => m.id !== aid));
+        // The user spoke again before she answered: the newer turn answers. This one stays as a quiet
+        // "Interrupted" (and as the interrupted marker in the history, so its request is not lost).
+        setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, interrupted: true, content: "" } : m));
       } else if (!full.trim()) {
         // No words came back from the model: say so plainly; never guess a form to open instead.
         console.warn("[VEDA-DEBUG][FALLBACK] send() empty reply:", { fromVoice, answerText });
@@ -4125,7 +4130,11 @@ export function AgentPanel() {
         const qt = full.match(/\b(QT-\d+)\b/);
         if (inv) { setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, docRef: { number: inv[1], path: "/invoices" } } : m)); appendMemory(`Created invoice ${inv[1]}`); }
         else if (qt) { setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, docRef: { number: qt[1], path: "/quotations" } } : m)); appendMemory(`Created quotation ${qt[1]}`); }
-        else { setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true } : m)); }
+        else {
+          // Cut off after she had started answering: keep her words, marked as interrupted.
+          const cutOff = streamStatus === "superseded" || !_responseGen.isCurrent(genId);
+          setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, ...(cutOff ? { interrupted: true } : {}) } : m));
+        }
         if (shouldSpeak && full) {
           lastAssistantReplyRef.current = full;
           isSpeakingRef.current = true;
@@ -4143,7 +4152,8 @@ export function AgentPanel() {
         // Barge-in aborted the stream — keep whatever text we have and continue chat.
         // Their words are still being captured: wait for them (the voice loop takes them next).
         if (!(await speaker?.waitForInterrupt())) speaker?.stop();
-        setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, content: full || m.content || "…" } : m));
+        // Never a bare "…": a quiet "Interrupted", and the interrupted marker in the history.
+        setMessages(p => p.map(m => m.id === aid ? { ...m, complete: true, interrupted: true, content: full || m.content || "" } : m));
       } else {
         // The model could not be reached: say so, and nothing else (no guessing what was meant).
         console.error("[VEDA-DEBUG][FALLBACK] send() streamChat catch:", { fromVoice, answerText, err: e?.message || e });
@@ -4603,7 +4613,14 @@ export function AgentPanel() {
                         : "text-foreground bg-muted/30 px-3.5 py-2.5 rounded-2xl rounded-tl-sm border border-border/40",
                     )}>
                       {msg.content ? (
-                        <MarkdownText text={msg.content} />
+                        <>
+                          <MarkdownText text={msg.content} />
+                          {msg.interrupted && (
+                            <span className="mt-1 block text-[11px] italic text-muted-foreground" data-veda-interrupted="true">Interrupted</span>
+                          )}
+                        </>
+                      ) : msg.interrupted ? (
+                        <span className="text-[11px] italic text-muted-foreground" data-veda-interrupted="true">Interrupted</span>
                       ) : (
                         <div className="flex gap-1 items-center h-4">
                           <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/40 animate-bounce [animation-delay:0ms]" />
