@@ -28,6 +28,7 @@ import { StockItemPickerDialog, type StockItemSelection } from "@/components/sto
 import { generateVendorProformaInvoice_PDF } from "@/lib/pdf";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
+import { CurrencyFieldCard } from "@/components/currency-field-card";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField } from "@/components/issue-date-field";
@@ -37,8 +38,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CURRENCIES, normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
+import { normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
 
 const itemSchema = z.object({
   type: z.enum(["item", "section"]).default("item"),
@@ -354,50 +354,13 @@ export default function VendorProformaInvoiceEdit() {
 
       <Form {...form}>
         <form onSubmit={form.handleSubmit((v) => onSubmit(v))} className="space-y-8">
-          <Card>
-            <CardHeader className="pb-3 flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Currency</CardTitle>
-              <div className="w-56">
-                <Select value={currency} onValueChange={(val) => form.setValue("currency", val)}>
-                  <SelectTrigger className="h-8 text-xs">
-                    <SelectValue placeholder="Select currency" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60">
-                    {CURRENCIES.map(c => (
-                      <SelectItem key={c.code} value={c.code} className="text-xs">
-                        {c.label} ({c.name})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap gap-2">
-                {CURRENCIES.slice(0, 6).map(c => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => form.setValue("currency", c.code)}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium border transition-colors ${currency === c.code ? "bg-primary text-primary-foreground border-primary" : "border-border hover:bg-muted"}`}
-                  >
-                    {c.code} – {c.symbol}
-                  </button>
-                ))}
-                {!CURRENCIES.slice(0, 6).some(c => c.code === currency) && (
-                  <button
-                    type="button"
-                    className="px-4 py-1.5 rounded-full text-sm font-medium border bg-primary text-primary-foreground border-primary"
-                  >
-                    {CURRENCIES.find(c => c.code === currency)?.label || currency}
-                  </button>
-                )}
-              </div>
-            </CardContent>
-          </Card>
+          <CurrencyFieldCard
+            value={currency}
+            onChange={(val) => form.setValue("currency", val)}
+          />
 
           <div className="space-y-6">
-            <Card>
+            <Card className="rounded-xl border border-[#E8EEF5] shadow-sm">
               <CardHeader className="pb-4">
                 <CardTitle className="text-lg">Vendor Details</CardTitle>
               </CardHeader>
@@ -405,61 +368,68 @@ export default function VendorProformaInvoiceEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="vendorName" render={({ field }) => (
                   <FormItem>
-                    <div className="flex min-h-9 items-center justify-between gap-2">
-                      <FormLabel className="leading-none">Vendor Name <span className="text-destructive">*</span></FormLabel>
-                      <DirectoryPickerButton
-                        type="vendor"
-                        onSelect={(c) => {
-                          form.setValue("vendorName", c.name);
-                          form.setValue("vendorAddress", c.fullAddress);
-                          form.setValue("vendorContact", c.contactPerson);
-                          form.setValue("vendorContactEmail", c.contactEmail);
-                          if (c.shipToAddress) form.setValue("deliveryAddress", c.shipToAddress);
-                          if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
-                          if (c.currency) {
-                            form.setValue("currency", c.currency);
-                            setDirectoryCurrency(c.currency);
-                            setDirectoryCurrencyName(c.name);
+                      <FormLabel className="text-base font-semibold text-[#334155]">Vendor Name <span className="text-destructive">*</span></FormLabel>
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <FormControl>
+                            <ContactAutocomplete
+                              type="vendor"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("vendorName", c.name);
+                                  if (c.address) form.setValue("vendorAddress", c.address);
+                                  if (c.contact) form.setValue("vendorContact", c.contact);
+                                  if (c.email) form.setValue("vendorContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
+                        </div>
+                        <DirectoryPickerButton
+                          type="vendor"
+                          onSelect={
+                            (c) => {
+                              form.setValue("vendorName", c.name);
+                              form.setValue("vendorAddress", c.fullAddress);
+                              form.setValue("vendorContact", c.contactPerson);
+                              form.setValue("vendorContactEmail", c.contactEmail);
+                              if (c.shipToAddress) form.setValue("deliveryAddress", c.shipToAddress);
+                              if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
+                              if (c.currency) {
+                              form.setValue("currency", c.currency);
+                              setDirectoryCurrency(c.currency);
+                              setDirectoryCurrencyName(c.name);
+                            }
+                            }
                           }
-                        }}
-                      />
-                    </div>
-                    <FormControl>
-                      <ContactAutocomplete
-                        type="vendor"
-                        value={field.value}
-                        onChange={field.onChange}
-                        onSelect={(c) => {
-                          form.setValue("vendorName", c.name);
-                          if (c.address) form.setValue("vendorAddress", c.address);
-                          if (c.contact) form.setValue("vendorContact", c.contact);
-                          if (c.email) form.setValue("vendorContactEmail", c.email);
-                          if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                        }}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
+                        />
+                      </div>
+                      <FormMessage />
+                    </FormItem>
                 )} />
                 <FormField control={form.control} name="vendorContact" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="flex h-5 items-center leading-none">Contact Person</FormLabel>
-                    <FormControl><Input {...field} /></FormControl>
+                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                    <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="vendorContactEmail" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="flex h-5 items-center leading-none">Contact Email</FormLabel>
-                    <FormControl><Input type="email" {...field} /></FormControl>
+                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                    <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
                 </div>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <FormField control={form.control} name="vendorAddress" render={({ field }) => (
-                  <FormItem><FormLabel>Address</FormLabel>
-                    <FormControl><Textarea className="resize-none" rows={3} {...field} /></FormControl></FormItem>
+                  <FormItem><FormLabel className="text-base font-semibold text-[#334155]">Address</FormLabel>
+                    <FormControl><Textarea className="resize-none rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" rows={3} {...field} /></FormControl></FormItem>
                 )} />
                 <FormField control={form.control} name="deliveryAddress" render={({ field }) => {
                   const addrs = (field.value || "").split("\n\n");
@@ -474,8 +444,8 @@ export default function VendorProformaInvoiceEdit() {
                           <div key={idx} className="relative group">
                             <FormControl>
                               <Textarea
- value={addr}
- onChange={(e) => {
+                                value={addr}
+                                  onChange={(e) => {
                                   const newAddrs = [...addrs];
                                   newAddrs[idx] = e.target.value;
                                   field.onChange(newAddrs.join("\n\n"));
@@ -487,7 +457,7 @@ export default function VendorProformaInvoiceEdit() {
                             </FormControl>
                             {addrs.length > 1 && (
                               <button
- type="button"
+                                type="button"
  onClick={() => {
                                   const newAddrs = addrs.filter((_, i) => i !== idx);
                                   field.onChange(newAddrs.join("\n\n"));
@@ -501,7 +471,7 @@ export default function VendorProformaInvoiceEdit() {
                           </div>
                         ))}
                         <Button
- type="button"
+                          type="button"
  variant="outline"
  size="sm"
  className="w-full text-xs gap-1.5 py-1.5 h-auto text-[#2563EB] hover:text-[#1D4ED8]"
@@ -525,45 +495,46 @@ export default function VendorProformaInvoiceEdit() {
             <Card>
               <CardHeader className="pb-4"><CardTitle className="text-lg">Vendor Proforma Invoice Details</CardTitle></CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 <FormField control={form.control} name="issueDate" render={({ field }) => (
-                  <FormItem>
+                  <FormItem className="min-w-0">
                     <FormControl>
                       <IssueDateField value={field.value || ""} onChange={field.onChange} label="Issue Date" />
                     </FormControl><FormMessage />
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="paymentTerms" render={({ field }) => (
-                  <FormItem><FormLabel>Payment Terms</FormLabel>
-                    <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl></FormItem>
+                  <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
+                    <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
-                <FormField control={form.control} name="pqRefNo" render={({ field }) => (
-                  <FormItem><FormLabel>PQ Ref No.</FormLabel>
-                    <FormControl><Input  {...field} /></FormControl><FormMessage /></FormItem>
-                )} />
-                <FormField control={form.control} name="status" render={({ field }) => (
-                  <FormItem><FormLabel>Status</FormLabel>
-                    <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring">
-                      <option value="draft">Draft</option>
-                      <option value="confirmed">Confirmed</option>
-                      <option value="cancelled">Cancelled</option>
-                    </select></FormItem>
-                )} />
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Private Document</FormLabel>
-                    <div className="flex h-10 items-center gap-3 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3">
-                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                      <p className="flex-1 text-xs text-muted-foreground">Only you &amp; admins</p>
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
+                    <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                      <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                      <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
                       <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
                     </div>
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                  <FormItem className="sm:col-span-2"><FormLabel>Delivery Date</FormLabel>
-                    <FormControl><DeliveryDateField value={field.value} onChange={field.onChange} allowCustomText={false} /></FormControl><FormMessage /></FormItem>
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                    <FormControl><DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} /></FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={form.control} name="pqRefNo" render={({ field }) => (
+                  <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">PQ Ref No.</FormLabel>
+                    <FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
+                )} />
+                <FormField control={form.control} name="status" render={({ field }) => (
+                  <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">Status</FormLabel>
+                    <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-1 text-[14px] shadow-none focus:border-[#2B7BE8] focus:outline-none focus:ring-1 focus:ring-[#3B82F6]/25">
+                      <option value="draft">Draft</option>
+                      <option value="confirmed">Confirmed</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select></FormItem>
                 )} />
                 </div>
               </CardContent>
@@ -779,8 +750,8 @@ export default function VendorProformaInvoiceEdit() {
  maxLength={3}
  placeholder="0"
  className="h-7 w-14 text-sm text-center pr-5"
- value={discountPct || ""}
- onChange={e => {
+   value={discountPct || ""}
+     onChange={e => {
                             const raw = e.target.value.replace(/[^0-9.]/g, "");
                             const n = Math.min(parseFloat(raw) || 0, 100);
                             setDiscountPct(n);
@@ -792,8 +763,8 @@ export default function VendorProformaInvoiceEdit() {
                       <FormField control={form.control} name="discountAmount" render={({ field }) => (
                         <FormItem className="m-0 p-0"><FormControl>
                           <Input inputMode="decimal" className="h-7 w-24 text-sm text-right" placeholder="0.00"
- value={field.value || ""}
- onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
+                            value={field.value || ""}
+                              onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
                           />
                         </FormControl></FormItem>
                       )} />
@@ -828,7 +799,7 @@ export default function VendorProformaInvoiceEdit() {
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
                     <Button
- type="button"
+                      type="button"
  variant="outline"
  size="icon"
  className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
@@ -873,7 +844,7 @@ export default function VendorProformaInvoiceEdit() {
             <div className="flex gap-3">
               <Button type="button" variant="outline" onClick={() => setLocation(`/vendor-proforma-invoices/${id}`)}>Cancel</Button>
               <Button
- type="button"
+                type="button"
  variant="outline"
  disabled={isSubmitting}
  className="gap-2"
@@ -883,7 +854,7 @@ export default function VendorProformaInvoiceEdit() {
                 {isSubmitting ? "Saving..." : "Save Changes"}
               </Button>
               <Button
- type="button"
+                type="button"
  disabled={isSubmitting}
  className="gap-2"
  onClick={form.handleSubmit(v => onSubmit(v, true))}
@@ -900,14 +871,14 @@ export default function VendorProformaInvoiceEdit() {
  open={stockPickerIndex !== null}
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
         ignoreStockLimit
- onSelect={({ item, qty }: StockItemSelection) => {
-          if (stockPickerIndex === null) return;
-          form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
-          form.setValue(`items.${stockPickerIndex}.description`, `<p>${item.name}</p>`);
-          form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
-          if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
-          setStockPickerIndex(null);
-        }}
+          onSelect={({ item, qty }: StockItemSelection) => {
+            if (stockPickerIndex === null) return;
+            form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
+            form.setValue(`items.${stockPickerIndex}.description`, `<p>${item.name}</p>`);
+            form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+            if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
+            setStockPickerIndex(null);
+          }}
       />
 
       <CurrencyMismatchDialog

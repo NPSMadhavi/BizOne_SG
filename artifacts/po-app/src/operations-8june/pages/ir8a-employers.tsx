@@ -4,14 +4,19 @@ import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Building2,
   ChevronDown,
+  CloudUpload,
   Download,
   Edit2,
   Eye,
+  PenLine,
   Plus,
+  Search,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,11 +36,8 @@ import {
   ManagementTableCard,
   ManagementTableContainer,
   ManagementEmptyState,
-  ManagementSearchBar,
-  managementExportButtonClass,
-  managementCreateButtonClass,
-  managementCreateButtonStyle,
 } from "@/operations-8june/components/layout/ManagementPageUI";
+import { cn } from "@/lib/utils";
 import {
   ModalCancelButton,
   ModalSaveButton,
@@ -106,8 +108,8 @@ function emptyForm(company?: { name?: string; registrationNo?: string; address?:
 
 function FieldLabel({ children }: { children: string }) {
   return (
-    <label className="mb-1.5 block text-sm font-semibold text-[#1E3A8A]">
-      {children} <span className="text-[#EF4444]">*</span>
+    <label className="mb-1.5 block text-base font-semibold text-[#334155]">
+      {children} <span className="text-[#DC2626]">*</span>
     </label>
   );
 }
@@ -121,32 +123,66 @@ function SignatureUpload({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  function onFile(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+  function applyFile(file: File | undefined) {
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return;
     const reader = new FileReader();
     reader.onload = () => onChange(String(reader.result || ""));
     reader.readAsDataURL(file);
   }
 
   return (
-    <div>
-      <input ref={inputRef} type="file" accept="image/*" className="hidden" onChange={onFile} />
+    <div className="max-w-md rounded-xl border border-[#E8EEF5] bg-white p-3">
+      <div className="mb-2 flex items-start gap-2">
+        <PenLine className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-[#0F172A]">Signature</div>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-[#64748B]">
+            Upload the authorized signatory signature image.
+          </p>
+        </div>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".pdf,.jpg,.jpeg,.png,image/*"
+        className="hidden"
+        onChange={(event) => {
+          applyFile(event.target.files?.[0]);
+          event.target.value = "";
+        }}
+      />
       <button
         type="button"
-        className="flex h-24 w-full items-center justify-center rounded-[12px] border border-dashed border-[#CBD5E1] bg-[#F4F7FC] px-3 transition-colors hover:border-[#2563EB]"
         onClick={() => inputRef.current?.click()}
+        onDragOver={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          applyFile(event.dataTransfer.files?.[0]);
+        }}
+        className="flex w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#FAFBFC] px-2 py-2.5 text-center transition-colors hover:border-[#93C5FD] hover:bg-[#F8FBFF]"
       >
         {value ? (
-          <img src={value} alt="Uploaded signature" className="max-h-20 max-w-full object-contain" />
+          <img src={value} alt="Uploaded signature" className="max-h-10 max-w-full object-contain" />
         ) : (
-          <span className="text-sm font-medium text-[#8598B2]">Click to upload signature</span>
+          <>
+            <CloudUpload className="h-4 w-4 text-[#2563EB]" strokeWidth={1.6} />
+            <div className="text-[11px] text-[#475569]">
+              Drag &amp; drop or{" "}
+              <span className="font-semibold text-[#2563EB]">click to upload</span>
+            </div>
+            <div className="text-[10px] text-[#94A3B8]">PDF, JPG, PNG (max 5 MB)</div>
+          </>
         )}
       </button>
       {value ? (
         <button
           type="button"
-          className="mt-2 text-xs font-semibold text-[#2563EB] hover:underline"
+          className="mt-1.5 text-[11px] font-semibold text-[#2563EB] hover:underline"
           onClick={() => onChange("")}
         >
           Remove signature
@@ -346,8 +382,9 @@ export default function Ir8aEmployersPage() {
     }
   };
 
-  const inputClass =
-    "h-11 w-full rounded-[12px] border border-[#DCE4F2] bg-[#F4F7FC] px-3.5 text-sm font-medium text-[#0F1C33] placeholder:text-[#8598B2] focus:border-[#2563EB] focus:outline-none transition-colors";
+  const fieldClass =
+    "h-11 rounded-xl border-[#E2E8F0] bg-white px-3 text-[14px] text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25";
+  const fieldGridClass = "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3";
 
   return (
     <>
@@ -367,9 +404,6 @@ export default function Ir8aEmployersPage() {
                 <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
                   {editingId ? "Edit Employer" : "Create Employer"}
                 </h1>
-                <p className="mt-1 text-sm text-[#6B7280]">
-                  Provide your company details as registered with IRAS.
-                </p>
               </div>
             </div>
           </div>
@@ -377,34 +411,31 @@ export default function Ir8aEmployersPage() {
           <div className="rounded-2xl border border-[#E4EBF7] bg-white p-6 shadow-[0_4px_16px_rgba(30,58,138,0.06)] space-y-6">
             <div className="border-b border-[#EEF2F8] pb-4">
               <h2 className="text-lg font-bold text-[#1E3A5F]">Employer Details</h2>
-              <p className="text-xs text-[#64748B]">Official company information for Singapore tax filing.</p>
             </div>
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <FieldLabel>Employer Name</FieldLabel>
-                  <input
-                    className={inputClass}
-                    placeholder="Enter employer name"
-                    value={form.employerName}
-                    onChange={(event) => update("employerName", event.target.value)}
-                  />
-                </div>
-                <div>
-                  <FieldLabel>UEN / Tax Reference No.</FieldLabel>
-                  <input
-                    className={inputClass}
-                    placeholder="e.g. 201234567A"
-                    value={form.uen}
-                    onChange={(event) => update("uen", event.target.value)}
-                  />
-                </div>
+            <div className={fieldGridClass}>
+              <div>
+                <FieldLabel>Employer Name</FieldLabel>
+                <Input
+                  className={fieldClass}
+                  placeholder=""
+                  value={form.employerName}
+                  onChange={(event) => update("employerName", event.target.value)}
+                />
+              </div>
+              <div>
+                <FieldLabel>UEN / Tax Reference No.</FieldLabel>
+                <Input
+                  className={fieldClass}
+                  placeholder=""
+                  value={form.uen}
+                  onChange={(event) => update("uen", event.target.value)}
+                />
               </div>
               <div>
                 <FieldLabel>Address</FieldLabel>
-                <textarea
-                  className="min-h-24 w-full resize-y rounded-[12px] border border-[#DCE4F2] bg-[#F4F7FC] p-3.5 text-sm font-medium text-[#0F1C33] placeholder:text-[#8598B2] focus:border-[#2563EB] focus:outline-none transition-colors"
-                  placeholder="Enter registered business address"
+                <Input
+                  className={fieldClass}
+                  placeholder=""
                   value={form.address}
                   onChange={(event) => update("address", event.target.value)}
                 />
@@ -413,45 +444,37 @@ export default function Ir8aEmployersPage() {
 
             <div className="border-b border-[#EEF2F8] pb-4 pt-2">
               <h2 className="text-lg font-bold text-[#1E3A5F]">Employer's Declaration</h2>
-              <p className="text-xs text-[#64748B]">
-                This section is to be signed and confirmed by the employer or authorized signatory.
-              </p>
             </div>
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <FieldLabel>Signatory Name</FieldLabel>
-                  <input
-                    className={inputClass}
-                    placeholder="Enter full name of signatory"
-                    value={form.signatoryName}
-                    onChange={(event) => update("signatoryName", event.target.value)}
-                  />
-                </div>
-                <div>
-                  <FieldLabel>Designation</FieldLabel>
-                  <input
-                    className={inputClass}
-                    placeholder="e.g. Director, HR Manager"
-                    value={form.designation}
-                    onChange={(event) => update("designation", event.target.value)}
-                  />
-                </div>
+            <div className={fieldGridClass}>
+              <div>
+                <FieldLabel>Signatory Name</FieldLabel>
+                <Input
+                  className={fieldClass}
+                  placeholder=""
+                  value={form.signatoryName}
+                  onChange={(event) => update("signatoryName", event.target.value)}
+                />
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <FieldLabel>Declaration Date</FieldLabel>
-                  <StringDatePicker
-                    value={form.declarationDate}
-                    onChange={(val) => update("declarationDate", val || "")}
-                    className="h-11 w-full rounded-[12px] border border-[#DCE4F2] bg-[#F4F7FC] px-3.5 text-sm font-medium text-[#0F1C33] shadow-none hover:bg-[#F4F7FC] focus:border-[#2563EB]"
-                    placeholder="Select declaration date"
-                  />
-                </div>
-                <div>
-                  <FieldLabel>Signature</FieldLabel>
-                  <SignatureUpload value={form.signature} onChange={(value) => update("signature", value)} />
-                </div>
+              <div>
+                <FieldLabel>Designation</FieldLabel>
+                <Input
+                  className={fieldClass}
+                  placeholder=""
+                  value={form.designation}
+                  onChange={(event) => update("designation", event.target.value)}
+                />
+              </div>
+              <div>
+                <FieldLabel>Declaration Date</FieldLabel>
+                <StringDatePicker
+                  value={form.declarationDate}
+                  onChange={(val) => update("declarationDate", val || "")}
+                  className={cn(fieldClass, "w-full shadow-none hover:bg-white")}
+                  placeholder=""
+                />
+              </div>
+              <div>
+                <SignatureUpload value={form.signature} onChange={(value) => update("signature", value)} />
               </div>
             </div>
 
@@ -471,33 +494,46 @@ export default function Ir8aEmployersPage() {
         <>
           <ManagementPageHeader
             title="Employer's (IR8A)"
-            titleClassName="text-[#1E3A8A]"
+            titleClassName="!text-[32px] leading-tight !text-[#1E3A8A]"
             action={
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
                       variant="outline"
-                      className={managementExportButtonClass}
+                      className="h-10 gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3.5 text-[15px] font-semibold text-[#2563EB] shadow-[0_2px_8px_rgba(43,123,232,0.12)] hover:bg-[#F8FBFF]"
                       disabled={filteredEmployers.length === 0}
                     >
-                      <Download className="h-4 w-4" />
+                      <Download className="h-4 w-4 text-[#2563EB]" />
                       Export
-                      <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                      <ChevronDown className="h-4 w-4 opacity-60" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => handleExport("excel")}>
+                  <DropdownMenuContent
+                    align="end"
+                    className="w-[var(--radix-dropdown-menu-trigger-width)] !min-w-[var(--radix-dropdown-menu-trigger-width)] p-0.5"
+                  >
+                    <DropdownMenuItem
+                      onClick={() => handleExport("excel")}
+                      className="cursor-pointer px-2.5 py-1 text-sm"
+                    >
                       Excel
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleExport("pdf")}>
+                    <DropdownMenuItem
+                      onClick={() => handleExport("pdf")}
+                      className="cursor-pointer px-2.5 py-1 text-sm"
+                    >
                       PDF
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
                 <Button
-                  className={managementCreateButtonClass}
-                  style={managementCreateButtonStyle}
+                  className="h-10 rounded-xl border-0 px-4 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+                  style={{
+                    backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                    backgroundColor: "#2B7BE8",
+                    borderColor: "transparent",
+                  }}
                   onClick={openForm}
                 >
                   <Plus className="mr-2 h-4 w-4" /> Create Employer
@@ -506,93 +542,112 @@ export default function Ir8aEmployersPage() {
             }
           />
 
-          <ManagementSearchBar
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder="Search..."
-            className="mb-4 w-[440px] max-w-full"
-            inputClassName="h-[48px] rounded-[12px] border border-[#E4EBF7]"
-          />
-
           <ManagementTableCard pagination={{ page, totalPages, onPageChange: setPage }}>
+            <div className="flex flex-col gap-3 border-b border-[#E8EDF5] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-sm font-semibold text-[#2563EB]">
+                  <Building2 className="h-4 w-4" />
+                  All Employers ({visibleEmployers.length})
+                </span>
+              </div>
+              <div className="relative w-full min-w-[260px] max-w-md lg:w-[380px]">
+                <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                <Input
+                  placeholder="Search by name, UEN, signatory or designation..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#E5E7EB] bg-white pl-10 pr-3 text-sm text-gray-700 shadow-none outline-none transition-all duration-200 focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+
             {isLoading ? (
               <p className="py-16 text-center text-sm text-[#6B7280]">Loading...</p>
             ) : visibleEmployers.length > 0 && filteredEmployers.length > 0 ? (
               <ManagementTableContainer>
-                <Table>
+                <Table className="w-full border-collapse">
                   <TableHeader>
-                    <TableRow className="border-[#EEF2F8] hover:bg-transparent">
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Employer Name
-                      </TableHead>
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        UEN / Tax Reference No.
-                      </TableHead>
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Address
-                      </TableHead>
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Signatory Name
-                      </TableHead>
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Designation
-                      </TableHead>
-                      <TableHead className="bg-transparent font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Declaration Date
-                      </TableHead>
-                      <TableHead className="w-px bg-transparent text-left font-['Plus_Jakarta_Sans',sans-serif] text-[16px] font-bold leading-none text-[#5B6B94]">
-                        Actions
-                      </TableHead>
+                    <TableRow className="border-0 hover:bg-transparent">
+                      {[
+                        "Employer Name",
+                        "UEN / Tax Reference No.",
+                        "Address",
+                        "Signatory Name",
+                        "Designation",
+                        "Declaration Date",
+                        "Actions",
+                      ].map((label, index, arr) => (
+                        <TableHead
+                          key={label}
+                          className={cn(
+                            "h-12 border-0 bg-[#E8F0FE] px-4 text-left text-base font-semibold text-[#1E3A8A]",
+                            index === 0 && "rounded-l-xl",
+                            index === arr.length - 1 && "rounded-r-xl w-px",
+                          )}
+                        >
+                          {label}
+                        </TableHead>
+                      ))}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {paginatedItems.map((employer) => (
-                      <TableRow key={employer.id} className="border-[#F1F5F9]">
-                        <TableCell className="font-semibold text-[#0F1C33]">
-                          {employer.employerName}
+                      <TableRow
+                        key={employer.id}
+                        className="border-b border-[#E8EDF5] bg-white hover:bg-[#F8FAFC]"
+                      >
+                        <TableCell className="px-4 py-3.5 text-left text-base font-semibold text-[#111827]">
+                          <button
+                            type="button"
+                            onClick={() => setViewEmployer(employer)}
+                            className="text-left transition-colors hover:text-[#2563EB] hover:underline"
+                          >
+                            {employer.employerName}
+                          </button>
                         </TableCell>
-                        <TableCell>
-                          <span className="inline-flex rounded-full bg-[#E2E8FB] px-2.5 py-1 text-[13px] font-bold text-[#1E3A8A]">
-                            {employer.uen}
-                          </span>
+                        <TableCell className="px-4 py-3.5 text-left text-base text-[#475569]">
+                          {employer.uen || "—"}
                         </TableCell>
-                        <TableCell className="max-w-[240px] truncate text-[#64748B]">
-                          {employer.address}
+                        <TableCell className="max-w-[240px] truncate px-4 py-3.5 text-left text-base text-[#475569]">
+                          {employer.address || "—"}
                         </TableCell>
-                        <TableCell className="text-[#64748B]">
-                          {employer.signatoryName}
+                        <TableCell className="px-4 py-3.5 text-left text-base text-[#475569]">
+                          {employer.signatoryName || "—"}
                         </TableCell>
-                        <TableCell className="text-[#64748B]">
-                          {employer.designation}
+                        <TableCell className="px-4 py-3.5 text-left text-base text-[#475569]">
+                          {employer.designation || "—"}
                         </TableCell>
-                        <TableCell className="whitespace-nowrap text-[#64748B]">
+                        <TableCell className="whitespace-nowrap px-4 py-3.5 text-left text-base text-[#475569]">
                           {formatDisplayDate(employer.declarationDate)}
                         </TableCell>
-                        <TableCell className="w-px whitespace-nowrap">
-                          <div className="flex items-center justify-start gap-2">
+                        <TableCell className="w-px whitespace-nowrap px-4 py-3.5">
+                          <div className="flex items-center justify-start gap-0.5">
                             <button
                               type="button"
                               title="View employer"
+                              aria-label={`View ${employer.employerName}`}
                               onClick={() => setViewEmployer(employer)}
-                              className="flex h-[32px] w-[32px] items-center justify-center rounded-lg bg-[#E2E8FB] text-[#5B6B94] transition-colors hover:bg-[#D6DFF8] active:scale-95"
+                              className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#64748B] shadow-none hover:text-[#0F172A]"
                             >
-                              <Eye className="h-4 w-4" />
+                              <Eye className="h-4 w-4" strokeWidth={1.8} />
                             </button>
                             <button
                               type="button"
                               title="Edit employer"
+                              aria-label={`Edit ${employer.employerName}`}
                               onClick={() => openEdit(employer)}
-                              className="flex h-[32px] w-[32px] items-center justify-center rounded-lg bg-[#E2E8FB] text-[#2B6FE6] transition-colors hover:bg-[#D6DFF8] active:scale-95"
+                              className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#2B7BE8] shadow-none hover:text-[#1D4ED8]"
                             >
-                              <Edit2 className="h-4 w-4" />
+                              <Edit2 className="h-4 w-4" strokeWidth={1.8} />
                             </button>
                             <button
                               type="button"
                               title="Delete employer"
+                              aria-label={`Delete ${employer.employerName}`}
                               onClick={() => deleteMutation.mutate(employer.id)}
-                              className="flex h-[32px] w-[32px] items-center justify-center rounded-lg bg-[#FEE2E2] text-[#DC2626] transition-colors hover:bg-[#FECACA] active:scale-95"
+                              className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#DC2626] shadow-none hover:text-[#B91C1C]"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-4 w-4" strokeWidth={1.8} />
                             </button>
                           </div>
                         </TableCell>
@@ -612,7 +667,12 @@ export default function Ir8aEmployersPage() {
                 action={
                   !searchTerm ? (
                     <Button
-                      className="bg-[#1E3A8A] text-white shadow-sm hover:bg-[#1E3A8A]/90"
+                      className="border-0 text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+                      style={{
+                        backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                        backgroundColor: "#2B7BE8",
+                        borderColor: "transparent",
+                      }}
                       onClick={openForm}
                     >
                       <Plus className="mr-2 h-4 w-4" /> Add Employer

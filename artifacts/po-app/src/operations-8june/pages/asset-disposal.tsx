@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Asset } from "@shared/schema";
 import { useAuth } from "@/contexts/auth-context";
 import { useToast } from "@/hooks/use-toast";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -19,8 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { DatePicker } from "@/operations-8june/components/ui/date-picker";
 import {
-  Trash2, Package, FileText, TrendingDown, TrendingUp, CheckCircle2, X, Info, Loader2,
-  Pencil, List, Save, Calculator, Clock, Check,
+  Package, Pencil, List, Calculator, Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
@@ -237,7 +235,7 @@ export default function AssetDisposalPage() {
     <div className="space-y-5 animate-in fade-in duration-300 pb-16">
       {/* Page header */}
       <div className="flex flex-wrap items-center justify-between gap-4 py-1">
-        <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
+        <h1 className="text-[32px] font-bold leading-tight tracking-tight text-[#1E3A8A]">
           Fixed Asset Disposal
         </h1>
         <Select
@@ -515,32 +513,27 @@ export default function AssetDisposalPage() {
         </section>
       </div>
 
-      {/* Action Buttons */}
-      <div className="flex items-center justify-end gap-3 pt-2">
-        <Button
+      {/* Action Buttons — match Employees Create form Cancel / Save */}
+      <div className="flex w-full items-center justify-end gap-3 pt-2">
+        <button
           type="button"
-          variant="outline"
-          className="rounded-[12px] border border-[#DCE4F2] bg-white text-[#334155] hover:bg-[#F8FAFC] h-11 px-6 font-semibold shadow-none flex items-center gap-2"
           onClick={() => setLocation("/assets")}
+          className="h-11 rounded-xl border-2 border-[#CBD5E1] bg-white px-6 text-base font-semibold text-[#334155] shadow-sm transition-colors hover:border-[#94A3B8] hover:bg-[#F8FAFC]"
         >
-          <X className="h-4 w-4" />
           Cancel
-        </Button>
-        <Button
+        </button>
+        <button
           type="button"
-          className="rounded-[12px] bg-[#1E56C9] hover:bg-[#1A4BB0] text-white h-11 px-6 font-semibold shadow-md flex items-center justify-center min-w-[100px]"
           disabled={!selected || postMutation.isPending}
           onClick={() => postMutation.mutate()}
+          className="h-11 min-w-[100px] rounded-xl border-0 px-6 text-base font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] transition-opacity hover:opacity-95 disabled:opacity-50"
+          style={{
+            backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+            backgroundColor: "#2B7BE8",
+          }}
         >
-          {postMutation.isPending ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              Saving...
-            </>
-          ) : (
-            "Save"
-          )}
-        </Button>
+          {postMutation.isPending ? "Saving..." : "Save"}
+        </button>
       </div>
     </div>
   );

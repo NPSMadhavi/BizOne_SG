@@ -851,9 +851,14 @@ function OrgModal({
           </Button>
           <Button
             type="button"
-            className="h-10 rounded-xl bg-[#3B82F6] px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(59,130,246,0.35)] hover:bg-[#2563EB]"
+            className="h-10 rounded-xl border-0 px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+            style={{
+              backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+              backgroundColor: "#2B7BE8",
+              borderColor: "transparent",
+            }}
             onClick={submit}
-            disabled={saving || !name.trim()}
+            disabled={saving}
           >
             {saving ? "Saving…" : "Save"}
           </Button>
@@ -989,7 +994,12 @@ function ChooseExistingCustomerModal({
           </Button>
           <Button
             type="button"
-            className="h-10 rounded-xl bg-[#3B82F6] px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(59,130,246,0.35)] hover:bg-[#2563EB]"
+            className="h-10 rounded-xl border-0 px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+            style={{
+              backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+              backgroundColor: "#2B7BE8",
+              borderColor: "transparent",
+            }}
             disabled={!selected || selectedAlreadySetup || saving}
             onClick={() => selected && onUse(selected)}
           >
@@ -1114,9 +1124,14 @@ function SiteModal({
           </Button>
           <Button
             type="button"
-            className="h-10 rounded-xl bg-[#3B82F6] px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(59,130,246,0.35)] hover:bg-[#2563EB]"
+            className="h-10 rounded-xl border-0 px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+            style={{
+              backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+              backgroundColor: "#2B7BE8",
+              borderColor: "transparent",
+            }}
             onClick={submit}
-            disabled={saving || !name.trim()}
+            disabled={saving}
           >
             {saving ? "Saving…" : "Save"}
           </Button>
@@ -1200,9 +1215,14 @@ function LevelModal({
           </Button>
           <Button
             type="button"
-            className="h-10 rounded-xl bg-[#3B82F6] px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(59,130,246,0.35)] hover:bg-[#2563EB]"
+            className="h-10 rounded-xl border-0 px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+            style={{
+              backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+              backgroundColor: "#2B7BE8",
+              borderColor: "transparent",
+            }}
             onClick={submit}
-            disabled={saving || !name.trim()}
+            disabled={saving}
           >
             {saving ? "Saving…" : "Save"}
           </Button>

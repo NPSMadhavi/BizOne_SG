@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useVedaActions } from "@/hooks/useVedaActions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ManagementTableCard, ManagementTableContainer, ManagementEmptyState, ManagementPageHeader, ManagementToolbarRow } from "@/operations-8june/components/layout/ManagementPageUI";
+import { ManagementTableCard, ManagementTableContainer, ManagementEmptyState, ManagementPageHeader } from "@/operations-8june/components/layout/ManagementPageUI";
 import { usePagination } from "@/hooks/use-pagination";
 import { ListPagination } from "@/components/list-pagination";
 import { Button } from "@/components/ui/button";
@@ -81,13 +81,12 @@ import { PayrollPaymentRecordDialog } from "@/operations-8june/components/forms/
 import { useToast } from "@/hooks/use-toast";
 import { readReturnTo } from "@/lib/return-to";
 import { useAuth } from "@/contexts/auth-context";
+import { Input } from "@/components/ui/input";
 import {
   ArrowLeft,
   Plus,
   Users,
   DollarSign,
-  Calculator,
-  CreditCard,
   FileText,
   Edit,
   Eye,
@@ -95,6 +94,8 @@ import {
   Trash2,
   Printer,
   ChevronDown,
+  Search,
+  Wallet,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -251,7 +252,11 @@ function PayrollMonthTable({
             return (
               <tr
                 key={`${row.year}-${row.month}`}
-                className={cn("border-t border-[#E5E7EB]", onSelect && "cursor-pointer hover:bg-[#F8FAFC]", selected && "bg-[#EFF6FF]")}
+                className={cn(
+                  "border-t border-[#E5E7EB] bg-[#ECFDF5]",
+                  onSelect && "cursor-pointer hover:bg-[#D1FAE5]",
+                  selected && "bg-[#BBF7D0]",
+                )}
                 onClick={onSelect ? () => onSelect(row.month, row.year) : undefined}
               >
                 <td className="whitespace-nowrap px-3 py-2 font-medium text-[#111827]">{row.label}</td>
@@ -453,6 +458,9 @@ export default function PayrollPage() {
   const [forceDeleteId, setForceDeleteId] = useState<number | null>(null);
   const [showForceDeleteDialog, setShowForceDeleteDialog] = useState(false);
   const [paymentRecordOpen, setPaymentRecordOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
   const closePayslipViewer = () => {
     setPayslipViewerOpen(false);
@@ -570,6 +578,34 @@ export default function PayrollPage() {
     [configs, yearEmployeeIds],
   );
   const activeConfigs = useMemo(() => yearConfigs.filter((c) => c.isActive), [yearConfigs]);
+
+  const viewPayPeriodStart = dateFrom || payPeriodStart;
+  const viewPayPeriodEnd = dateTo || (dateFrom ? dateFrom : payPeriodEnd);
+
+  const filteredConfigs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const rangeFrom = dateFrom && dateTo && dateFrom > dateTo ? dateTo : dateFrom;
+    const rangeTo = dateFrom && dateTo && dateFrom > dateTo ? dateFrom : dateTo;
+    return yearConfigs.filter((config) => {
+      if (rangeFrom || rangeTo) {
+        const from = String(config.effectiveFrom || "").slice(0, 10);
+        const to = String(config.effectiveTo || "").slice(0, 10);
+        if (rangeTo && from && from > rangeTo) return false;
+        if (rangeFrom && to && to < rangeFrom) return false;
+        if (rangeFrom && !to && from && from > rangeFrom && rangeTo && from > rangeTo) return false;
+      }
+      if (!q) return true;
+      const employee = employees.find((e) => Number(e.id) === Number(config.employeeId));
+      return [
+        config.employeeName,
+        config.department,
+        config.designation,
+        employee?.employeeId,
+        String(config.employeeId),
+      ].some((value) => String(value ?? "").toLowerCase().includes(q));
+    });
+  }, [yearConfigs, searchTerm, dateFrom, dateTo, employees]);
+
   const uniquePayrollRecords = useMemo(() => {
     const rows = getUniquePayrollRecords(payrollRecords);
     if (!workingYear.active) return rows;
@@ -580,7 +616,11 @@ export default function PayrollPage() {
     });
   }, [payrollRecords, workingYear.active, workingYear.from, workingYear.to]);
 
-  const { page: configPage, setPage: setConfigPage, totalPages: configTotalPages, paginatedItems: paginatedConfigs } = usePagination(yearConfigs);
+  const { page: configPage, setPage: setConfigPage, totalPages: configTotalPages, paginatedItems: paginatedConfigs } = usePagination(filteredConfigs);
+
+  useEffect(() => {
+    setConfigPage(1);
+  }, [searchTerm, dateFrom, dateTo, setConfigPage]);
   const { page: recordPage, setPage: setRecordPage, totalPages: recordTotalPages, paginatedItems: paginatedRecords } = usePagination(uniquePayrollRecords);
 
   const recordCount = uniquePayrollRecords.length;
@@ -590,7 +630,7 @@ export default function PayrollPage() {
   const processedRowClass = "bg-[#E3F2FD] border-l-4 border-[#90CAF9]";
 
   const isConfigProcessed = (config: PayrollConfig) =>
-    isPayrollProcessedForPeriod(config.employeeId, payrollRecords, payPeriodStart, payPeriodEnd);
+    isPayrollProcessedForPeriod(config.employeeId, payrollRecords, viewPayPeriodStart, viewPayPeriodEnd);
 
   const configPreviews = useMemo(() => {
     const previews = new Map<number, ReturnType<typeof calculateSyncBridgePayrollPreview>>();
@@ -670,7 +710,7 @@ export default function PayrollPage() {
   });
 
   const toggleSelectAll = (checked: boolean) => {
-    setSelectedIds(checked ? configs.map((c) => c.id) : []);
+    setSelectedIds(checked ? filteredConfigs.map((c) => c.id) : []);
   };
 
   const toggleSelect = (id: number, checked: boolean) => {
@@ -1262,7 +1302,7 @@ export default function PayrollPage() {
   };
 
   const handleExport = (formatType: "excel" | "pdf") => {
-    if (!configs.length) {
+    if (!filteredConfigs.length) {
       toast({
         title: "Nothing to export",
         description: "There is no payroll data to export.",
@@ -1272,7 +1312,7 @@ export default function PayrollPage() {
     }
 
     try {
-      const rows = configs.map((config) => {
+      const rows = filteredConfigs.map((config) => {
         const preview = configPreviews.get(config.id);
         const employee = employees.find((e) => Number(e.id) === Number(config.employeeId));
         const monthlySalary = parseFloat(config.baseSalary) || 0;
@@ -1326,150 +1366,186 @@ export default function PayrollPage() {
       )}
       <ManagementPageHeader
         title="Payroll Management"
+        titleClassName="!text-[32px] leading-tight !text-[#1E3A8A]"
         action={
-          <div className="flex shrink-0 flex-nowrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Button
-              className="border border-[#E2E1FE] bg-[#E9E7FC] text-[#5539A1] hover:bg-[#DDD8FA] hover:border-[#D4D0FA] shadow-sm font-medium"
+              variant="outline"
+              className="h-10 gap-2 rounded-xl border-2 border-[#93C5FD] bg-[#EFF6FF] px-3.5 text-sm font-semibold text-[#1D4ED8] shadow-[0_2px_8px_rgba(43,123,232,0.18)] hover:bg-[#DBEAFE]"
               onClick={() => setPaymentRecordOpen(true)}
             >
-              <CreditCard className="mr-2 h-4 w-4" /> Payment Record
+              <Wallet className="h-4 w-4" /> Payment Record
             </Button>
-            <Button className={payrollPrimaryButtonClass} onClick={() => openConfigForm()}>
-              <Plus className="mr-2 h-4 w-4" /> Create Payroll
+            <Button
+              className="h-10 gap-2 rounded-xl border-0 px-4 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+              style={{
+                backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                backgroundColor: "#2B7BE8",
+                borderColor: "transparent",
+              }}
+              onClick={() => openConfigForm()}
+            >
+              <Plus className="h-4 w-4" /> Create Payroll
             </Button>
-            <Button className={payrollPrimaryButtonClass} onClick={() => setLocation("/payroll/process")}>
-              <Calculator className="mr-2 h-4 w-4" /> Process Payroll
+            <Button
+              className="h-10 rounded-xl border-0 px-4 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+              style={{
+                backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                backgroundColor: "#2B7BE8",
+                borderColor: "transparent",
+              }}
+              onClick={() => setLocation("/payroll/process")}
+            >
+              Process Payroll
             </Button>
           </div>
         }
       />
 
-      <div className="mb-6 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <button
-          type="button"
-          className="rounded-lg border border-[#E5E7EB] bg-white p-4 text-left transition-all hover:shadow-md"
-          onClick={() => setOpenDetail("employees")}
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium text-[#444651]">Total Employees</span>
-            <Users className="h-4 w-4 text-[#0D9488]" />
-          </div>
-          <div className="text-2xl font-bold text-[#111827]">
-            {configsLoading ? "—" : activeConfigs.length}
-          </div>
-          <p className="mt-1 text-xs text-[#6B7280]">Employees on active payroll</p>
-        </button>
-        <button
-          type="button"
-          className="rounded-lg border border-[#E5E7EB] bg-white p-4 text-left transition-all hover:shadow-md"
-          onClick={() => setOpenDetail("gross")}
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium text-[#444651]">Total Gross Pay</span>
-            <DollarSign className="h-4 w-4 text-[#0D9488]" />
-          </div>
-          <div className="text-2xl font-bold text-[#111827]">
-            {recordsLoading ? "—" : formatCurrency(yearGross)}
-          </div>
-          <p className="mt-1 text-xs text-[#6B7280]">
-            {recordCount} records · Before deductions
-          </p>
-        </button>
-        <button
-          type="button"
-          className="rounded-lg border border-[#E5E7EB] bg-white p-4 text-left transition-all hover:shadow-md"
-          onClick={() => setOpenDetail("net")}
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium text-[#444651]">Total Net Pay</span>
-            <DollarSign className="h-4 w-4 text-[#0D9488]" />
-          </div>
-          <div className="text-2xl font-bold text-[#111827]">
-            {recordsLoading ? "—" : formatCurrency(yearNet)}
-          </div>
-          <p className="mt-1 text-xs text-[#6B7280]">
-            {recordCount} records · After deductions
-          </p>
-        </button>
-        <button
-          type="button"
-          className="rounded-lg border border-[#E5E7EB] bg-white p-4 text-left transition-all hover:shadow-md"
-          onClick={() => setOpenDetail("records")}
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium text-[#444651]">No. of Payroll Records</span>
-            <FileText className="h-4 w-4 text-[#F97316]" />
-          </div>
-          <div className="text-2xl font-bold text-[#111827]">
-            {recordsLoading ? "—" : recordCount}
-          </div>
-          <p className="mt-1 text-xs text-[#6B7280]">Total processed payroll records</p>
-        </button>
+      <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          {
+            key: "employees" as const,
+            label: "Total Employees",
+            value: configsLoading ? "—" : String(activeConfigs.length),
+            hint: "Employees on active payroll",
+            icon: Users,
+            iconWrap: "bg-[#E8F1FF]",
+            iconColor: "text-[#2563EB]",
+          },
+          {
+            key: "gross" as const,
+            label: "Total Gross Pay",
+            value: recordsLoading ? "—" : formatCurrency(yearGross),
+            hint: `${recordCount} records · Before deductions`,
+            icon: DollarSign,
+            iconWrap: "bg-[#E7F8EF]",
+            iconColor: "text-[#16A34A]",
+          },
+          {
+            key: "net" as const,
+            label: "Total Net Pay",
+            value: recordsLoading ? "—" : formatCurrency(yearNet),
+            hint: `${recordCount} records · After deductions`,
+            icon: DollarSign,
+            iconWrap: "bg-[#FFF4E5]",
+            iconColor: "text-[#EA580C]",
+          },
+          {
+            key: "records" as const,
+            label: "No. of Payroll Records",
+            value: recordsLoading ? "—" : String(recordCount),
+            hint: "Total processed payroll records",
+            icon: FileText,
+            iconWrap: "bg-[#F3E8FF]",
+            iconColor: "text-[#9333EA]",
+          },
+        ].map((stat) => (
+          <button
+            key={stat.key}
+            type="button"
+            onClick={() => setOpenDetail(stat.key)}
+            className="rounded-2xl border border-[#E8EEF5] bg-white px-5 py-4 text-left shadow-[0_2px_10px_rgba(15,23,42,0.04)] transition-all hover:border-[#BFDBFE]"
+          >
+            <div className="flex items-start gap-3.5">
+              <span className={cn("mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full", stat.iconWrap)}>
+                <stat.icon className={cn("h-5 w-5", stat.iconColor)} strokeWidth={2} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[13px] font-semibold text-[#64748B]">{stat.label}</p>
+                <p className="mt-1 text-[24px] font-bold leading-none tracking-tight text-[#0F172A]">{stat.value}</p>
+                <p className="mt-1.5 text-xs text-[#94A3B8]">{stat.hint}</p>
+              </div>
+            </div>
+          </button>
+        ))}
       </div>
 
-      <ManagementToolbarRow className="justify-between">
-        <h3 className="text-lg font-semibold text-[#111827]">Employee Payroll</h3>
-        <div className="flex gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                className="border-[#E5E7EB]"
-                disabled={isPayslipDownloading || isPayslipViewing}
-              >
-                <Printer className="mr-2 h-4 w-4" /> Print
-                <ChevronDown className="ml-2 h-4 w-4 opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                disabled={isPayslipDownloading}
-                onClick={() => void handleBulkPrint()}
-              >
-                Bulk print
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={isPayslipViewing || isPayslipDownloading}
-                onClick={() => void handleIndividualPrint()}
-              >
-                Individual print
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                className="h-9 gap-2 border-[#E5E7EB] bg-white px-3 text-sm text-[#374151] hover:bg-[#F9FAFB] shadow-sm"
-                disabled={configs.length === 0}
-              >
-                <Download className="h-4 w-4" />
-                Export
-                <ChevronDown className="h-4 w-4 opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-[var(--radix-dropdown-menu-trigger-width)] !min-w-[var(--radix-dropdown-menu-trigger-width)] p-0.5">
-              <DropdownMenuItem
-                onClick={() => handleExport("excel")}
-                className="cursor-pointer px-2.5 py-1 text-sm"
-              >
-                Excel
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => handleExport("pdf")}
-                className="cursor-pointer px-2.5 py-1 text-sm"
-              >
-                PDF
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </ManagementToolbarRow>
-
       <ManagementTableCard pagination={{ page: configPage, totalPages: configTotalPages, onPageChange: setConfigPage }}>
+        <div className="flex flex-col gap-3 border-b border-[#E8EDF5] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="relative w-full min-w-[240px] max-w-md">
+            <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+            <Input
+              placeholder="Search by employee, department or ID..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="h-10 w-full rounded-xl border border-[#E5E7EB] bg-white pl-10 pr-3 text-sm text-gray-700 shadow-none outline-none transition-all duration-200 focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-[160px]">
+              <StringDatePicker
+                value={dateFrom}
+                onChange={(value) => setDateFrom(value || "")}
+                placeholder="Date From"
+              />
+            </div>
+            <div className="w-[160px]">
+              <StringDatePicker
+                value={dateTo}
+                onChange={(value) => setDateTo(value || "")}
+                placeholder="Date To"
+              />
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="h-10 gap-2 rounded-xl border-[#E5E7EB] bg-white px-3 text-sm font-semibold text-[#374151] hover:bg-[#F9FAFB]"
+                  disabled={isPayslipDownloading || isPayslipViewing}
+                >
+                  <Printer className="h-4 w-4" /> Print
+                  <ChevronDown className="h-4 w-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={isPayslipDownloading}
+                  onClick={() => void handleBulkPrint()}
+                >
+                  Bulk print
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={isPayslipViewing || isPayslipDownloading}
+                  onClick={() => void handleIndividualPrint()}
+                >
+                  Individual print
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="h-10 gap-2 rounded-xl border-[#E5E7EB] bg-white px-3 text-sm font-semibold text-[#374151] hover:bg-[#F9FAFB]"
+                  disabled={filteredConfigs.length === 0}
+                >
+                  <Download className="h-4 w-4" />
+                  Export
+                  <ChevronDown className="h-4 w-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-[var(--radix-dropdown-menu-trigger-width)] !min-w-[var(--radix-dropdown-menu-trigger-width)] p-0.5">
+                <DropdownMenuItem
+                  onClick={() => handleExport("excel")}
+                  className="cursor-pointer px-2.5 py-1 text-sm"
+                >
+                  Excel
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => handleExport("pdf")}
+                  className="cursor-pointer px-2.5 py-1 text-sm"
+                >
+                  PDF
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
         {configsLoading ? (
           <p className="py-16 text-center text-sm text-[#6B7280]">Loading...</p>
-        ) : configs.length === 0 ? (
+        ) : yearConfigs.length === 0 ? (
           <ManagementEmptyState
             title="No payroll set up"
             description="Set up payroll for your employees to start processing payroll."
@@ -1479,29 +1555,46 @@ export default function PayrollPage() {
               </Button>
             }
           />
+        ) : filteredConfigs.length === 0 ? (
+          <ManagementEmptyState
+            title="No results found"
+            description="Try adjusting your search or date range."
+          />
         ) : (
           <ManagementTableContainer>
-            <Table>
+            <Table className="w-full border-collapse">
               <TableHeader>
-                <TableRow className="bg-[#EFF6FF] hover:bg-[#EFF6FF]">
-                  <TableHead className="w-10">
+                <TableRow className="border-0 hover:bg-transparent">
+                  <TableHead className="h-12 w-10 border-0 bg-[#E8F0FE] px-4 text-left text-sm font-semibold text-[#1E3A8A] rounded-l-xl">
                     <Checkbox
-                      checked={selectedIds.length === configs.length && configs.length > 0}
+                      checked={selectedIds.length === filteredConfigs.length && filteredConfigs.length > 0}
                       onCheckedChange={(checked) => toggleSelectAll(Boolean(checked))}
                     />
                   </TableHead>
-                  <TableHead>Employee</TableHead>
-                  <TableHead>Department</TableHead>
-                  <TableHead>Designation</TableHead>
-                  <TableHead>Payroll Period</TableHead>
-                  <TableHead>Basic Salary</TableHead>
-                  <TableHead>Annual Salary</TableHead>
-                  <TableHead>CPF Rate (Employee)</TableHead>
-                  <TableHead>CPF Amount (Employee)</TableHead>
-                  <TableHead>CPF Rate (Employer)</TableHead>
-                  <TableHead>CPF Amount (Employer)</TableHead>
-                  <TableHead>Payslip</TableHead>
-                  <TableHead className="w-px text-left">Actions</TableHead>
+                  {[
+                    "Employee",
+                    "Department",
+                    "Designation",
+                    "Payroll Period",
+                    "Basic Salary",
+                    "Annual Salary",
+                    "CPF (Emp) [%]",
+                    "CPF Amount (Emp) [$]",
+                    "CPF (Er) [%]",
+                    "CPF Amount (Er) [$]",
+                    "Payslip",
+                    "Actions",
+                  ].map((label, index, arr) => (
+                    <TableHead
+                      key={label}
+                      className={cn(
+                        "h-12 border-0 bg-[#E8F0FE] px-4 text-left text-sm font-semibold text-[#1E3A8A]",
+                        index === arr.length - 1 && "rounded-r-xl w-px",
+                      )}
+                    >
+                      {label}
+                    </TableHead>
+                  ))}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1515,12 +1608,12 @@ export default function PayrollPage() {
                     <TableRow
                       key={config.id}
                       className={cn(
-                        "cursor-pointer transition-colors hover:bg-[#F8FAFC]",
+                        "cursor-pointer border-b border-[#E8EDF5] bg-white transition-colors hover:bg-[#F8FAFC]",
                         processed ? `${processedRowClass} hover:bg-[#BBDEFB]/60` : undefined
                       )}
                       onClick={() => openConfigForm(config)}
                     >
-                      <TableCell onClick={(e) => e.stopPropagation()}>
+                      <TableCell className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           checked={selectedIds.includes(config.id)}
                           onCheckedChange={(checked) =>
@@ -1528,36 +1621,38 @@ export default function PayrollPage() {
                           }
                         />
                       </TableCell>
-                      <TableCell className="font-medium text-[#111827]">
-                        <div>{config.employeeName}</div>
-                        <div className="text-sm text-[#6B7280]">
-                          ID: {employee?.employeeId || config.employeeId}
+                      <TableCell className="px-4 py-3.5">
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-[#0F172A]">{config.employeeName}</div>
+                          <div className="truncate text-xs text-[#94A3B8]">
+                            ID: {employee?.employeeId || config.employeeId}
+                          </div>
                         </div>
                       </TableCell>
-                      <TableCell className="text-[#444651]">{config.department}</TableCell>
-                      <TableCell className="text-[#444651]">{config.designation}</TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">{config.department || "—"}</TableCell>
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">{config.designation || "—"}</TableCell>
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {formatPeriod(config.payrollPeriod)}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {formatCurrency(monthlySalary)}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {formatCurrency(monthlySalary * 12)}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {preview ? `${preview.employeeRate.toFixed(2)}%` : "—"}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {preview ? formatCurrency(preview.employeeCpf) : "—"}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {preview ? `${preview.employerRate.toFixed(2)}%` : "—"}
                       </TableCell>
-                      <TableCell className="text-[#444651]">
+                      <TableCell className="px-4 py-3.5 text-sm text-[#475569]">
                         {preview ? formatCurrency(preview.employerCpf) : "—"}
                       </TableCell>
-                      <TableCell onClick={(e) => e.stopPropagation()}>
+                      <TableCell className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           title={
@@ -1567,37 +1662,37 @@ export default function PayrollPage() {
                           }
                           disabled={!canDownloadPayslip || isBatchProcessing || isPayslipDownloading}
                           onClick={() => handlePayslipButtonClick(config)}
-                          className="flex h-8 w-8 items-center justify-center rounded-full bg-[#CCFBF1] text-[#0D9488] transition-colors hover:bg-[#99F6E4] disabled:pointer-events-none disabled:opacity-40"
+                          className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#16A34A] shadow-none hover:text-[#15803D] disabled:pointer-events-none disabled:opacity-40"
                         >
-                          <Download className="h-4 w-4" />
+                          <Download className="h-4 w-4" strokeWidth={1.8} />
                         </button>
                       </TableCell>
-                      <TableCell className="w-px whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex gap-1">
+                      <TableCell className="w-px whitespace-nowrap px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-start gap-0.5">
                           <button
                             type="button"
                             title="Edit payroll"
                             onClick={() => openConfigForm(config)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-600 transition-colors hover:bg-gray-200"
+                            className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#2563EB] shadow-none hover:text-[#1D4ED8]"
                           >
-                            <Edit className="h-4 w-4" />
+                            <Edit className="h-4 w-4" strokeWidth={1.8} />
                           </button>
                           <button
                             type="button"
                             title="View payroll"
                             onClick={() => openConfigDetails(config)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-600 transition-colors hover:bg-gray-200"
+                            className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#2563EB] shadow-none hover:text-[#1D4ED8]"
                           >
-                            <Eye className="h-4 w-4" />
+                            <Eye className="h-4 w-4" strokeWidth={1.8} />
                           </button>
                           <button
                             type="button"
                             title="Delete payroll"
                             disabled={deleteMutation.isPending}
                             onClick={() => deleteMutation.mutate(config.id)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-red-50 text-red-600 transition-colors hover:bg-red-100 disabled:opacity-50"
+                            className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#DC2626] shadow-none hover:text-[#B91C1C] disabled:opacity-50"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="h-4 w-4" strokeWidth={1.8} />
                           </button>
                         </div>
                       </TableCell>
@@ -1661,12 +1756,18 @@ export default function PayrollPage() {
           const preview = configPreviews.get(config.id);
           const monthlySalary = parseFloat(config.baseSalary) || 0;
           return {
+            configId: config.id,
             employeeId: Number(config.employeeId),
+            employeeName: config.employeeName,
+            department: config.department,
+            designation: config.designation,
             baseSalary: monthlySalary,
             netPay: preview?.netPay ?? monthlySalary,
             employeeCpf: preview?.employeeCpf ?? 0,
             employerCpf: preview?.employerCpf ?? 0,
             totalCpf: preview?.totalCpf ?? (preview?.employeeCpf ?? 0),
+            allowances: (config.allowances || {}) as Record<string, number>,
+            deductions: (config.deductions || {}) as Record<string, number>,
           };
         })}
       />

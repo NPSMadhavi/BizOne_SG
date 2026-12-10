@@ -341,14 +341,15 @@ export function BankAccountField({
   selectedBankAccount,
   onBankAccountChange,
   paymentMethods,
-}: BankAccountFieldProps) {
+  className,
+}: BankAccountFieldProps & { className?: string }) {
   const isBankTransfer =
     paymentMethod === "bank_transfer" ||
     paymentMethod === "Bank Transfer" ||
     paymentMethod?.toLowerCase().includes("bank");
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+    <div className={className ?? "grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0"}>
       <div className="space-y-1.5">
         <Label>Payment Method</Label>
         <Select value={paymentMethod} onValueChange={onPaymentMethodChange}>

@@ -55,7 +55,7 @@ import {
   Info,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formFieldBoxClass, formFieldGrid2Class } from "@/lib/form-ui";
+import { formFieldBoxClass } from "@/lib/form-ui";
 import {
   TooltipProvider,
   Tooltip,
@@ -77,6 +77,11 @@ import {
   DialogHeader as TypeDialogHeader,
   DialogTitle as TypeDialogTitle,
 } from "@/components/ui/dialog";
+
+const formLabelClass = "text-base font-semibold text-[#334155]";
+const fieldLabelClass = cn("flex h-6 items-center gap-1.5", formLabelClass);
+const fieldItemClass = "flex flex-col gap-2 space-y-0";
+const licenseFieldGridClass = "grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-4";
 
 const LICENSE_TYPE_STORAGE_KEY = "license-custom-types-v1";
 
@@ -451,14 +456,14 @@ export default function LicenseForm({
             >
               <section className="space-y-4">
                 <ModalSectionHeader title="License Information" />
-                <div className={formFieldGrid2Class}>
+                <div className={licenseFieldGridClass}>
                           {/* Name */}
                           <FormField
                             control={form.control}
                             name="name"
                             render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>
+                              <FormItem className={fieldItemClass}>
+                                <FormLabel className={fieldLabelClass}>
                                   License Name <span className="text-[#DC2626]">*</span>
                                 </FormLabel>
                                 <FormControl>
@@ -478,8 +483,8 @@ export default function LicenseForm({
                             control={form.control}
                             name="type"
                             render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>
+                              <FormItem className={fieldItemClass}>
+                                <FormLabel className={fieldLabelClass}>
                                   License Type <span className="text-[#DC2626]">*</span>
                                 </FormLabel>
                                 <Select
@@ -519,86 +524,92 @@ export default function LicenseForm({
                             )}
                           />
 
-                          {/* Have License Key Toggle */}
-                          <div className="flex min-h-10 flex-col justify-center">
-                            <div className="flex items-center gap-3">
-                              <Label className="text-sm font-medium text-[#111827]">Have License Key</Label>
-                              <Switch
-                                checked={hasLicenseKey}
-                                onCheckedChange={(checked) => {
-                                  setHasLicenseKey(checked);
-                                }}
-                                data-testid="toggle-license-key"
-                              />
+                          {/* Toggle + License Key sit tightly side-by-side */}
+                          <div
+                            className={cn(
+                              "flex flex-wrap items-start gap-x-3 gap-y-2",
+                              hasLicenseKey ? "sm:col-span-2" : undefined,
+                            )}
+                          >
+                            <div className={cn(fieldItemClass, "shrink-0")}>
+                              <Label className={fieldLabelClass}>Have License Key</Label>
+                              <div className="flex h-11 items-center gap-2">
+                                <Switch
+                                  checked={hasLicenseKey}
+                                  onCheckedChange={(checked) => {
+                                    setHasLicenseKey(checked);
+                                  }}
+                                  data-testid="toggle-license-key"
+                                />
+                                <span className="whitespace-nowrap text-sm text-[#64748B]">
+                                  {hasLicenseKey ? "Enabled" : "Disabled"}
+                                </span>
+                              </div>
                             </div>
-                            <p className="mt-1 text-xs text-[#6B7280]">
-                              Enable if this license has a product key
-                            </p>
-                          </div>
 
-                          {/* License Key - Conditional */}
-                          {hasLicenseKey && (
-                            <FormField
-                              control={form.control}
-                              name="licenseKey"
-                              render={({ field }) => (
-                                <FormItem>
-                                  <FormLabel>
-                                    License Key <span className="text-[#DC2626]">*</span>
-                                  </FormLabel>
-                                  <FormControl>
-                                    <div className="relative flex w-full items-center">
-                                      <Input
-                                        {...field}
-                                        type="text"
-                                        name="license_key_value"
-                                        inputMode="numeric"
-                                        autoComplete="nope"
-                                        placeholder=""
-                                        maxLength={19}
-                                        value={field.value || ""}
-                                        className={`w-full pr-10 font-mono text-sm ${showLicenseKey ? "" : "[-webkit-text-security:disc]"}`}
-                                        onChange={(e) => {
-                                          const digits = e.target.value.replace(/\D/g, "").slice(0, 16);
-                                          const value = digits.length > 4
-                                            ? digits.match(/.{1,4}/g)?.join("-") || digits
-                                            : digits;
-                                          field.onChange(value);
-                                        }}
-                                      />
-                                      <button
-                                        type="button"
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus:outline-none"
-                                        onClick={() => setShowLicenseKey(!showLicenseKey)}
-                                      >
-                                        {showLicenseKey ? (
-                                          <EyeOff className="h-4 w-4" />
-                                        ) : (
-                                          <Eye className="h-4 w-4" />
-                                        )}
-                                      </button>
-                                    </div>
-                                  </FormControl>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                          )}
+                            {hasLicenseKey ? (
+                              <FormField
+                                control={form.control}
+                                name="licenseKey"
+                                render={({ field }) => (
+                                  <FormItem className={cn(fieldItemClass, "min-w-[220px] flex-1")}>
+                                    <FormLabel className={fieldLabelClass}>
+                                      License Key <span className="text-[#DC2626]">*</span>
+                                    </FormLabel>
+                                    <FormControl>
+                                      <div className="relative flex w-full items-center">
+                                        <Input
+                                          {...field}
+                                          type="text"
+                                          name="license_key_value"
+                                          inputMode="numeric"
+                                          autoComplete="nope"
+                                          placeholder=""
+                                          maxLength={19}
+                                          value={field.value || ""}
+                                          className={`h-11 w-full pr-10 font-mono text-sm ${showLicenseKey ? "" : "[-webkit-text-security:disc]"}`}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/\D/g, "").slice(0, 16);
+                                            const value = digits.length > 4
+                                              ? digits.match(/.{1,4}/g)?.join("-") || digits
+                                              : digits;
+                                            field.onChange(value);
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus:outline-none"
+                                          onClick={() => setShowLicenseKey(!showLicenseKey)}
+                                        >
+                                          {showLicenseKey ? (
+                                            <EyeOff className="h-4 w-4" />
+                                          ) : (
+                                            <Eye className="h-4 w-4" />
+                                          )}
+                                        </button>
+                                      </div>
+                                    </FormControl>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+                            ) : null}
+                          </div>
 
                 </div>
               </section>
 
               <section className="space-y-4">
                 <ModalSectionHeader title="Purchase Details" />
-                <div className={formFieldGrid2Class}>
+                <div className={licenseFieldGridClass}>
 
                           {/* Cost */}
                           <FormField
                             control={form.control}
                             name="cost"
                             render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>Purchase Value ($)</FormLabel>
+                              <FormItem className={fieldItemClass}>
+                                <FormLabel className={fieldLabelClass}>Purchase Value ($)</FormLabel>
                                 <FormControl>
                                   <Input
                                     type="text"
@@ -626,8 +637,8 @@ export default function LicenseForm({
                             control={form.control}
                             name="purchaseDate"
                             render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>Purchase Date</FormLabel>
+                              <FormItem className={fieldItemClass}>
+                                <FormLabel className={fieldLabelClass}>Purchase Date</FormLabel>
                                 <FormControl>
                                   <SyncBridgeDatePicker
                                     value={field.value ? String(field.value).split('T')[0] : ""}
@@ -641,7 +652,7 @@ export default function LicenseForm({
                             )}
                           />
 
-                          {/* Expiry Date */}
+                          {/* Expiry Date — same row as Purchase Date */}
                           <FormField
                             control={form.control}
                             name="expiryDate"
@@ -656,14 +667,14 @@ export default function LicenseForm({
                                 : null;
                               
                               return (
-                                <FormItem>
-                                  <FormLabel className="flex items-center gap-2">
+                                <FormItem className={fieldItemClass}>
+                                  <FormLabel className={fieldLabelClass}>
                                     Expiry Date
-                                    {isExpiredLicense && (
-                                      <span className="rounded-full bg-red-100 px-2 py-1 text-xs font-medium text-red-700">
+                                    {isExpiredLicense ? (
+                                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-700">
                                         Expired
                                       </span>
-                                    )}
+                                    ) : null}
                                   </FormLabel>
                                   <FormControl>
                                     <SyncBridgeDatePicker
@@ -684,14 +695,14 @@ export default function LicenseForm({
                             control={form.control}
                             name="status"
                             render={({ field }) => (
-                              <FormItem>
-                                <FormLabel className="text-sm font-medium text-[#111827]">Status</FormLabel>
+                              <FormItem className={fieldItemClass}>
+                                <FormLabel className={fieldLabelClass}>Status</FormLabel>
                                 <Select
                                   onValueChange={field.onChange}
                                   defaultValue={field.value || "active"}
                                 >
                                   <FormControl>
-                                    <SelectTrigger className="w-full">
+                                    <SelectTrigger className="h-11 w-full">
                                       <SelectValue placeholder="" />
                                     </SelectTrigger>
                                   </FormControl>
@@ -727,13 +738,115 @@ export default function LicenseForm({
                             )}
                           />
 
+                      {/* Vendor + Renewal Cycle stay adjacent on the same row */}
+                      <FormField
+                        control={form.control}
+                        name="vendorId"
+                        render={({ field }) => (
+                          <FormItem className={fieldItemClass}>
+                            <FormLabel className={fieldLabelClass}>Vendor</FormLabel>
+                              <Select
+                                onValueChange={(value) => field.onChange(value === "none" ? null : parseInt(value))}
+                                value={field.value != null ? field.value.toString() : undefined}
+                              >
+                                <FormControl>
+                                  <SelectTrigger className="h-11 w-full">
+                                    <SelectValue placeholder="vendor name" />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <div
+                                    className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium text-primary hover:bg-accent"
+                                    onClick={(event) => {
+                                      event.preventDefault();
+                                      setIsVendorFormOpen(true);
+                                    }}
+                                  >
+                                    <Plus className="h-4 w-4" />
+                                    Create New Vendor
+                                  </div>
+                                  <div className="my-1 border-t" />
+                                  <SelectItem value="none">
+                                    <span className="text-gray-500">No vendor</span>
+                                  </SelectItem>
+                                  {Array.isArray(vendors) && vendors.map((vendor: any) => (
+                                    <SelectItem key={vendor.id} value={vendor.id.toString()}>
+                                      {vendor.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="renewalCycle"
+                        render={({ field }) => (
+                          <FormItem className={fieldItemClass}>
+                            <FormLabel className={fieldLabelClass}>
+                              Renewal Cycle
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button type="button" className="text-[#9CA3AF] hover:text-[#6B7280]">
+                                    <Info className="h-3.5 w-3.5" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  How often this license renews
+                                </TooltipContent>
+                              </Tooltip>
+                            </FormLabel>
+                            <Select
+                              onValueChange={field.onChange}
+                              value={field.value || "none"}
+                            >
+                              <FormControl>
+                                <SelectTrigger className="h-11 w-full">
+                                  <SelectValue placeholder="" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="none">
+                                  <div className="flex items-center gap-2">
+                                    <Clock className="h-4 w-4 text-[#9CA3AF]" />
+                                    One-time
+                                  </div>
+                                </SelectItem>
+                                <SelectItem value="monthly">
+                                  <div className="flex items-center gap-2">
+                                    <Calendar className="h-4 w-4 text-emerald-600" />
+                                    Monthly
+                                  </div>
+                                </SelectItem>
+                                <SelectItem value="yearly">
+                                  <div className="flex items-center gap-2">
+                                    <Calendar className="h-4 w-4 text-orange-500" />
+                                    Yearly
+                                  </div>
+                                </SelectItem>
+                                <SelectItem value="custom">
+                                  <div className="flex items-center gap-2">
+                                    <Settings className="h-4 w-4 text-violet-600" />
+                                    Custom
+                                  </div>
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
                         {/* Asset Licenses - Searchable */}
                         <FormField
                           control={form.control}
                           name="assetId"
                           render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>Asset Licenses</FormLabel>
+                            <FormItem className={fieldItemClass}>
+                              <FormLabel className={fieldLabelClass}>Asset Licenses</FormLabel>
                               <Popover open={assetSearchOpen} onOpenChange={setAssetSearchOpen}>
                                 <PopoverTrigger asChild>
                                   <FormControl>
@@ -743,7 +856,7 @@ export default function LicenseForm({
                                       aria-expanded={assetSearchOpen}
                                       className={cn(
                                         formFieldBoxClass,
-                                        "w-full justify-between px-3 font-normal hover:bg-[#F8FAFC]",
+                                        "h-11 w-full justify-between rounded-xl px-3 font-normal hover:bg-[#F8FAFC]",
                                       )}
                                     >
                                       <span className="truncate">
@@ -814,180 +927,75 @@ export default function LicenseForm({
                           )}
                         />
 
-                      {/* Vendor */}
-                      <FormField
-                        control={form.control}
-                        name="vendorId"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Vendor</FormLabel>
-                              <Select
-                                onValueChange={(value) => field.onChange(value === "none" ? null : parseInt(value))}
-                                value={field.value != null ? field.value.toString() : undefined}
-                              >
-                                <FormControl>
-                                  <SelectTrigger className="w-full">
-                                    <SelectValue placeholder="vendor name" />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  <div
-                                    className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium text-primary hover:bg-accent"
-                                    onClick={(event) => {
-                                      event.preventDefault();
-                                      setIsVendorFormOpen(true);
-                                    }}
-                                  >
-                                    <Plus className="h-4 w-4" />
-                                    Create New Vendor
-                                  </div>
-                                  <div className="my-1 border-t" />
-                                  <SelectItem value="none">
-                                    <span className="text-gray-500">No vendor</span>
-                                  </SelectItem>
-                                  {Array.isArray(vendors) && vendors.map((vendor: any) => (
-                                    <SelectItem key={vendor.id} value={vendor.id.toString()}>
-                                      {vendor.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      {/* Renewal Cycle */}
-                      <div className="space-y-3">
-                        <FormField
-                          control={form.control}
-                          name="renewalCycle"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="inline-flex items-center gap-1.5">
-                                Renewal Cycle
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <button type="button" className="text-[#9CA3AF] hover:text-[#6B7280]">
-                                      <Info className="h-3.5 w-3.5" />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    How often this license renews
-                                  </TooltipContent>
-                                </Tooltip>
-                              </FormLabel>
-                              <Select
-                                onValueChange={field.onChange}
-                                value={field.value || "none"}
-                              >
-                                <FormControl>
-                                  <SelectTrigger className="w-full">
-                                    <SelectValue placeholder="" />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  <SelectItem value="none">
-                                    <div className="flex items-center gap-2">
-                                      <Clock className="h-4 w-4 text-[#9CA3AF]" />
-                                      One-time
-                                    </div>
-                                  </SelectItem>
-                                  <SelectItem value="monthly">
-                                    <div className="flex items-center gap-2">
-                                      <Calendar className="h-4 w-4 text-emerald-600" />
-                                      Monthly
-                                    </div>
-                                  </SelectItem>
-                                  <SelectItem value="yearly">
-                                    <div className="flex items-center gap-2">
-                                      <Calendar className="h-4 w-4 text-orange-500" />
-                                      Yearly
-                                    </div>
-                                  </SelectItem>
-                                  <SelectItem value="custom">
-                                    <div className="flex items-center gap-2">
-                                      <Settings className="h-4 w-4 text-violet-600" />
-                                      Custom
-                                    </div>
-                                  </SelectItem>
-                                </SelectContent>
-                              </Select>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        {form.watch("renewalCycle") === "custom" && (
-                          <div className="space-y-4 rounded-xl border border-[#E0E7FF] bg-[#F8FAFF] p-4 md:col-span-2">
-                            <div className="flex items-start gap-3">
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EDE9FE]">
-                                <Settings className="h-4 w-4 text-violet-600" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-semibold text-[#111827]">Custom Renewal Period</p>
-                                <p className="text-xs text-[#6B7280]">
-                                  Set your own renewal period by choosing the interval and unit.
-                                </p>
-                              </div>
+                      {form.watch("renewalCycle") === "custom" ? (
+                        <div className="space-y-4 rounded-xl border border-[#E0E7FF] bg-[#F8FAFF] p-4 sm:col-span-2 lg:col-span-4">
+                          <div className="flex items-start gap-3">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EDE9FE]">
+                              <Settings className="h-4 w-4 text-violet-600" />
                             </div>
-
-                            <div className="flex items-start gap-4">
-                              <FormField
-                                control={form.control}
-                                name="customRenewalEvery"
-                                render={({ field }) => (
-                                  <FormItem className="w-[140px] gap-0 space-y-0">
-                                    <FormLabel className="mb-1.5 block h-4 text-xs font-medium leading-4 text-[#6B7280]">
-                                      Repeat every
-                                    </FormLabel>
-                                    <FormControl>
-                                      <Input
-                                        type="number"
-                                        min={1}
-                                        className="!mt-0 h-10 w-full"
-                                        value={field.value ?? 3}
-                                        onChange={(e) => {
-                                          const n = parseInt(e.target.value, 10);
-                                          field.onChange(Number.isFinite(n) && n > 0 ? n : 1);
-                                        }}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name="customRenewalUnit"
-                                render={({ field }) => (
-                                  <FormItem className="w-[160px] gap-0 space-y-0">
-                                    <FormLabel className="mb-1.5 block h-4 text-xs font-medium leading-4 text-[#6B7280]">
-                                      Unit
-                                    </FormLabel>
-                                    <Select
-                                      value={field.value || "months"}
-                                      onValueChange={field.onChange}
-                                    >
-                                      <FormControl>
-                                        <SelectTrigger className="!mt-0 h-10 w-full">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                      </FormControl>
-                                      <SelectContent>
-                                        <SelectItem value="days">Days</SelectItem>
-                                        <SelectItem value="weeks">Weeks</SelectItem>
-                                        <SelectItem value="months">Months</SelectItem>
-                                        <SelectItem value="years">Years</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </FormItem>
-                                )}
-                              />
+                            <div>
+                              <p className="text-sm font-semibold text-[#111827]">Custom Renewal Period</p>
+                              <p className="text-xs text-[#6B7280]">
+                                Set your own renewal period by choosing the interval and unit.
+                              </p>
                             </div>
                           </div>
-                        )}
-                      </div>
+
+                          <div className="flex items-start gap-4">
+                            <FormField
+                              control={form.control}
+                              name="customRenewalEvery"
+                              render={({ field }) => (
+                                <FormItem className="w-[140px] gap-0 space-y-0">
+                                  <FormLabel className="mb-1.5 block h-4 text-xs font-medium leading-4 text-[#6B7280]">
+                                    Repeat every
+                                  </FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      type="number"
+                                      min={1}
+                                      className="!mt-0 h-10 w-full"
+                                      value={field.value ?? 3}
+                                      onChange={(e) => {
+                                        const n = parseInt(e.target.value, 10);
+                                        field.onChange(Number.isFinite(n) && n > 0 ? n : 1);
+                                      }}
+                                    />
+                                  </FormControl>
+                                </FormItem>
+                              )}
+                            />
+
+                            <FormField
+                              control={form.control}
+                              name="customRenewalUnit"
+                              render={({ field }) => (
+                                <FormItem className="w-[160px] gap-0 space-y-0">
+                                  <FormLabel className="mb-1.5 block h-4 text-xs font-medium leading-4 text-[#6B7280]">
+                                    Unit
+                                  </FormLabel>
+                                  <Select
+                                    value={field.value || "months"}
+                                    onValueChange={field.onChange}
+                                  >
+                                    <FormControl>
+                                      <SelectTrigger className="!mt-0 h-10 w-full">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                    </FormControl>
+                                    <SelectContent>
+                                      <SelectItem value="days">Days</SelectItem>
+                                      <SelectItem value="weeks">Weeks</SelectItem>
+                                      <SelectItem value="months">Months</SelectItem>
+                                      <SelectItem value="years">Years</SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                </FormItem>
+                              )}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                 </div>
               </section>
             </form>

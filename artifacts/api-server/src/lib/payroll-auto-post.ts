@@ -61,6 +61,110 @@ export function toIsoDate(val: unknown, fallbackYear = 2026): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function sumPayrollDeductions(deductions: unknown): number {
+  if (!deductions || typeof deductions !== "object") return 0;
+  return Object.values(deductions as Record<string, unknown>).reduce((sum, value) => {
+    const n = parseFloat(String(value ?? 0));
+    return sum + (Number.isFinite(n) ? n : 0);
+  }, 0);
+}
+
+/** Separate adjustment JV for non-CPF payroll deductions (medical, advance, others, custom). */
+export async function postPayrollDeductionsAdjustmentJE(
+  payroll: {
+    id: number;
+    companyId: number;
+    employeeName: string;
+    payPeriodStart: string;
+    payPeriodEnd: string;
+    deductions?: unknown;
+    otherDeductions?: number | string | null;
+  },
+  userId: number,
+  log?: any,
+): Promise<void> {
+  await ensureAccountsSeeded(payroll.companyId);
+
+  const startStr = toIsoDate(payroll.payPeriodStart);
+  const endStr = toIsoDate(payroll.payPeriodEnd);
+  const entryDate = endStr;
+  const periodCheck = await assertPeriodWritable(payroll.companyId, entryDate);
+  if (!periodCheck.ok) throw new Error(periodCheck.error);
+
+  const fromMap = Math.round(sumPayrollDeductions(payroll.deductions) * 100) / 100;
+  const fromField = Math.round((parseFloat(String(payroll.otherDeductions ?? 0)) || 0) * 100) / 100;
+  const deductionsTotal = fromMap > 0.005 ? fromMap : fromField;
+  if (deductionsTotal <= 0.005) return;
+
+  const [existing] = await db.select({ id: journalEntriesTable.id })
+    .from(journalEntriesTable)
+    .where(and(
+      eq(journalEntriesTable.companyId, payroll.companyId),
+      eq(journalEntriesTable.refType, "payroll_adjustment"),
+      eq(journalEntriesTable.refId, payroll.id),
+    ))
+    .limit(1);
+  if (existing) return;
+
+  const salariesPayableAcct =
+    (await getAccountByCode(payroll.companyId, "2040")) ??
+    (await getAccountByCode(payroll.companyId, "2000"));
+  const otherAcct = await getAccountByCode(payroll.companyId, "2060");
+  if (!salariesPayableAcct || !otherAcct) {
+    if (log) {
+      log.warn(
+        { companyId: payroll.companyId, payrollId: payroll.id },
+        "payroll-auto-post: cannot post deduction adjustment JE (accounts missing)",
+      );
+    }
+    return;
+  }
+
+  const desc = `Adjustment JV — Payroll deductions — ${payroll.employeeName || "Employee"} — ${startStr} to ${endStr}`;
+  const refNumber = `PR-ADJ-${payroll.id}`;
+
+  try {
+    const [entry] = await db.insert(journalEntriesTable).values({
+      companyId: payroll.companyId,
+      entryDate,
+      description: desc,
+      refType: "payroll_adjustment",
+      refId: payroll.id,
+      refNumber,
+      status: "posted",
+      createdBy: userId,
+    }).returning();
+
+    const detailParts: string[] = [];
+    if (payroll.deductions && typeof payroll.deductions === "object") {
+      for (const [key, value] of Object.entries(payroll.deductions as Record<string, unknown>)) {
+        const amount = parseFloat(String(value ?? 0)) || 0;
+        if (amount > 0.005) detailParts.push(`${key}: ${amount.toFixed(2)}`);
+      }
+    }
+    const lineDesc = detailParts.length ? `${desc} (${detailParts.join(", ")})` : desc;
+
+    await db.insert(journalLinesTable).values([
+      {
+        journalEntryId: entry.id,
+        accountId: salariesPayableAcct.id,
+        description: `${lineDesc} (reduce salaries payable)`,
+        debit: deductionsTotal.toFixed(2),
+        credit: "0.00",
+      },
+      {
+        journalEntryId: entry.id,
+        accountId: otherAcct.id,
+        description: `${lineDesc} (deductions payable)`,
+        debit: "0.00",
+        credit: deductionsTotal.toFixed(2),
+      },
+    ]);
+  } catch (err) {
+    if (log) log.error({ err, payrollId: payroll.id }, "payroll-auto-post: deduction adjustment JE failed");
+  }
+}
+
 export async function postPayrollCreatedJE(
   payroll: {
     id: number;
@@ -74,6 +178,8 @@ export async function postPayrollCreatedJE(
     cpfEmployee?: number | string;
     cpfEmployer?: number | string;
     expenseAccountId?: number | null;
+    deductions?: unknown;
+    otherDeductions?: number | string | null;
   },
   userId: number,
   log?: any,
@@ -195,35 +301,41 @@ export async function postPayrollCreatedJE(
       totalCredits += totalCpf;
     }
 
-    // CR 2: only the net pay owed to the employee. Other deductions (advance,
-    // medical, others) are withheld from net pay, so they must not stay on
-    // Staff Salaries Payable or the account shows a balance after salary is paid.
+    // CR 2: credit full payable first. Non-CPF deductions move to 2060 via
+    // a separate Adjustment Journal Voucher (DR 2040 / CR 2060).
     const balancedPayable = Math.round((totalDebits - totalCredits) * 100) / 100;
     const netPayable = Math.round((Number.isFinite(net) && net > 0 ? net : Math.max(0, gross - cpfEmp)) * 100) / 100;
-    const withheld = Math.round((balancedPayable - netPayable) * 100) / 100;
-    let salaryCredit = balancedPayable;
-    if (withheld > 0.005) {
-      const otherAcct = await getAccountByCode(payroll.companyId, "2060");
-      if (otherAcct) {
-        salaryCredit = netPayable;
-        lines.push({
-          journalEntryId: entry.id,
-          accountId: otherAcct.id,
-          description: `${desc} (Other deductions withheld)`,
-          debit: "0.00",
-          credit: withheld.toFixed(2),
-        });
-      }
-    }
+    const fromMap = Math.round(sumPayrollDeductions(payroll.deductions) * 100) / 100;
+    const fromField = Math.round((parseFloat(String(payroll.otherDeductions ?? 0)) || 0) * 100) / 100;
+    const withheld = Math.round(
+      Math.max(fromMap, fromField, Math.max(0, balancedPayable - netPayable)) * 100,
+    ) / 100;
+
     lines.push({
       journalEntryId: entry.id,
       accountId: salariesPayableAcct.id,
-      description: `${desc} (Net Salaries Payable)`,
+      description: `${desc} (Salaries Payable)`,
       debit: "0.00",
-      credit: salaryCredit.toFixed(2),
+      credit: Math.max(0, balancedPayable).toFixed(2),
     });
 
     await db.insert(journalLinesTable).values(lines);
+
+    if (withheld > 0.005) {
+      await postPayrollDeductionsAdjustmentJE(
+        {
+          id: payroll.id,
+          companyId: payroll.companyId,
+          employeeName: payroll.employeeName,
+          payPeriodStart: payroll.payPeriodStart,
+          payPeriodEnd: payroll.payPeriodEnd,
+          deductions: payroll.deductions,
+          otherDeductions: withheld,
+        },
+        userId,
+        log,
+      );
+    }
   } catch (err) {
     if (log) log.error({ err, payrollId: payroll.id }, "payroll-auto-post: journal entry failed");
   }
@@ -239,6 +351,12 @@ export async function reversePayrollJE(
   await removeJournalEntriesForRef({
     companyId,
     refType: "payroll",
+    refId: payrollId,
+    log,
+  });
+  await removeJournalEntriesForRef({
+    companyId,
+    refType: "payroll_adjustment",
     refId: payrollId,
     log,
   });
@@ -282,6 +400,8 @@ export async function backfillPayrollJEs(
         cpfEmployee: row.cpf_employee,
         cpfEmployer: row.cpf_employer,
         expenseAccountId: row.expense_account_id ? Number(row.expense_account_id) : null,
+        deductions: row.deductions,
+        otherDeductions: row.other_deductions,
       }, fallbackUserId, log);
       posted++;
     } catch (e) {

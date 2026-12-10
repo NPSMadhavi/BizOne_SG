@@ -27,7 +27,7 @@ import {
 
 import { isBefore, format } from "date-fns";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
-import { Users, FileText, Plus, Trash2, User, Upload, Camera, KeyRound, Copy, Check, ShieldCheck, Mail, AlertTriangle, Eye, Download, MapPin } from "lucide-react";
+import { Users, FileText, Plus, Trash2, User, Upload, Camera, KeyRound, Copy, Check, ShieldCheck, Mail, AlertTriangle, Eye, Download, MapPin, CloudUpload, IdCard, BookOpen } from "lucide-react";
 import { GoogleMapsPreview } from "@/components/google-maps-location-picker";
 import { hasValidCoordinates, parseCoordinate } from "@/lib/google-maps";
 import {
@@ -35,11 +35,11 @@ import {
   EmployeeUploadedDocuments,
 } from "@/operations-8june/components/employees/EmployeeFiles";
 import { SimpleDatePicker } from "@/components/ui/simple-date-picker";
-import { formFieldGridClass, formFieldGrid2Class } from "@/lib/form-ui";
 import { SelectBankAccountField } from "@/components/bank-account-field";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -51,6 +51,7 @@ import {
   ModalSectionHeader,
 } from "@/operations-8june/components/forms/FormModalShell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/auth-context";
 import { useVedaFormFill, clearVedaFormFillQueue } from "@/hooks/useVedaFormFill";
 import { useVedaForm, type VedaFormFieldMeta } from "@/hooks/useVedaForm";
@@ -247,7 +248,7 @@ function DisabledDashField() {
   return (
     <div
       aria-disabled="true"
-      className="flex h-10 w-full items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#F3F4F6] text-sm text-[#6B7280] select-none"
+      className="flex h-11 w-full items-center justify-center rounded-xl border border-[#D6E4F5] bg-[#F8FAFD] text-sm text-[#64748B] select-none shadow-[0_1px_2px_rgba(43,123,232,0.06)]"
     >
       --
     </div>
@@ -658,7 +659,18 @@ export default function EmployeeForm({
     onPendingChange?.(createMutation.isPending || updateMutation.isPending);
   }, [createMutation.isPending, updateMutation.isPending, onPendingChange]);
 
-  const formLabelClass = "text-sm font-medium text-[#111827]";
+  const formLabelClass = "text-base font-semibold text-[#334155]";
+  const assignFieldLabelClass = "text-base font-semibold text-[#334155]";
+  const assignInputClass =
+    "h-11 rounded-xl border-[#E2E8F0] bg-white px-3 text-[14px] text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25";
+  const assignModalShellClass = cn(
+    "gap-0 overflow-hidden border-0 p-0 sm:rounded-2xl",
+    "shadow-[0_24px_64px_rgba(15,23,42,0.22)]",
+    "[&>button]:right-4 [&>button]:top-4 [&>button]:flex [&>button]:h-8 [&>button]:w-8",
+    "[&>button]:items-center [&>button]:justify-center [&>button]:rounded-full",
+    "[&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:opacity-100",
+    "[&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC] [&>button]:focus:ring-[#3B82F6]/30",
+  );
   const watchedNationality = form.watch("nationality");
   const [nationality, setNationality] = useState<string>(watchedNationality || "");
   useEffect(() => {
@@ -1305,9 +1317,9 @@ export default function EmployeeForm({
             <ModalSectionHeader icon={User} title="Personal Information" />
 
             {/* Employee Profile Photo Upload */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 p-4 rounded-xl border border-slate-200 bg-slate-50/70">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 rounded-2xl border border-[#E2E9F5] bg-[#F8FAFD] p-4 shadow-[0_2px_8px_rgba(43,123,232,0.05)]">
               <div className="shrink-0">
-                <div className="h-24 w-24 rounded-full border-2 border-dashed border-slate-300 bg-white overflow-hidden flex items-center justify-center shadow-sm">
+                <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-[#BFDBFE] bg-white shadow-sm">
                   {form.watch("profilePhoto") ? (
                     <img
                       src={
@@ -1319,21 +1331,16 @@ export default function EmployeeForm({
                       className="h-full w-full object-cover"
                     />
                   ) : (
-                    <div className="flex flex-col items-center justify-center text-slate-400">
+                    <div className="flex flex-col items-center justify-center text-[#94A3B8]">
                       <User className="h-10 w-10 stroke-[1.5]" />
                     </div>
                   )}
                 </div>
               </div>
               <div className="space-y-1.5 flex-1">
-                <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                  <span>Employee Photograph</span>
-                  <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                    Attendance Mobile ID
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Upload employee facial photograph (JPEG, PNG, max 5MB). This image is saved with the employee profile and used for attendance identification.
+                <div className="text-sm font-semibold text-[#0F172A]">Employee Photograph</div>
+                <p className="text-xs text-[#64748B]">
+                  Upload employee facial photograph (JPEG, PNG, max 5MB).
                 </p>
                 <div className="flex items-center gap-2 pt-1">
                   <input
@@ -1361,9 +1368,9 @@ export default function EmployeeForm({
                     variant="outline"
                     size="sm"
                     onClick={() => photoInputRef.current?.click()}
-                    className="h-8 gap-1.5 bg-white text-xs border-slate-300 hover:bg-slate-50 shadow-none font-medium"
+                    className="h-8 gap-1.5 border-[#BFDBFE] bg-white text-xs font-semibold text-[#2B7BE8] shadow-sm hover:bg-[#EEF3FB]"
                   >
-                    <Camera className="h-3.5 w-3.5 text-blue-600" />
+                    <Camera className="h-3.5 w-3.5 text-[#2B7BE8]" />
                     {form.watch("profilePhoto") ? "Change Photo" : "Upload Photograph"}
                   </Button>
                   {form.watch("profilePhoto") && (
@@ -1382,7 +1389,7 @@ export default function EmployeeForm({
               </div>
             </div>
 
-            <div className={formFieldGridClass}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <FormField control={form.control} name="employeeId" render={({ field }) => (
                   <FormItem>
                     <FormLabel className={formLabelClass}>Employee ID <span className="text-[#DC2626]">*</span></FormLabel>
@@ -1422,7 +1429,7 @@ export default function EmployeeForm({
                           value={field.value || ""}
                           onChange={(digits) => field.onChange(digits)}
                           placeholder=""
-                          className="h-10 rounded-lg border-[#E5E7EB] bg-[#F8FAFC] shadow-none"
+                          className="h-11 rounded-xl border-[#D6E4F5] bg-white shadow-[0_1px_2px_rgba(43,123,232,0.08)] hover:border-[#BFDBFE] focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#2B7BE8]/25"
                         />
                       </FormControl>
                       <FormMessage />
@@ -1489,7 +1496,6 @@ export default function EmployeeForm({
                     <FormMessage />
                   </FormItem>
                 )} />
-                  <div className="col-span-full grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                   <FormField control={form.control} name="employmentType" render={({ field }) => (
                     <FormItem>
                       <FormLabel className={formLabelClass}>Employment Type</FormLabel>
@@ -1606,9 +1612,6 @@ export default function EmployeeForm({
                       <FormMessage />
                     </FormItem>
                   )} />
-                  </div>
-
-                  <div className={`col-span-full grid grid-cols-1 gap-4 ${isForeigner ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
                   <FormField control={form.control} name="nationality" render={({ field }) => (
                     <FormItem>
                       <FormLabel className={formLabelClass}>Nationality <span className="text-[#DC2626]">*</span></FormLabel>
@@ -1618,6 +1621,9 @@ export default function EmployeeForm({
                           setNationality(value);
                           if (value !== "PR") {
                             form.setValue("prStatus", "");
+                          }
+                          if (value !== "Foreigner") {
+                            form.setValue("visaType", null);
                           }
                         }}
                         value={field.value || undefined}
@@ -1639,7 +1645,7 @@ export default function EmployeeForm({
                   {nationality === "Foreigner" && (
                     <FormField control={form.control} name="visaType" render={({ field }) => (
                       <FormItem>
-                        <FormLabel className={formLabelClass}>Visa Type</FormLabel>
+                        <FormLabel className={formLabelClass}>Employee Type</FormLabel>
                         <Select
                           onValueChange={(value) => {
                             field.onChange(value);
@@ -1658,7 +1664,7 @@ export default function EmployeeForm({
                         >
                           <FormControl>
                             <SelectTrigger className="w-full">
-                              <SelectValue placeholder="Select visa type" />
+                              <SelectValue placeholder="Select employee type" />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
@@ -1675,27 +1681,23 @@ export default function EmployeeForm({
                   <FormField control={form.control} name="prStatus" render={({ field }) => (
                     <FormItem>
                       <FormLabel className={formLabelClass}>
-                        PR Status{isPrNationality ? <> <span className="text-[#DC2626]">*</span></> : null}
+                        PR Status <span className="text-[#DC2626]">*</span>
                       </FormLabel>
-                      {isPrNationality ? (
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value || undefined}
-                        >
-                          <FormControl>
-                            <SelectTrigger className="w-full">
-                              <SelectValue placeholder="--" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value="1 Year">1 Year</SelectItem>
-                            <SelectItem value="2 Years">2 Years</SelectItem>
-                            <SelectItem value="3 Years and Above">3 Years and Above</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      ) : (
-                        <DisabledDashField />
-                      )}
+                      <Select
+                        onValueChange={field.onChange}
+                        value={field.value || undefined}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full">
+                            <SelectValue placeholder="--" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="1 Year">1 Year</SelectItem>
+                          <SelectItem value="2 Years">2 Years</SelectItem>
+                          <SelectItem value="3 Years and Above">3 Years and Above</SelectItem>
+                        </SelectContent>
+                      </Select>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -1774,9 +1776,6 @@ export default function EmployeeForm({
                       </FormItem>
                     )} />
                   )}
-                  </div>
-            </div>
-            <div className={isForeigner ? "grid grid-cols-1 md:grid-cols-5 gap-4" : "grid grid-cols-1 md:grid-cols-4 gap-4"}>
                   {isForeigner && (
                     <FormField control={form.control} name="status" render={({ field }) => (
                       <FormItem>
@@ -1806,7 +1805,7 @@ export default function EmployeeForm({
                           readOnly
                           disabled
                           value={selectedCompany?.name ?? ""}
-                          className="h-10 min-h-10 max-h-10 bg-slate-50 text-slate-700"
+                          className="h-11 min-h-11 max-h-11 rounded-xl border-[#D6E4F5] bg-[#F8FAFD] text-[#334155]"
                         />
                       </FormControl>
                       <FormMessage />
@@ -1816,7 +1815,7 @@ export default function EmployeeForm({
                   <FormItem className="min-w-0">
                     <FormLabel className={formLabelClass}>Address <span className="text-[#DC2626]">*</span></FormLabel>
                     <FormControl>
-                      <Input className="h-10 min-h-10 max-h-10" placeholder="" {...field} />
+                      <Input className="h-11 min-h-11 max-h-11" placeholder="" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -1832,7 +1831,7 @@ export default function EmployeeForm({
                           value={field.value || ""}
                           onChange={(val) => field.onChange(val)}
                           placeholder="Select Bank Account"
-                          className="h-10 border-[#E5E7EB] bg-white text-[#111827]"
+                          className="h-11 rounded-xl border-[#D6E4F5] bg-white text-[#0F172A] shadow-[0_1px_2px_rgba(43,123,232,0.08)] hover:border-[#BFDBFE] focus:border-[#2B7BE8] focus:ring-[#2B7BE8]/25"
                         />
                       </FormControl>
                       <FormMessage />
@@ -1954,22 +1953,40 @@ export default function EmployeeForm({
           </Dialog>
 
           <Dialog open={assignCustomerOpen} onOpenChange={setAssignCustomerOpen}>
-            <DialogContent className="sm:max-w-[520px]">
-              <DialogHeader>
-                <DialogTitle>Assigned to Customer</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4 py-2">
+            <DialogContent className={cn(assignModalShellClass, "sm:max-w-[560px]")}>
+              <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
+                <div
+                  className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+                  aria-hidden
+                />
+                <DialogHeader className="relative space-y-0 text-left">
+                  <div className="flex items-start gap-3 pr-10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                      <MapPin className="h-5 w-5" strokeWidth={2.1} />
+                    </span>
+                    <div className="min-w-0 pt-0.5">
+                      <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                        Assign Customers
+                      </DialogTitle>
+                      <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                        Link this employee to a customer, site, and supervisor
+                      </DialogDescription>
+                    </div>
+                  </div>
+                </DialogHeader>
+              </div>
 
-                {/* ── 1. Select Customer ── */}
+              <div className="space-y-4 px-6 py-5">
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Select Customer *</label>
+                  <label className={assignFieldLabelClass}>
+                    Select Customer <span className="text-[#EF4444]">*</span>
+                  </label>
                   <Select
                     value={assignCustomerId}
                     disabled={Boolean(activeAssignment)}
                     onValueChange={(val) => {
                       setAssignCustomerId(val);
                       setAssignSiteLocation("");
-                      // auto-pick supervisor for this customer if only one
                       const sups = supervisorWorksites.filter((s: any) => String(s.customerId) === val);
                       if (sups.length === 1) {
                         setAssignSupervisorId(String(sups[0].supervisorId));
@@ -1978,7 +1995,7 @@ export default function EmployeeForm({
                       }
                     }}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger className={cn(assignInputClass, "focus:ring-0")}>
                       <SelectValue placeholder="Select customer" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1991,9 +2008,8 @@ export default function EmployeeForm({
                   </Select>
                 </div>
 
-                {/* ── 2. Site Location (from Projects) ── */}
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Site Location</label>
+                  <label className={assignFieldLabelClass}>Site Location</label>
                   {orgSitesForCustomer.length > 0 ? (
                     <>
                       <Select
@@ -2012,7 +2028,7 @@ export default function EmployeeForm({
                           else setAssignSiteLocation("");
                         }}
                       >
-                        <SelectTrigger>
+                        <SelectTrigger className={cn(assignInputClass, "focus:ring-0")}>
                           <SelectValue placeholder="Select site" />
                         </SelectTrigger>
                         <SelectContent>
@@ -2027,7 +2043,6 @@ export default function EmployeeForm({
                           <SelectItem value="__custom__">Other (type below)</SelectItem>
                         </SelectContent>
                       </Select>
-                      {/* show text input when "Other" chosen or value doesn't match any site */}
                       {(!orgSitesForCustomer.some(
                         (s: any) => (s.address || s.name) === assignSiteLocation,
                       )) && (
@@ -2036,6 +2051,7 @@ export default function EmployeeForm({
                           disabled={Boolean(activeAssignment)}
                           onChange={(e) => setAssignSiteLocation(e.target.value)}
                           placeholder="Enter site address / worksite location"
+                          className={assignInputClass}
                         />
                       )}
                     </>
@@ -2045,13 +2061,13 @@ export default function EmployeeForm({
                       disabled={Boolean(activeAssignment)}
                       onChange={(e) => setAssignSiteLocation(e.target.value)}
                       placeholder="Site address / worksite location"
+                      className={assignInputClass}
                     />
                   )}
                 </div>
 
-                {/* ── 3. Supervisor (with its own worksite map) ── */}
                 <div className="space-y-1.5">
-                  <label className="text-sm font-medium">Supervisor</label>
+                  <label className={assignFieldLabelClass}>Supervisor</label>
                   <Select
                     value={assignSupervisorId}
                     disabled={Boolean(activeAssignment)}
@@ -2059,7 +2075,7 @@ export default function EmployeeForm({
                       setAssignSupervisorId(v);
                     }}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger className={cn(assignInputClass, "focus:ring-0")}>
                       <SelectValue placeholder="Select supervisor" />
                     </SelectTrigger>
                     <SelectContent>
@@ -2079,7 +2095,6 @@ export default function EmployeeForm({
                         ))}
                     </SelectContent>
                   </Select>
-                  {/* Supervisor's own worksite map */}
                   {(() => {
                     const matched = supervisorWorksites.find(
                       (s: any) => String(s.supervisorId) === assignSupervisorId,
@@ -2088,11 +2103,11 @@ export default function EmployeeForm({
                       const lat = parseCoordinate(matched.latitude)!;
                       const lng = parseCoordinate(matched.longitude)!;
                       return (
-                        <div className="pt-1 space-y-1">
+                        <div className="space-y-1 pt-1">
                           {matched.worksiteName || matched.siteAddress ? (
-                            <p className="text-xs text-muted-foreground">
+                            <p className="text-xs text-[#64748B]">
                               Supervisor worksite:{" "}
-                              <span className="font-medium">
+                              <span className="font-medium text-[#0F172A]">
                                 {matched.worksiteName || matched.siteAddress}
                               </span>
                             </p>
@@ -2110,28 +2125,34 @@ export default function EmployeeForm({
                   })()}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">From Date *</label>
+                    <label className={assignFieldLabelClass}>
+                      From Date <span className="text-[#EF4444]">*</span>
+                    </label>
                     <Input
                       type="date"
                       value={assignFromDate}
                       onChange={(e) => setAssignFromDate(e.target.value)}
+                      className={assignInputClass}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-sm font-medium">To Date *</label>
+                    <label className={assignFieldLabelClass}>
+                      To Date <span className="text-[#EF4444]">*</span>
+                    </label>
                     <Input
                       type="date"
                       value={assignToDate}
                       onChange={(e) => setAssignToDate(e.target.value)}
+                      className={assignInputClass}
                     />
                   </div>
                 </div>
 
                 {isClosingByDateChange && (
-                  <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div>
                       <p className="font-semibold">Work Closure Validation</p>
                       <p className="mt-0.5">
@@ -2143,13 +2164,25 @@ export default function EmployeeForm({
                   </div>
                 )}
               </div>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setAssignCustomerOpen(false)}>
+
+              <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setAssignCustomerOpen(false)}
+                  className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[14px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                >
                   Cancel
                 </Button>
                 <Button
                   type="button"
-                  disabled={assignSaving || !assignCustomerId || !assignFromDate || !assignToDate}
+                  className="h-10 rounded-xl border-0 px-5 text-[14px] font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+                  style={{
+                    backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+                    backgroundColor: "#2B7BE8",
+                    borderColor: "transparent",
+                  }}
+                  disabled={assignSaving}
                   onClick={async () => {
                     const matchedSup = supervisorWorksites.find((s: any) => String(s.supervisorId) === assignSupervisorId);
                     if (!employee?.id) {
@@ -2217,43 +2250,42 @@ export default function EmployeeForm({
           </Dialog>
 
           <section className="space-y-4">
-            <ModalSectionHeader icon={FileText} title="Employee Work Contract" />
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-              <div className="pointer-events-auto opacity-100 flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-4 w-4 text-blue-600 shrink-0" />
-                  <span className="text-xs font-medium text-slate-900 truncate" title={companySettings?.workContractName || "Employee Work Contract"}>
-                    {companySettings?.workContractName || "Employee Work Contract"}
-                  </span>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <FileText className="h-5 w-5 text-[#2B7BE8]" />
+                  <h3 className="text-base font-semibold text-[#0F172A]">Employee Work Contract</h3>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <Button
+                <div className="pointer-events-auto flex h-11 w-full items-center gap-2 rounded-xl border border-[#D6E4F5] bg-[#F8FAFD] px-3 shadow-[0_1px_2px_rgba(43,123,232,0.06)]">
+                  <button
                     type="button"
-                    variant="outline"
-                    size="icon"
-                    className="h-7 w-7 bg-white"
-                    title="View Work Contract"
-                    aria-label="View Work Contract"
+                    className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-[#0F172A] hover:text-[#2B7BE8]"
+                    title={companySettings?.workContractName || "Employee Work Contract"}
                     onClick={() => setWorkContractViewOpen(true)}
                   >
-                    <Eye className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
+                    {companySettings?.workContractName || "Employee Work Contract"}
+                  </button>
+                  <button
                     type="button"
-                    variant="outline"
-                    size="icon"
-                    className="h-7 w-7 bg-white"
-                    title="Download Work Contract"
-                    aria-label="Download Work Contract"
+                    className="shrink-0 text-xs font-medium text-[#2B7BE8] hover:underline"
                     onClick={handleDownloadWorkContract}
                   >
-                    <Download className="h-3.5 w-3.5" />
-                  </Button>
+                    Download
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-col items-end gap-1.5 justify-start">
-                <Button type="button" variant="outline" size="sm" onClick={openAssignCustomerDialog}>
-                  <MapPin className="h-4 w-4 mr-1.5" />
+
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="h-5 w-5 text-[#2B7BE8]" />
+                  <h3 className="text-base font-semibold text-[#0F172A]">Assign Customers</h3>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={openAssignCustomerDialog}
+                  className="h-11 w-full justify-start rounded-xl border-[#BFDBFE] bg-[#EFF6FF] px-3 font-semibold text-[#2B7BE8] hover:bg-[#DBEAFE]"
+                >
                   {activeAssignment ? "Manage Customer Assignment" : "Assigned to Customer"}
                 </Button>
                 {customerAssignments.length > 0 && (
@@ -2261,10 +2293,9 @@ export default function EmployeeForm({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-7 px-2 text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                    className="h-7 px-2 text-xs text-[#2B7BE8] hover:bg-blue-50 hover:text-[#1D4ED8]"
                     onClick={() => setHistoryViewOpen(true)}
                   >
-                    <Eye className="h-3.5 w-3.5 mr-1.5" />
                     History View ({customerAssignments.length})
                   </Button>
                 )}
@@ -2272,102 +2303,160 @@ export default function EmployeeForm({
             </div>
           </section>
 
-          <section className="space-y-4">
-            <ModalSectionHeader icon={FileText} title="Document Uploads" />
-            <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2 lg:grid-cols-3">
-              <FormField
-                control={form.control}
-                name="passportScan"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Passport Scan</FormLabel>
-                            <FormControl>
-                              <div className="flex flex-col gap-2">
-                                <input
-                                  ref={passportInputRef}
-                                  type="file"
-                                  accept=".pdf,.jpg,.jpeg,.png"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (file) handleFileUpload(file, "passportScan");
-                                    e.target.value = "";
-                                  }}
-                                />
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  onClick={() => passportInputRef.current?.click()}
-                                  className="border-[#E5E7EB] text-[#111827]"
-                                >
-                                  <Upload className="mr-2 h-4 w-4" />
-                                  Upload
-                                </Button>
-                                <EmployeeScanFile
-                                  value={field.value}
-                                  pickedName={scanNames.passportScan}
-                                  href={
-                                    employee?.id && field.value && !String(field.value).startsWith("data:")
-                                      ? `/api/employees/${employee.id}/files/passport`
-                                      : undefined
-                                  }
-                                  onRemove={() => handleScanRemove("passportScan")}
-                                />
-                              </div>
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
+          <section>
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] md:p-6">
+              <div className="mb-5 flex items-start gap-3">
+                <FileText className="mt-0.5 h-5 w-5 shrink-0 text-[#2563EB]" strokeWidth={2} />
+                <div className="min-w-0">
+                  <h3 className="text-[17px] font-bold tracking-tight text-[#0F172A]">Document Uploads</h3>
+                  <p className="mt-0.5 text-sm text-[#64748B]">Upload the required identification documents.</p>
+                </div>
+              </div>
 
-                      {isForeigner && (
-                      <FormField
-                        control={form.control}
-                        name="visaScan"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>Visa/Work Permit Scan</FormLabel>
-                            <FormControl>
-                              <div className="flex flex-col gap-2">
-                                <input
-                                  ref={visaInputRef}
-                                  type="file"
-                                  accept=".pdf,.jpg,.jpeg,.png"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (file) handleFileUpload(file, "visaScan");
-                                    e.target.value = "";
-                                  }}
-                                />
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  onClick={() => visaInputRef.current?.click()}
-                                  className="border-[#E5E7EB] text-[#111827]"
-                                >
-                                  <Upload className="mr-2 h-4 w-4" />
-                                  Upload
-                                </Button>
-                                <EmployeeScanFile
-                                  value={field.value}
-                                  pickedName={scanNames.visaScan}
-                                  href={
-                                    employee?.id && field.value && !String(field.value).startsWith("data:")
-                                      ? `/api/employees/${employee.id}/files/visa`
-                                      : undefined
-                                  }
-                                  onRemove={() => handleScanRemove("visaScan")}
-                                />
-                              </div>
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      )}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormField
+                  control={form.control}
+                  name="passportScan"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormControl>
+                        <div className="rounded-xl border border-[#E8EEF5] bg-white p-4">
+                          <div className="mb-3 flex items-start gap-3">
+                            <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#0F172A]">Passport Scan</div>
+                              <p className="mt-0.5 text-xs leading-relaxed text-[#64748B]">
+                                Upload a clear copy of the employee&apos;s passport.
+                              </p>
+                            </div>
+                          </div>
+                          <input
+                            ref={passportInputRef}
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleFileUpload(file, "passportScan");
+                              e.target.value = "";
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => passportInputRef.current?.click()}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const file = e.dataTransfer.files?.[0];
+                              if (file) handleFileUpload(file, "passportScan");
+                            }}
+                            className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFC] px-4 py-8 text-center transition-colors hover:border-[#93C5FD] hover:bg-[#F8FBFF]"
+                          >
+                            <CloudUpload className="h-8 w-8 text-[#2563EB]" strokeWidth={1.6} />
+                            <div className="text-sm text-[#475569]">
+                              Drag &amp; drop or{" "}
+                              <span className="font-semibold text-[#2563EB]">click to upload</span>
+                            </div>
+                            <div className="text-xs text-[#94A3B8]">PDF, JPG, PNG (max 5 MB)</div>
+                          </button>
+                          <div className="mt-2">
+                            <EmployeeScanFile
+                              value={field.value}
+                              pickedName={scanNames.passportScan}
+                              href={
+                                employee?.id && field.value && !String(field.value).startsWith("data:")
+                                  ? `/api/employees/${employee.id}/files/passport`
+                                  : undefined
+                              }
+                              onRemove={() => handleScanRemove("passportScan")}
+                            />
+                          </div>
+                        </div>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="visaScan"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormControl>
+                        <div className="rounded-xl border border-[#E8EEF5] bg-white p-4">
+                          <div className="mb-3 flex items-start gap-3">
+                            <IdCard className="mt-0.5 h-5 w-5 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#0F172A]">Visa/Work Permit Scan</div>
+                              <p className="mt-0.5 text-xs leading-relaxed text-[#64748B]">
+                                Upload the current visa or work permit document.
+                              </p>
+                            </div>
+                          </div>
+                          <input
+                            ref={visaInputRef}
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleFileUpload(file, "visaScan");
+                              e.target.value = "";
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => visaInputRef.current?.click()}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const file = e.dataTransfer.files?.[0];
+                              if (file) handleFileUpload(file, "visaScan");
+                            }}
+                            className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFC] px-4 py-8 text-center transition-colors hover:border-[#93C5FD] hover:bg-[#F8FBFF]"
+                          >
+                            <CloudUpload className="h-8 w-8 text-[#2563EB]" strokeWidth={1.6} />
+                            <div className="text-sm text-[#475569]">
+                              Drag &amp; drop or{" "}
+                              <span className="font-semibold text-[#2563EB]">click to upload</span>
+                            </div>
+                            <div className="text-xs text-[#94A3B8]">PDF, JPG, PNG (max 5 MB)</div>
+                          </button>
+                          <div className="mt-2">
+                            <EmployeeScanFile
+                              value={field.value}
+                              pickedName={scanNames.visaScan}
+                              href={
+                                employee?.id && field.value && !String(field.value).startsWith("data:")
+                                  ? `/api/employees/${employee.id}/files/visa`
+                                  : undefined
+                              }
+                              onRemove={() => handleScanRemove("visaScan")}
+                            />
+                          </div>
+                        </div>
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              {employee?.id ? (
+                <div className="mt-4">
+                  <EmployeeUploadedDocuments employeeId={employee.id} />
+                </div>
+              ) : null}
             </div>
-            {employee?.id ? <EmployeeUploadedDocuments employeeId={employee.id} /> : null}
           </section>
 
           {!isWorkPermit && (
@@ -2378,7 +2467,6 @@ export default function EmployeeForm({
               action={
                 <Button
                   type="button"
-                  variant="outline"
                   size="sm"
                   onClick={() => addDependent({
                     name: "",
@@ -2391,8 +2479,9 @@ export default function EmployeeForm({
                     passportScan: "",
                     visaScan: "",
                   })}
+                  className="h-10 gap-1.5 rounded-xl bg-sidebar-primary px-4 font-semibold text-sidebar-primary-foreground shadow-[0_4px_12px_hsl(var(--sidebar-primary)/0.3)] hover:opacity-95"
                 >
-                  <Plus className="h-4 w-4 mr-1" />
+                  <Plus className="h-4 w-4" />
                   Add Dependent
                 </Button>
               }
@@ -2416,14 +2505,13 @@ export default function EmployeeForm({
                                 </Button>
                               </div>
                               
-                              <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2">
-                                {/* Dependent Name */}
+                              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.name`}
                                   render={({ field }) => (
                                     <FormItem>
-                                      <FormLabel>Full Name<span className="text-destructive">*</span></FormLabel>
+                                      <FormLabel className={formLabelClass}>Full Name <span className="text-[#DC2626]">*</span></FormLabel>
                                       <FormControl>
                                         <Input {...field} />
                                       </FormControl>
@@ -2432,13 +2520,12 @@ export default function EmployeeForm({
                                   )}
                                 />
 
-                                {/* Relationship */}
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.relationship`}
                                   render={({ field }) => (
                                     <FormItem>
-                                      <FormLabel>Relationship<span className="text-destructive">*</span></FormLabel>
+                                      <FormLabel className={formLabelClass}>Relationship <span className="text-[#DC2626]">*</span></FormLabel>
                                       <Select onValueChange={field.onChange} defaultValue={field.value}>
                                         <FormControl>
                                           <SelectTrigger>
@@ -2458,13 +2545,12 @@ export default function EmployeeForm({
                                   )}
                                 />
 
-                                {/* Passport Number */}
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.passportNumber`}
                                   render={({ field }) => (
                                     <FormItem>
-                                      <FormLabel>Passport Number</FormLabel>
+                                      <FormLabel className={formLabelClass}>Passport Number</FormLabel>
                                       <FormControl>
                                         <Input {...field} />
                                       </FormControl>
@@ -2473,13 +2559,12 @@ export default function EmployeeForm({
                                   )}
                                 />
 
-                                {/* Passport Expiry */}
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.passportExpiry`}
                                   render={({ field }) => (
                                     <FormItem className="flex flex-col">
-                                      <FormLabel>Passport Expiry</FormLabel>
+                                      <FormLabel className={formLabelClass}>Passport Expiry</FormLabel>
                                       <FormControl>
                                         <SimpleDatePicker
                                           date={field.value}
@@ -2492,13 +2577,12 @@ export default function EmployeeForm({
                                   )}
                                 />
 
-                                {/* Visa Number */}
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.visaNumber`}
                                   render={({ field }) => (
                                     <FormItem>
-                                      <FormLabel>Visa Number</FormLabel>
+                                      <FormLabel className={formLabelClass}>Visa Number</FormLabel>
                                       <FormControl>
                                         <Input {...field} />
                                       </FormControl>
@@ -2507,13 +2591,12 @@ export default function EmployeeForm({
                                   )}
                                 />
 
-                                {/* Visa Expiry */}
                                 <FormField
                                   control={form.control}
                                   name={`dependents.${index}.visaExpiry`}
                                   render={({ field }) => (
                                     <FormItem className="flex flex-col">
-                                      <FormLabel>Visa Expiry</FormLabel>
+                                      <FormLabel className={formLabelClass}>Visa Expiry</FormLabel>
                                       <FormControl>
                                         <SimpleDatePicker
                                           date={field.value}

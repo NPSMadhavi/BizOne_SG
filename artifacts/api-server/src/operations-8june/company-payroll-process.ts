@@ -652,6 +652,8 @@ export async function processIndividualPayrollCompany(
       cpfEmployee: result.record.cpf_employee,
       cpfEmployer: result.record.cpf_employer,
       expenseAccountId: req.body.expenseAccountId && Number(req.body.expenseAccountId) > 0 ? Number(req.body.expenseAccountId) : null,
+      deductions: (result.record as any).deductions,
+      otherDeductions: (result.record as any).other_deductions,
     }, userId).catch((jeErr) => {
       console.warn("Payroll auto-post JE error (non-fatal):", jeErr);
     });
@@ -889,6 +891,8 @@ export async function batchProcessPayrollCompany(
           cpfEmployee: result.record.cpf_employee,
           cpfEmployer: result.record.cpf_employer,
           expenseAccountId: req.body.expenseAccountId && Number(req.body.expenseAccountId) > 0 ? Number(req.body.expenseAccountId) : null,
+          deductions: (result.record as any).deductions,
+          otherDeductions: (result.record as any).other_deductions,
         }, userId).catch((jeErr) => {
           console.warn("Payroll batch auto-post JE error (non-fatal):", jeErr);
         });

@@ -365,7 +365,7 @@ await invalidateDocumentList(qc, "invoices");
       <div className="flex items-center justify-between pb-4 border-b border-gray-200">
         <div className="flex items-center gap-3">
           <Button
- type="button"
+            type="button"
  variant="ghost"
  size="icon"
  onClick={() => setLocation(`/credit-notes/${id}`)}
@@ -380,7 +380,7 @@ await invalidateDocumentList(qc, "invoices");
       <Form {...form}>
         <form className="space-y-6">
           <div className="space-y-6">
-            <Card>
+            <Card className="rounded-xl border border-[#E8EEF5] shadow-sm">
               <CardHeader className="pb-4">
                 <CardTitle className="text-lg">Customer Details</CardTitle>
               </CardHeader>
@@ -388,39 +388,48 @@ await invalidateDocumentList(qc, "invoices");
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex min-h-9 items-center justify-between gap-2">
-                        <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
-                        <DirectoryPickerButton type="customer" onSelect={v => {
-                          form.setValue("customerName", v.name);
-                          form.setValue("customerAddress", v.fullAddress || v.address || "");
-                          form.setValue("contactPerson", v.contactPerson || "");
-                          form.setValue("contactEmail", v.contactEmail || "");
-                          if (v.effectiveGstRate !== undefined) form.setValue("taxRate", v.effectiveGstRate);
-                          if (v.currency) form.setValue("currency", v.currency);
-                        }} />
+                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <FormControl>
+                            <Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" />
+                          </FormControl>
+                        </div>
+                        <DirectoryPickerButton
+                          type="customer"
+                          onSelect={
+                            v => {
+                              form.setValue("customerName", v.name);
+                              form.setValue("customerAddress", v.fullAddress || v.address || "");
+                              form.setValue("contactPerson", v.contactPerson || "");
+                              form.setValue("contactEmail", v.contactEmail || "");
+                              if (v.effectiveGstRate !== undefined) form.setValue("taxRate", v.effectiveGstRate);
+                              if (v.currency) form.setValue("currency", v.currency);
+                            }
+                          }
+                        />
                       </div>
-                      <FormControl><Input {...field} /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="contactPerson" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Person</FormLabel>
-                      <FormControl><Input {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="contactEmail" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Email</FormLabel>
-                      <FormControl><Input {...field} type="email" /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormControl><Input {...field} type="email" className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     </FormItem>
                   )} />
                 </div>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Address</FormLabel>
-                      <FormControl><Textarea className="resize-none" {...field} rows={3} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Address</FormLabel>
+                      <FormControl><Textarea className="resize-none rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" {...field} rows={3} /></FormControl>
                     </FormItem>
                   )} />
                 </div>
@@ -432,9 +441,9 @@ await invalidateDocumentList(qc, "invoices");
                 <CardTitle className="text-lg">Credit Note Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <FormField control={form.control} name="refInvNumber" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormLabel>Reference Invoice No.</FormLabel>
                       <FormControl>
                         <InvoiceRefPicker
@@ -458,24 +467,32 @@ await invalidateDocumentList(qc, "invoices");
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
-                    <IssueDateField value={field.value ?? ""} onChange={field.onChange} label="Issue Date" />
+                    <FormItem className="min-w-0">
+                      <IssueDateField value={field.value ?? ""} onChange={field.onChange} label="Issue Date" />
+                    </FormItem>
                   )} />
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormLabel>Private Document</FormLabel>
-                      <div className="flex h-10 items-center gap-3 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3">
-                        <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                        <p className="flex-1 text-xs text-muted-foreground">Only you &amp; admins</p>
+                      <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                        <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                        <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
                         <FormControl>
                           <Switch checked={field.value} onCheckedChange={field.onChange} />
                         </FormControl>
                       </div>
                     </FormItem>
                   )} />
+                  <FormField control={form.control} name="taxRate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel>GST %</FormLabel>
+                      <FormControl><Input {...field} type="text" inputMode="decimal" min={0} max={100} step={0.1} /></FormControl>
+                    </FormItem>
+                  )} />
                 </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="currency" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormLabel>Currency</FormLabel>
                       <Select value={field.value} onValueChange={field.onChange}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
@@ -483,22 +500,14 @@ await invalidateDocumentList(qc, "invoices");
                       </Select>
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="taxRate" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>GST %</FormLabel>
-                      <FormControl><Input {...field} type="text" inputMode="decimal" min={0} max={100} step={0.1} /></FormControl>
-                    </FormItem>
-                  )} />
                   <FormField control={form.control} name="notes" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormLabel>Notes</FormLabel>
                       <FormControl><Input {...field} /></FormControl>
                     </FormItem>
                   )} />
-                </div>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="reason" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormLabel>Reason for Return <span className="text-destructive">*</span></FormLabel>
                       <FormControl><Input {...field} /></FormControl>
                       <FormMessage />
@@ -558,7 +567,7 @@ await invalidateDocumentList(qc, "invoices");
                                 <div className="flex items-center gap-1">
                                   <Input {...form.register(`items.${idx}.partNumber`)} className="text-xs h-8" />
                                   <Button
- type="button"
+                                    type="button"
  variant="ghost"
  size="icon"
  className="h-7 w-7 shrink-0 text-muted-foreground hover:text-primary"
@@ -588,7 +597,7 @@ await invalidateDocumentList(qc, "invoices");
                             <div className="flex items-center justify-end gap-0.5">
                               {!isSection && (
                                 <Button
- type="button"
+                                  type="button"
  variant="ghost"
  size="sm"
  className="h-7 w-7 p-0 text-gray-400 hover:text-primary"
@@ -612,20 +621,7 @@ await invalidateDocumentList(qc, "invoices");
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
-            </CardContent>
-          </Card>
-
-          {/* Totals — bottom, same placement as Debit Note preview */}
+          {/* Totals — immediately after line items (same as Debit Note) */}
           <Card>
             <CardContent className="p-4">
               <div className="flex justify-end">
@@ -646,6 +642,19 @@ await invalidateDocumentList(qc, "invoices");
                   </div>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <FormField control={form.control} name="notes" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Internal Notes</FormLabel>
+                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
             </CardContent>
           </Card>
 
@@ -715,18 +724,18 @@ await invalidateDocumentList(qc, "invoices");
  open={stockPickerIndex !== null}
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
  mode="receive"
- onSelect={({ item, qty, warehouseId }: StockItemSelection) => {
-          if (stockPickerIndex === null) return;
-          form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
-          form.setValue(`items.${stockPickerIndex}.description`, item.name);
-          form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
-          form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
-          form.setValue(`items.${stockPickerIndex}.isStockItem`, true);
-          if (warehouseId) form.setValue(`items.${stockPickerIndex}.warehouseId`, warehouseId);
-          if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
-          updateItemAmount(stockPickerIndex);
-          setStockPickerIndex(null);
-        }}
+   onSelect={({ item, qty, warehouseId }: StockItemSelection) => {
+     if (stockPickerIndex === null) return;
+     form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
+     form.setValue(`items.${stockPickerIndex}.description`, item.name);
+     form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+     form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
+     form.setValue(`items.${stockPickerIndex}.isStockItem`, true);
+     if (warehouseId) form.setValue(`items.${stockPickerIndex}.warehouseId`, warehouseId);
+     if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
+     updateItemAmount(stockPickerIndex);
+     setStockPickerIndex(null);
+   }}
       />
       {showPreview && (savedDoc || doc) && (
         <PdfPreviewModal

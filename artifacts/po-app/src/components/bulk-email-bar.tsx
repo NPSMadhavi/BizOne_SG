@@ -45,14 +45,24 @@ export function BulkEmailBar({
   onSend: () => void;
 }) {
   const allLabel = partyLabel === "Vendor" ? "All vendors" : "All customers";
+  const sendButtonStyle = {
+    backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+    backgroundColor: "#2B7BE8",
+    borderColor: "transparent",
+  } as const;
   return (
-    <Card className="p-4 flex flex-col sm:flex-row gap-3 sm:items-center">
-      <div className="relative flex-1 max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input placeholder={searchPlaceholder} className="pl-9" value={searchTerm} onChange={(e) => onSearchChange(e.target.value)} />
+    <Card className="flex flex-col gap-3 rounded-xl border border-[#E8EDF5] p-4 shadow-sm sm:flex-row sm:items-center">
+      <div className="relative max-w-md flex-1">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          placeholder={searchPlaceholder}
+          className="h-10 rounded-xl pl-9"
+          value={searchTerm}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
       </div>
       <Select value={partyFilter} onValueChange={onPartyChange}>
-        <SelectTrigger className="w-full sm:w-[220px]">
+        <SelectTrigger className="h-10 w-full rounded-xl sm:w-[220px]">
           <SelectValue placeholder={`${partyLabel} filter`} />
         </SelectTrigger>
         <SelectContent>
@@ -62,7 +72,12 @@ export function BulkEmailBar({
           ))}
         </SelectContent>
       </Select>
-      <Button className="gap-2" disabled={selectedCount === 0} onClick={onSend}>
+      <Button
+        className="h-10 gap-2 rounded-xl border-0 px-4 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95 disabled:opacity-50"
+        style={sendButtonStyle}
+        disabled={selectedCount === 0}
+        onClick={onSend}
+      >
         <Mail className="h-4 w-4" />
         {selectedCount > 0 ? `Send Email (${selectedCount})` : "Send Email"}
       </Button>
@@ -84,7 +99,7 @@ export function BulkSelectHeader({
   label: string;
 }) {
   return (
-    <th className="px-4 py-4 w-10">
+    <th className="h-12 w-10 rounded-l-xl border-0 bg-[#E8F0FE] px-4">
       <Checkbox
         checked={allSelected ? true : someSelected ? "indeterminate" : false}
         onCheckedChange={onToggle}

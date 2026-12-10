@@ -209,7 +209,18 @@ export function listEmployeePayrollMonths(
         meal: payrollAmount(allowances.meal),
         phone: payrollAmount(allowances.phone),
         bonus: earnings.bonus,
-        other: earnings.otherIncome,
+        // Other Allowance (`others`), phone, and other non-transport/food allowances show in Other
+        other:
+          Math.max(
+            0,
+            Math.round(
+              (earnings.allowances -
+                payrollAmount(allowances.transport) -
+                payrollAmount(allowances.meal) +
+                payrollAmount(earnings.otherIncome)) *
+                100,
+            ) / 100,
+          ),
         gross: storedBasic > 0 ? storedBasic + classified : grossPay || basic + classified,
         employeeCpf: payrollAmount(record.cpfDeduction),
         employerCpf: payrollAmount(record.cpfEmployer),

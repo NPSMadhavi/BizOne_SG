@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { insertAssetSchema, type Employee, type Asset } from "@shared/schema";
 import { z } from "zod";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useGetSettings, getGetSettingsQueryKey } from "@workspace/api-client-react";
 import { previewRunningNumber } from "@/lib/running-number";
@@ -28,7 +29,6 @@ import {
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { formFieldGridClass, formFieldGrid2Class } from "@/lib/form-ui";
 import {
   Dialog,
   DialogContent,
@@ -55,11 +55,12 @@ import {
   UserPlus,
   Plus,
   Pencil,
-  Upload,
   Download,
   X,
   Calculator,
   Camera,
+  CloudUpload,
+  FileText,
 } from "lucide-react";
 import {
   Tooltip,
@@ -67,6 +68,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+
+const assetFieldGridClass = "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4";
+const formLabelClass = "text-base font-semibold text-[#334155]";
 
 // Asset types for dropdown
 const assetTypes = [
@@ -887,7 +891,27 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
   
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    const allowed = /\.(pdf|jpe?g|png)$/i;
+    const files = Array.from(fileList).filter((file) => {
+      if (!allowed.test(file.name) && !["application/pdf", "image/jpeg", "image/png"].includes(file.type)) {
+        toast({
+          title: "Invalid file",
+          description: `${file.name} must be PDF, JPG, or PNG.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        toast({
+          title: "File too large",
+          description: `${file.name} exceeds 5 MB.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+      return true;
+    });
+    if (files.length === 0) return;
 
     try {
       const uploaded = await Promise.all(
@@ -1114,13 +1138,13 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
           <section className="space-y-4">
             <ModalSectionHeader icon={Package} title="Basic Details" />
 
-            <div className={formFieldGridClass}>
+            <div className={assetFieldGridClass}>
                       <FormField
                         control={form.control}
                         name="tag"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="flex items-center gap-2 text-sm font-medium text-[#111827]">
+                            <FormLabel className={cn("flex items-center gap-2", formLabelClass)}>
                               Asset Tag <span className="text-[#DC2626]">*</span>
                               <Tooltip>
                                 <TooltipTrigger>
@@ -1151,7 +1175,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         name="type"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="text-sm font-medium text-[#111827]">
+                            <FormLabel className={formLabelClass}>
                               Asset Name <span className="text-[#DC2626]">*</span>
                             </FormLabel>
                             <Select
@@ -1199,7 +1223,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         name="category"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="text-sm font-medium text-[#111827]">
+                            <FormLabel className={formLabelClass}>
                               Asset Category <span className="text-[#DC2626]">*</span>
                             </FormLabel>
                             <Select
@@ -1247,7 +1271,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         name="serial"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="text-sm font-medium text-[#111827]">Serial Number</FormLabel>
+                            <FormLabel className={formLabelClass}>Serial Number</FormLabel>
                             <FormControl>
                               <Input placeholder="" className="w-full" {...field} />
                             </FormControl>
@@ -1261,7 +1285,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         name="model"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="text-sm font-medium text-[#111827]">Model Number</FormLabel>
+                            <FormLabel className={formLabelClass}>Model Number</FormLabel>
                             <FormControl>
                               <Input placeholder="" className="w-full" {...field} />
                             </FormControl>
@@ -1275,7 +1299,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         name="manufacturer"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel className="text-sm font-medium text-[#111827]">Manufacturer</FormLabel>
+                            <FormLabel className={formLabelClass}>Manufacturer</FormLabel>
                             <Select
                               key={`manufacturer-${assetId ?? "new"}-${field.value}`}
                               open={openOptionMenu === "manufacturer"}
@@ -1321,7 +1345,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="status"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">
+                          <FormLabel className={formLabelClass}>
                             Assignment Status <span className="text-[#DC2626]">*</span>
                           </FormLabel>
                           <Select onValueChange={field.onChange} value={field.value || undefined}>
@@ -1348,7 +1372,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="condition"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Condition</FormLabel>
+                          <FormLabel className={formLabelClass}>Condition</FormLabel>
                           <Select onValueChange={field.onChange} value={field.value || undefined}>
                             <FormControl>
                               <SelectTrigger className="w-full">
@@ -1383,7 +1407,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
 
                         return (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Assigned To</FormLabel>
+                          <FormLabel className={formLabelClass}>Assigned To</FormLabel>
                           <Select
                             key={`assigned-${assetId ?? "new"}-${field.value}`}
                             onValueChange={field.onChange}
@@ -1439,7 +1463,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="location"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Location</FormLabel>
+                          <FormLabel className={formLabelClass}>Location</FormLabel>
                           <Select
                             key={`location-${assetId ?? "new"}-${field.value}`}
                             open={openOptionMenu === "location"}
@@ -1485,7 +1509,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="vendor"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Vendor</FormLabel>
+                          <FormLabel className={formLabelClass}>Vendor</FormLabel>
                           <FormControl>
                             <Input placeholder="" className="w-full" {...field} />
                           </FormControl>
@@ -1499,7 +1523,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="invoiceNumber"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Invoice Number</FormLabel>
+                          <FormLabel className={formLabelClass}>Invoice Number</FormLabel>
                           <FormControl>
                             <Input placeholder="" className="w-full" {...field} />
                           </FormControl>
@@ -1513,7 +1537,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="purchaseDate"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Purchase Date</FormLabel>
+                          <FormLabel className={formLabelClass}>Purchase Date</FormLabel>
                           <FormControl>
                             <DatePicker
                               date={field.value ? new Date(field.value) : undefined}
@@ -1530,7 +1554,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="cost"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">
+                          <FormLabel className={formLabelClass}>
                             Purchase Cost <span className="text-red-500">*</span>
                           </FormLabel>
                           <FormControl>
@@ -1557,7 +1581,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       name="warrantyExpiry"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel className="text-sm font-medium text-[#111827]">Warranty Expiry Date</FormLabel>
+                          <FormLabel className={formLabelClass}>Warranty Expiry Date</FormLabel>
                           <FormControl>
                             <DatePicker
                               date={field.value ? new Date(field.value) : undefined}
@@ -1569,62 +1593,62 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       )}
                     />
 
+                    <div className="space-y-1.5">
+                      <label className={formLabelClass}>Asset Image</label>
+                      <button
+                        type="button"
+                        className="flex h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-3 hover:border-[#2563EB]/50"
+                        onClick={() => imageInputRef.current?.click()}
+                      >
+                        {form.watch("assetImage") ? (
+                          <img
+                            src={form.watch("assetImage") || ""}
+                            alt=""
+                            className="h-8 w-8 rounded-md border object-cover"
+                          />
+                        ) : (
+                          <>
+                            <Camera className="h-4 w-4 text-[#2563EB]" />
+                            <span className="text-sm font-semibold text-[#1E293B]">Add Image</span>
+                          </>
+                        )}
+                      </button>
+                      {form.watch("assetImage") ? (
+                        <button
+                          type="button"
+                          className="text-xs font-medium text-red-600 hover:underline"
+                          onClick={() => {
+                            form.setValue("assetImage", "", { shouldDirty: true });
+                            if (assetId != null) saveAssetPrimaryImage(assetId, "");
+                          }}
+                        >
+                          Remove
+                        </button>
+                      ) : null}
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/jpg,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleAssetImage(e.target.files?.[0] || null);
+                          e.target.value = "";
+                        }}
+                      />
+                    </div>
+
             </div>
           </section>
 
-          <div className="w-[140px] space-y-1.5">
-            <label className="text-sm font-medium text-[#111827]">Asset Image</label>
-            <button
-              type="button"
-              className="flex h-[72px] w-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2 hover:border-[#2563EB]/50"
-              onClick={() => imageInputRef.current?.click()}
-            >
-              {form.watch("assetImage") ? (
-                <img
-                  src={form.watch("assetImage") || ""}
-                  alt=""
-                  className="h-12 w-12 rounded-md border object-cover"
-                />
-              ) : (
-                <>
-                  <Camera className="h-5 w-5 text-[#2563EB]" />
-                  <span className="text-xs font-semibold text-[#1E293B]">Add Image</span>
-                </>
-              )}
-            </button>
-            {form.watch("assetImage") ? (
-              <button
-                type="button"
-                className="text-xs font-medium text-red-600 hover:underline"
-                onClick={() => {
-                  form.setValue("assetImage", "", { shouldDirty: true });
-                  if (assetId != null) saveAssetPrimaryImage(assetId, "");
-                }}
-              >
-                Remove
-              </button>
-            ) : null}
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/jpg,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                handleAssetImage(e.target.files?.[0] || null);
-                e.target.value = "";
-              }}
-            />
-          </div>
-
           <section className="space-y-4">
             <ModalSectionHeader icon={Calculator} title="Depreciation Settings" />
-            <div className={formFieldGridClass}>
+            <div className={assetFieldGridClass}>
               <FormField
                 control={form.control}
                 name="depreciationMethod"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">
+                    <FormLabel className={formLabelClass}>
                       Depreciation Method <span className="text-red-500">*</span>
                     </FormLabel>
                     <Select onValueChange={field.onChange} value={field.value || undefined}>
@@ -1651,7 +1675,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                 name="usefulLifeYears"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">
+                    <FormLabel className={formLabelClass}>
                       Useful Life <span className="text-red-500">*</span>
                     </FormLabel>
                     <div className="flex gap-2">
@@ -1695,7 +1719,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                 name="residualValue"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">Residual Value</FormLabel>
+                    <FormLabel className={formLabelClass}>Residual Value</FormLabel>
                     <FormControl>
                       <div className="relative">
                         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-[#6B7280]">
@@ -1720,7 +1744,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                 name="depreciationStartDate"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">
+                    <FormLabel className={formLabelClass}>
                       Depreciation Start Date <span className="text-red-500">*</span>
                     </FormLabel>
                     <FormControl>
@@ -1739,7 +1763,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                 name="depreciationFrequency"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">Depreciation Frequency</FormLabel>
+                    <FormLabel className={formLabelClass}>Depreciation Frequency</FormLabel>
                     <Select onValueChange={field.onChange} value={field.value || "Monthly"}>
                       <FormControl>
                         <SelectTrigger className="w-full">
@@ -1762,7 +1786,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                 name="depreciationBook"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-sm font-medium text-[#1E3A8A]">Depreciation Book</FormLabel>
+                    <FormLabel className={formLabelClass}>Depreciation Book</FormLabel>
                     <Select
                       onValueChange={field.onChange}
                       value={field.value || "Financial (SFRS(I))"}
@@ -1785,17 +1809,19 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
             </div>
           </section>
 
-          <div className={formFieldGrid2Class}>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-stretch">
             <FormField
               control={form.control}
               name="description"
               render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-sm font-medium text-[#111827]">Description / Notes</FormLabel>
+                <FormItem className="flex h-full min-h-[140px] flex-col gap-2 space-y-0">
+                  <FormLabel className={cn("shrink-0", formLabelClass)}>
+                    Description / Notes
+                  </FormLabel>
                   <FormControl>
                     <Textarea
                       placeholder=""
-                      className="min-h-[100px] resize-none"
+                      className="min-h-0 flex-1 resize-none"
                       {...field}
                     />
                   </FormControl>
@@ -1804,74 +1830,88 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
               )}
             />
 
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-[#111827]">Attachments</label>
-              <div className="space-y-3">
-                <div className="flex flex-col items-start gap-1">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(event) => {
-                      void handleFilesSelected(event.target.files);
-                      event.target.value = "";
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="border-[#E5E7EB] text-[#111827]"
-                  >
-                    <Upload className="mr-2 h-4 w-4" />
-                    Upload Files
-                  </Button>
-                  <p className="text-xs text-[#6B7280]">
+            <div className="flex h-full min-h-[140px] flex-col rounded-xl border border-[#E8EEF5] bg-white p-3">
+              <div className="mb-2 flex items-start gap-2.5">
+                <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[#0F172A]">Attachments</div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[#64748B]">
                     Attach invoices, warranty cards or photos.
                   </p>
                 </div>
-
-                {attachments.length > 0 && (
-                  <ul className="space-y-2">
-                    {attachments.map((attachment) => (
-                      <li
-                        key={attachment.id}
-                        className="flex items-center justify-between gap-3 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-2"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => viewAssetAttachment(attachment)}
-                          className="min-w-0 flex-1 truncate text-left text-sm font-medium text-[#2563EB] hover:underline"
-                          title={`View ${attachment.name}`}
-                        >
-                          {attachment.name}
-                        </button>
-                        <span className="shrink-0 text-xs text-[#6B7280]">
-                          {formatFileSize(attachment.size)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => downloadAssetAttachment(attachment)}
-                          className="shrink-0 rounded p-1 text-[#6B7280] transition-colors hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                          aria-label={`Download ${attachment.name}`}
-                          title="Download"
-                        >
-                          <Download className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAttachment(attachment.id)}
-                          className="shrink-0 rounded p-1 text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#DC2626]"
-                          aria-label={`Remove ${attachment.name}`}
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                className="hidden"
+                onChange={(event) => {
+                  void handleFilesSelected(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleFilesSelected(e.dataTransfer.files);
+                }}
+                className="flex w-full flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFC] px-3 py-4 text-center transition-colors hover:border-[#93C5FD] hover:bg-[#F8FBFF]"
+              >
+                <CloudUpload className="h-6 w-6 text-[#2563EB]" strokeWidth={1.6} />
+                <div className="text-sm text-[#475569]">
+                  Drag &amp; drop or{" "}
+                  <span className="font-semibold text-[#2563EB]">click to upload</span>
+                </div>
+                <div className="text-xs text-[#94A3B8]">PDF, JPG, PNG (max 5 MB)</div>
+              </button>
+
+              {attachments.length > 0 && (
+                <ul className="mt-3 space-y-2">
+                  {attachments.map((attachment) => (
+                    <li
+                      key={attachment.id}
+                      className="flex items-center justify-between gap-3 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => viewAssetAttachment(attachment)}
+                        className="min-w-0 flex-1 truncate text-left text-sm font-medium text-[#2563EB] hover:underline"
+                        title={`View ${attachment.name}`}
+                      >
+                        {attachment.name}
+                      </button>
+                      <span className="shrink-0 text-xs text-[#6B7280]">
+                        {formatFileSize(attachment.size)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => downloadAssetAttachment(attachment)}
+                        className="shrink-0 rounded p-1 text-[#6B7280] transition-colors hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                        aria-label={`Download ${attachment.name}`}
+                        title="Download"
+                      >
+                        <Download className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachment(attachment.id)}
+                        className="shrink-0 rounded p-1 text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#DC2626]"
+                        aria-label={`Remove ${attachment.name}`}
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
 

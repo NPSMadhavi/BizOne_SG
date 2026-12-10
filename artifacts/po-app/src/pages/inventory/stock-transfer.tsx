@@ -40,6 +40,11 @@ import {
   InventorySectionCard,
   InventoryStatusBadge,
   formatCurrency,
+  inventoryCreateButtonClass,
+  inventoryCreateButtonStyle,
+  inventoryFieldClass,
+  inventoryThClass,
+  inventoryTrClass,
 } from "./inventory-page-ui";
 
 type StockRow = {
@@ -307,7 +312,8 @@ export default function StockTransferPage() {
         action={
           <Button
             onClick={() => setDialogOpen(true)}
-            className="gap-2 bg-[#1265d8] hover:bg-[#0d55b8] shadow-sm h-9"
+            className={cn("gap-2", inventoryCreateButtonClass)}
+            style={inventoryCreateButtonStyle}
           >
             <Plus className="h-4 w-4" /> Create Stock Transfer
           </Button>
@@ -415,10 +421,10 @@ export default function StockTransferPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <div className="relative min-w-0 flex-1">
+              <div className="relative w-full max-w-sm">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
                 <Input
-                  className="h-10 pl-9"
+                  className={cn("pl-10", inventoryFieldClass)}
                   placeholder="Search transfer #, warehouse, item, or remarks..."
                   value={transferSearch}
                   onChange={(e) => setTransferSearch(e.target.value)}
@@ -427,17 +433,17 @@ export default function StockTransferPage() {
             </div>
 
             <div className="overflow-x-auto -mx-5 -mb-5">
-              <table className="w-full text-sm">
+              <table className="w-full border-collapse text-sm">
                 <thead>
-                  <tr className="border-y border-[#E5E7EB] bg-[#F9FAFB] text-left text-xs font-semibold uppercase tracking-wide text-[#6B7280]">
-                    <th className="px-5 py-3">Transfer #</th>
-                    <th className="px-5 py-3">Date</th>
-                    <th className="px-5 py-3">From Warehouse</th>
-                    <th className="px-5 py-3">To Warehouse</th>
-                    <th className="px-5 py-3">Transferred Items</th>
-                    <th className="px-5 py-3">Sales Person</th>
-                    <th className="px-5 py-3">Remarks</th>
-                    <th className="px-5 py-3 text-center">Status</th>
+                  <tr className="border-0">
+                    <th className={cn(inventoryThClass, "rounded-l-xl")}>Transfer #</th>
+                    <th className={inventoryThClass}>Date</th>
+                    <th className={inventoryThClass}>From Warehouse</th>
+                    <th className={inventoryThClass}>To Warehouse</th>
+                    <th className={inventoryThClass}>Transferred Items</th>
+                    <th className={inventoryThClass}>Sales Person</th>
+                    <th className={inventoryThClass}>Remarks</th>
+                    <th className={cn(inventoryThClass, "rounded-r-xl text-center")}>Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -457,7 +463,7 @@ export default function StockTransferPage() {
                     paginatedTransfers.map((tr) => (
                       <tr
                         key={tr.id}
-                        className="border-b border-[#F3F4F6] last:border-0 hover:bg-[#F9FAFB]/60 transition-colors"
+                        className={cn(inventoryTrClass, "last:border-0 transition-colors")}
                       >
                         <td className="px-5 py-3 font-semibold text-[#1265d8]">
                           {tr.transferNumber}
@@ -534,10 +540,10 @@ export default function StockTransferPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <div className="relative min-w-0 flex-1">
+              <div className="relative w-full max-w-sm">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
                 <Input
-                  className="h-10 pl-9"
+                  className={cn("pl-10", inventoryFieldClass)}
                   placeholder="Search item code or name..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -546,16 +552,16 @@ export default function StockTransferPage() {
             </div>
 
             <div className="overflow-x-auto -mx-5 -mb-5">
-              <table className="w-full text-sm">
+              <table className="w-full border-collapse text-sm">
                 <thead>
-                  <tr className="border-y border-[#E5E7EB] bg-[#F9FAFB] text-left text-xs font-semibold uppercase tracking-wide text-[#6B7280]">
-                    <th className="px-5 py-3">Item Code</th>
-                    <th className="px-5 py-3">Item Name</th>
-                    <th className="px-5 py-3">Warehouse</th>
-                    <th className="px-5 py-3">Sales Person</th>
-                    <th className="px-5 py-3">Availability</th>
-                    <th className="px-5 py-3">Unit</th>
-                    <th className="px-5 py-3 text-right">Value</th>
+                  <tr className="border-0">
+                    <th className={cn(inventoryThClass, "rounded-l-xl")}>Item Code</th>
+                    <th className={inventoryThClass}>Item Name</th>
+                    <th className={inventoryThClass}>Warehouse</th>
+                    <th className={inventoryThClass}>Sales Person</th>
+                    <th className={inventoryThClass}>Availability</th>
+                    <th className={inventoryThClass}>Unit</th>
+                    <th className={cn(inventoryThClass, "rounded-r-xl text-right")}>Value</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -575,7 +581,7 @@ export default function StockTransferPage() {
                     paginatedStock.map((row) => (
                       <tr
                         key={`${row.warehouseId}-${row.stockItemId}`}
-                        className="border-b border-[#F3F4F6] last:border-0 hover:bg-[#F9FAFB]/60 transition-colors"
+                        className={cn(inventoryTrClass, "last:border-0 transition-colors")}
                       >
                         <td className="px-5 py-3 font-medium text-[#111827]">{row.itemCode}</td>
                         <td className="px-5 py-3 text-[#374151]">{row.itemName}</td>
@@ -744,9 +750,15 @@ export default function StockTransferPage() {
               <Button type="button" variant="outline" size="sm" onClick={() => setDialogOpen(false)} disabled={saving}>
                 Cancel
               </Button>
-              <Button type="button" size="sm" className="gap-2 bg-[#1265d8] hover:bg-[#0d55b8]" onClick={() => void handleTransfer()} disabled={saving}>
+              <Button
+                type="button"
+                className={cn("gap-2", inventoryCreateButtonClass)}
+                style={inventoryCreateButtonStyle}
+                onClick={() => void handleTransfer()}
+                disabled={saving}
+              >
                 <Send className="h-3.5 w-3.5" />
-                {saving ? "Transferring…" : "Transfer"}
+                {saving ? "Transferring…" : "Save"}
               </Button>
             </div>
           </div>

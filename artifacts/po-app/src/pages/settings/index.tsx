@@ -18,6 +18,27 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { useSearch } from "wouter";
 import { SETTINGS_TABS } from "@/lib/veda-page-sections";
+import { cn } from "@/lib/utils";
+import { ManagementPageHeader } from "@/operations-8june/components/layout/ManagementPageUI";
+import {
+  inventoryCreateButtonClass,
+  inventoryCreateButtonStyle,
+  inventoryFieldClass,
+  inventorySelectTriggerClass,
+} from "@/pages/inventory/inventory-page-ui";
+
+const settingsFieldLabelClass = "text-[13px] font-semibold text-[#334155]";
+const settingsModalShellClass = cn(
+  "gap-0 overflow-hidden border-0 p-0 sm:rounded-2xl",
+  "shadow-[0_24px_64px_rgba(15,23,42,0.22)]",
+  "max-h-[90vh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+  "[&>button]:right-4 [&>button]:top-4 [&>button]:flex [&>button]:h-8 [&>button]:w-8",
+  "[&>button]:items-center [&>button]:justify-center [&>button]:rounded-full",
+  "[&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:opacity-100",
+  "[&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC] [&>button]:focus:ring-[#3B82F6]/30",
+);
+const settingsCancelBtnClass =
+  "h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[14px] font-semibold text-[#334155] hover:bg-[#F8FAFC]";
 
 type RunningNumberConfig = {
   prefix: string;
@@ -530,10 +551,8 @@ export default function Settings() {
   };
 
   return (
-    <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">Settings</h1>
-      </div>
+    <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-8">
+      <ManagementPageHeader title="Settings" />
 
       {selectedCompany && (
         <div className="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 mb-6">
@@ -668,7 +687,12 @@ export default function Settings() {
                       </div>
                     </div>
                     {isAdmin && (
-                      <Button onClick={handleSaveGst} disabled={gstSaving} className="gap-2">
+                      <Button
+                        onClick={handleSaveGst}
+                        disabled={gstSaving}
+                        className={cn("gap-2", inventoryCreateButtonClass)}
+                        style={inventoryCreateButtonStyle}
+                      >
                         <Save className="h-4 w-4" />
                         {gstSaving ? "Saving..." : "Save"}
                       </Button>
@@ -775,7 +799,12 @@ export default function Settings() {
                   ))}
                   <div className="flex items-center gap-3">
                     {isAdmin && (
-                      <Button onClick={handleSaveRunningNumbers} disabled={updateSettings.isPending} className="gap-2">
+                      <Button
+                        onClick={handleSaveRunningNumbers}
+                        disabled={updateSettings.isPending}
+                        className={cn("gap-2", inventoryCreateButtonClass)}
+                        style={inventoryCreateButtonStyle}
+                      >
                         <Save className="h-4 w-4" />
                         {updateSettings.isPending ? "Saving..." : "Save Running Numbers"}
                       </Button>
@@ -791,15 +820,30 @@ export default function Settings() {
         </TabsContent>
 
         <Dialog open={gstPasswordOpen} onOpenChange={(open) => { if (!gstSaving) setGstPasswordOpen(open); }}>
-          <DialogContent className="max-w-sm">
-            <DialogHeader>
-              <DialogTitle>Confirm GST update</DialogTitle>
-              <DialogDescription>
-                Enter your login password. GST changes only when the password is correct.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="space-y-1.5">
-              <Label htmlFor="gst-password">Password</Label>
+          <DialogContent className={cn(settingsModalShellClass, "sm:max-w-md")}>
+            <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
+              <div
+                className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+                aria-hidden
+              />
+              <DialogHeader className="relative space-y-0 text-left">
+                <div className="flex items-start gap-3 pr-10">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                    <Percent className="h-5 w-5" strokeWidth={2.1} />
+                  </span>
+                  <div className="min-w-0 pt-0.5">
+                    <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                      Confirm GST update
+                    </DialogTitle>
+                    <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                      Enter your login password. GST changes only when the password is correct.
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+            </div>
+            <div className="space-y-1.5 px-6 py-5">
+              <Label htmlFor="gst-password" className={settingsFieldLabelClass}>Password</Label>
               <Input
                 id="gst-password"
                 type="password"
@@ -807,11 +851,17 @@ export default function Settings() {
                 value={gstPassword}
                 onChange={(e) => setGstPassword(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") confirmGstSave(); }}
+                className={inventoryFieldClass}
               />
             </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setGstPasswordOpen(false)} disabled={gstSaving}>Cancel</Button>
-              <Button onClick={confirmGstSave} disabled={gstSaving || !gstPassword}>
+            <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
+              <Button variant="outline" onClick={() => setGstPasswordOpen(false)} disabled={gstSaving} className={settingsCancelBtnClass}>Cancel</Button>
+              <Button
+                onClick={confirmGstSave}
+                disabled={gstSaving}
+                className={cn(inventoryCreateButtonClass, "px-5")}
+                style={inventoryCreateButtonStyle}
+              >
                 {gstSaving ? "Saving..." : "Update GST"}
               </Button>
             </DialogFooter>
@@ -904,7 +954,12 @@ export default function Settings() {
                   </div>
                   <div className="flex items-center gap-3 flex-wrap pt-1">
                     {isAdmin && (
-                      <Button onClick={handleSaveSmtp} disabled={updateSettings.isPending} className="gap-2">
+                      <Button
+                        onClick={handleSaveSmtp}
+                        disabled={updateSettings.isPending}
+                        className={cn("gap-2", inventoryCreateButtonClass)}
+                        style={inventoryCreateButtonStyle}
+                      >
                         <Save className="h-4 w-4" />
                         {updateSettings.isPending ? "Saving..." : "Save Email Settings"}
                       </Button>
@@ -974,7 +1029,11 @@ export default function Settings() {
                 </p>
               </div>
               {isAdmin && (
-                <Button onClick={() => setAddCompanyOpen(true)} className="gap-2 shrink-0">
+                <Button
+                  onClick={() => setAddCompanyOpen(true)}
+                  className={cn("gap-2 shrink-0", inventoryCreateButtonClass)}
+                  style={inventoryCreateButtonStyle}
+                >
                   <Plus className="h-4 w-4" />
                   Add Company
                 </Button>
@@ -1131,7 +1190,8 @@ export default function Settings() {
                       <Button
                         onClick={() => handleSaveCompany(company as any)}
                         disabled={savingCompany === company.id}
-                        className="gap-2"
+                        className={cn("gap-2", inventoryCreateButtonClass)}
+                        style={inventoryCreateButtonStyle}
                       >
                         <Save className="h-4 w-4" />
                         {savingCompany === company.id ? "Saving..." : "Save Changes"}
@@ -1145,31 +1205,44 @@ export default function Settings() {
 
           {/* Add Company Dialog */}
           <Dialog open={addCompanyOpen} onOpenChange={setAddCompanyOpen}>
-            <DialogContent className="max-w-lg">
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  <Building2 className="h-5 w-5 text-primary" />
-                  Add New Company
-                </DialogTitle>
-                <DialogDescription>
-                  Creates a new company with its own isolated settings, SMTP, running numbers, GST rate, and documents. All admin users will be automatically assigned to it.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4 py-2">
+            <DialogContent className={cn(settingsModalShellClass, "sm:max-w-lg")}>
+              <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
+                <div
+                  className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+                  aria-hidden
+                />
+                <DialogHeader className="relative space-y-0 text-left">
+                  <div className="flex items-start gap-3 pr-10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                      <Building2 className="h-5 w-5" strokeWidth={2.1} />
+                    </span>
+                    <div className="min-w-0 pt-0.5">
+                      <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                        Add New Company
+                      </DialogTitle>
+                      <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                        Creates a new company with its own isolated settings, SMTP, running numbers, GST rate, and documents. All admin users will be automatically assigned to it.
+                      </DialogDescription>
+                    </div>
+                  </div>
+                </DialogHeader>
+              </div>
+              <div className="space-y-4 px-6 py-5">
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1.5 col-span-2">
-                    <Label htmlFor="nc-name">Company Name <span className="text-destructive">*</span></Label>
+                    <Label htmlFor="nc-name" className={settingsFieldLabelClass}>Company Name <span className="text-destructive">*</span></Label>
                     <Input
                       id="nc-name"
                       placeholder="e.g. My Company Pte. Ltd."
                       value={newCompany.name}
                       onChange={e => setNewCompany(p => ({ ...p, name: e.target.value }))}
+                      className={inventoryFieldClass}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="nc-country">Country <span className="text-destructive">*</span></Label>
+                    <Label htmlFor="nc-country" className={settingsFieldLabelClass}>Country <span className="text-destructive">*</span></Label>
                     <Select value={newCompany.country} onValueChange={v => setNewCompany(p => ({ ...p, country: v }))}>
-                      <SelectTrigger id="nc-country">
+                      <SelectTrigger id="nc-country" className={inventorySelectTriggerClass}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1184,16 +1257,17 @@ export default function Settings() {
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="nc-reg">Registration No.</Label>
+                    <Label htmlFor="nc-reg" className={settingsFieldLabelClass}>Registration No.</Label>
                     <Input
                       id="nc-reg"
                       placeholder="e.g. 200812581D"
                       value={newCompany.registrationNo}
                       onChange={e => setNewCompany(p => ({ ...p, registrationNo: e.target.value }))}
+                      className={inventoryFieldClass}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>GST Registered</Label>
+                    <Label className={settingsFieldLabelClass}>GST Registered</Label>
                     <div className="flex items-center gap-3 pt-1">
                       <Switch
                         checked={newCompany.gstRegistered}
@@ -1205,7 +1279,7 @@ export default function Settings() {
                     </div>
                     {newCompany.gstRegistered && (
                       <Input
-                        className="mt-2"
+                        className={cn("mt-2", inventoryFieldClass)}
                         id="nc-gstreg"
                         placeholder="GST Reg. No. e.g. M90365727T"
                         value={newCompany.gstRegNo}
@@ -1214,37 +1288,40 @@ export default function Settings() {
                     )}
                   </div>
                   <div className="space-y-1.5 col-span-2">
-                    <Label htmlFor="nc-address">Address</Label>
+                    <Label htmlFor="nc-address" className={settingsFieldLabelClass}>Address</Label>
                     <Input
                       id="nc-address"
                       placeholder="Full registered address"
                       value={newCompany.address}
                       onChange={e => setNewCompany(p => ({ ...p, address: e.target.value }))}
+                      className={inventoryFieldClass}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="nc-email">Email</Label>
+                    <Label htmlFor="nc-email" className={settingsFieldLabelClass}>Email</Label>
                     <Input
                       id="nc-email"
                       type="email"
                       placeholder="info@company.com"
                       value={newCompany.email}
                       onChange={e => setNewCompany(p => ({ ...p, email: e.target.value }))}
+                      className={inventoryFieldClass}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="nc-phone">Phone</Label>
+                    <Label htmlFor="nc-phone" className={settingsFieldLabelClass}>Phone</Label>
                     <Input
                       id="nc-phone"
                       placeholder="+65 6123 4567"
                       value={newCompany.phone}
                       onChange={e => setNewCompany(p => ({ ...p, phone: e.target.value }))}
+                      className={inventoryFieldClass}
                     />
                   </div>
                 </div>
                 {/* Logo upload for new company */}
                 <div className="space-y-2">
-                  <Label>Company Logo <span className="text-xs text-muted-foreground font-normal">optional — shown in sidebar</span></Label>
+                  <Label className={settingsFieldLabelClass}>Company Logo <span className="text-xs text-muted-foreground font-normal">optional — shown in sidebar</span></Label>
                   <div className="flex items-center gap-3">
                     {newCompany.logoUrl ? (
                       <div className="relative group">
@@ -1274,9 +1351,14 @@ export default function Settings() {
                   Default GST rate will be set to <strong>{newCompany.country === "IN" ? "18%" : "9%"}</strong> based on the selected country. You can change it afterwards in Settings → Tax.
                 </p>
               </div>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setAddCompanyOpen(false)} disabled={addingCompany}>Cancel</Button>
-                <Button onClick={handleAddCompany} disabled={addingCompany || !newCompany.name.trim()} className="gap-2">
+              <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
+                <Button variant="outline" onClick={() => setAddCompanyOpen(false)} disabled={addingCompany} className={settingsCancelBtnClass}>Cancel</Button>
+                <Button
+                  onClick={handleAddCompany}
+                  disabled={addingCompany}
+                  className={cn("gap-2", inventoryCreateButtonClass)}
+                  style={inventoryCreateButtonStyle}
+                >
                   <Plus className="h-4 w-4" />
                   {addingCompany ? "Creating..." : "Create Company"}
                 </Button>
@@ -1286,18 +1368,26 @@ export default function Settings() {
 
           {/* Delete Confirmation Dialog */}
           <Dialog open={deleteConfirmId !== null} onOpenChange={open => { if (!open && deletingCompany === null) { setDeleteConfirmId(null); setDeletePassword(""); } }}>
-            <DialogContent className="max-w-sm">
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2 text-destructive">
-                  <Trash2 className="h-5 w-5" />
-                  Delete Company
-                </DialogTitle>
-                <DialogDescription>
-                  This will permanently delete <strong>{(companies || []).find(c => c.id === deleteConfirmId)?.name}</strong> and all its documents, settings, vendors, customers, and stock data. Enter your login password to confirm.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-1.5">
-                <Label htmlFor="delete-company-password">Password</Label>
+            <DialogContent className={cn(settingsModalShellClass, "sm:max-w-md")}>
+              <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
+                <DialogHeader className="relative space-y-0 text-left">
+                  <div className="flex items-start gap-3 pr-10">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EF4444] text-white shadow-[0_8px_18px_rgba(239,68,68,0.35)]">
+                      <Trash2 className="h-5 w-5" strokeWidth={2.1} />
+                    </span>
+                    <div className="min-w-0 pt-0.5">
+                      <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                        Delete Company
+                      </DialogTitle>
+                      <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                        This will permanently delete <strong>{(companies || []).find(c => c.id === deleteConfirmId)?.name}</strong> and all its documents, settings, vendors, customers, and stock data. Enter your login password to confirm.
+                      </DialogDescription>
+                    </div>
+                  </div>
+                </DialogHeader>
+              </div>
+              <div className="space-y-1.5 px-6 py-5">
+                <Label htmlFor="delete-company-password" className={settingsFieldLabelClass}>Password</Label>
                 <Input
                   id="delete-company-password"
                   type="password"
@@ -1305,18 +1395,19 @@ export default function Settings() {
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && deleteConfirmId && deletePassword) handleDeleteCompany(deleteConfirmId);
+                    if (e.key === "Enter" && deleteConfirmId) handleDeleteCompany(deleteConfirmId);
                   }}
                   placeholder="Enter your login password"
+                  className={inventoryFieldClass}
                 />
               </div>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => { setDeleteConfirmId(null); setDeletePassword(""); }} disabled={deletingCompany !== null}>Cancel</Button>
+              <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
+                <Button variant="outline" onClick={() => { setDeleteConfirmId(null); setDeletePassword(""); }} disabled={deletingCompany !== null} className={settingsCancelBtnClass}>Cancel</Button>
                 <Button
                   variant="destructive"
                   onClick={() => deleteConfirmId && handleDeleteCompany(deleteConfirmId)}
-                  disabled={deletingCompany !== null || !deletePassword}
-                  className="gap-2"
+                  disabled={deletingCompany !== null}
+                  className="h-10 gap-2 rounded-xl px-5"
                 >
                   {deletingCompany !== null ? "Deleting..." : "OK"}
                 </Button>
@@ -1393,7 +1484,11 @@ export default function Settings() {
 
             {isAdmin && (
               <div className="flex justify-end">
-                <Button onClick={handleSaveDocs} className="gap-2">
+                <Button
+                  onClick={handleSaveDocs}
+                  className={cn("gap-2", inventoryCreateButtonClass)}
+                  style={inventoryCreateButtonStyle}
+                >
                   <Save className="h-4 w-4" />
                   Save Document Settings
                 </Button>
@@ -1499,7 +1594,12 @@ export default function Settings() {
                   </div>
 
                   <div className="flex justify-end pt-1">
-                    <Button onClick={handleSaveMaintenance} disabled={maintSaving} className="gap-2">
+                    <Button
+                      onClick={handleSaveMaintenance}
+                      disabled={maintSaving}
+                      className={cn("gap-2", inventoryCreateButtonClass)}
+                      style={inventoryCreateButtonStyle}
+                    >
                       <Save className="h-4 w-4" />
                       {maintSaving ? "Saving..." : "Save Maintenance Settings"}
                     </Button>
@@ -1670,8 +1770,9 @@ export default function Settings() {
                       {isAdmin ? (
                         <Button
                           onClick={handleSaveLetters}
-                          disabled={updateSettings.isPending || (!demobLetterTemplate && !workContractTemplate)}
-                          className="gap-2 bg-[#2B7BE8] text-sm hover:bg-[#2569c7]"
+                          disabled={updateSettings.isPending}
+                          className={cn("gap-2", inventoryCreateButtonClass)}
+                          style={inventoryCreateButtonStyle}
                         >
                           <Save className="h-4 w-4" />
                           {updateSettings.isPending ? "Saving..." : "Save Letter Templates"}

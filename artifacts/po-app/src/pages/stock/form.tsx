@@ -1198,7 +1198,7 @@ export default function StockItemFormPage() {
           <ModalSectionHeader icon={Package} title="Basic Information" />
           <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 Item Code <span className="text-destructive">*</span>
               </Label>
               <Input
@@ -1210,7 +1210,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 Item Name <span className="text-destructive">*</span>
               </Label>
               <Input
@@ -1220,7 +1220,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 Item Type <span className="text-destructive">*</span>
               </Label>
               <Select
@@ -1244,7 +1244,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Stock Group</Label>
+              <Label className="text-base font-semibold text-[#334155]">Stock Group</Label>
               <Select
                 open={stockGroupOpen}
                 onOpenChange={setStockGroupOpen}
@@ -1307,7 +1307,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Category</Label>
+              <Label className="text-base font-semibold text-[#334155]">Category</Label>
               <Input
                 value={form.category}
                 onChange={(e) => setField("category", e.target.value)}
@@ -1315,7 +1315,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Brand</Label>
+              <Label className="text-base font-semibold text-[#334155]">Brand</Label>
               <Input
                 value={form.brand}
                 onChange={(e) => setField("brand", e.target.value)}
@@ -1323,7 +1323,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Batch wise detail</Label>
+              <Label className="text-base font-semibold text-[#334155]">Batch wise detail</Label>
               {creatingBatch ? (
                 <Input
                   ref={newBatchInputRef}
@@ -1389,7 +1389,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Manufacturing date</Label>
+              <Label className="text-base font-semibold text-[#334155]">Manufacturing date</Label>
               <SyncBridgeDatePicker
                 value={form.manufacturingDate || ""}
                 onChange={(v) => setField("manufacturingDate", v || "")}
@@ -1397,7 +1397,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Expiry date</Label>
+              <Label className="text-base font-semibold text-[#334155]">Expiry date</Label>
               <SyncBridgeDatePicker
                 value={form.expiryDate || ""}
                 onChange={(v) => setField("expiryDate", v || "")}
@@ -1405,7 +1405,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">UOM</Label>
+              <Label className="text-base font-semibold text-[#334155]">UOM</Label>
               <Select
                 value={form.uom}
                 onValueChange={(v) => {
@@ -1428,7 +1428,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Sub UOM</Label>
+              <Label className="text-base font-semibold text-[#334155]">Sub UOM</Label>
               <Select key={`${form.uom}-${subUomSelectKey}`} onValueChange={(v) => addSubUom(v)}>
                 <SelectTrigger>
                   <SelectValue placeholder={`Select Sub UOM for ${form.uom || "UOM"}`} />
@@ -1462,7 +1462,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Price Levels</Label>
+              <Label className="text-base font-semibold text-[#334155]">Price Levels</Label>
               <Select
                 value={
                   FIXED_PRICE_LEVELS.some((l) => l.id === form.selectedPriceLevel)
@@ -1498,7 +1498,7 @@ export default function StockItemFormPage() {
         <section className="space-y-4">
           <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Opening Qty</Label>
+              <Label className="text-base font-semibold text-[#334155]">Opening Qty</Label>
               <Input
                 type="number"
                 min={0}
@@ -1509,7 +1509,7 @@ export default function StockItemFormPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Unit Price</Label>
+              <Label className="text-base font-semibold text-[#334155]">Unit Price</Label>
               <Input
                 type="number"
                 min={0}
@@ -1528,7 +1528,7 @@ export default function StockItemFormPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Total Value</Label>
+              <Label className="text-base font-semibold text-[#334155]">Total Value</Label>
               <Input
                 readOnly
                 value={(() => {
@@ -1547,7 +1547,7 @@ export default function StockItemFormPage() {
 
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-6">
             <div className="w-[140px] shrink-0 space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Item Image</Label>
+              <Label className="text-base font-semibold text-[#334155]">Item Image</Label>
               <button
                 type="button"
                 className="flex h-[72px] w-full cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2 hover:border-[#2563EB]/50"
@@ -1611,7 +1611,7 @@ export default function StockItemFormPage() {
               </div>
 
               <div className="w-full max-w-sm space-y-1.5 sm:w-[280px]">
-                <Label className="text-sm font-medium text-[#111827]">Barcode</Label>
+                <Label className="text-base font-semibold text-[#334155]">Barcode</Label>
                 <div className="flex gap-2">
                   <Input
                     value={form.barcode}
@@ -1641,7 +1641,7 @@ export default function StockItemFormPage() {
 
           <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 Purchase Cost <span className="text-destructive">*</span>
               </Label>
               <Input
@@ -1673,7 +1673,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 Pricing Method <span className="text-destructive">*</span>
               </Label>
               <Select value={form.pricingMethod} onValueChange={(v) => setField("pricingMethod", v)}>
@@ -1688,7 +1688,7 @@ export default function StockItemFormPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 {form.selectedPriceLevel
                   ? `${priceLevels.find((l) => l.id === form.selectedPriceLevel)?.name || "Level"} Selling Price`
                   : form.isWeightBased
@@ -1725,7 +1725,7 @@ export default function StockItemFormPage() {
 
           <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 {form.selectedPriceLevel ? "Markup % (selected level)" : "Markup %"}
               </Label>
               <div className="relative">
@@ -1754,7 +1754,7 @@ export default function StockItemFormPage() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">
+              <Label className="text-base font-semibold text-[#334155]">
                 {form.selectedPriceLevel ? "Margin % (selected level)" : "Margin %"}
               </Label>
               <div className="relative">
@@ -1784,7 +1784,7 @@ export default function StockItemFormPage() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-sm font-medium text-[#111827]">Effective from</Label>
+              <Label className="text-base font-semibold text-[#334155]">Effective from</Label>
               <SyncBridgeDatePicker
                 value={form.purchasePriceDate || todayYmd()}
                 onChange={(v) => setField("purchasePriceDate", v || todayYmd())}

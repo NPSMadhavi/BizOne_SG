@@ -34,6 +34,7 @@ import { DeliveryDateField } from "@/components/delivery-date-field";
 import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
+import { CurrencyFieldCard } from "@/components/currency-field-card";
 import { manpowerLineFromCustomer } from "@/lib/customer-manpower-line";
 import { blankManpowerLine, emptyManpowerDetails, manpowerDetailsSchema, ManpowerCustomerExtraFields, ManpowerLineItemsTable, ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard, quotationLineAmount } from "@/components/manpower-quotation-fields";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
@@ -43,9 +44,8 @@ import { ImportItemsDialog } from "@/components/import-items-dialog";
 import { ImportFromQuotationDialog } from "@/components/import-from-quotation-dialog";
 import { CustomerPoUploadDialog, type ExtractedPoData } from "@/components/customer-po-upload-dialog";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSalesPersons } from "@/hooks/use-sales-persons";
-import { CURRENCIES, normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
+import { normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
 const itemSchema = z.object({
   type: z.enum(["item", "section"]).default("item"),
   sectionLabel: z.string().default(""),
@@ -452,7 +452,7 @@ export default function QuotationNew() {
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-4">
           <Button
- type="button"
+            type="button"
  variant="ghost"
  size="icon"
  onClick={() => setLocation("/quotations")}
@@ -466,7 +466,7 @@ export default function QuotationNew() {
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <Button
- type="button"
+            type="button"
  variant="outline"
  className="gap-2 border-dashed border-violet-500/60 text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-950/30"
  onClick={() => setAiOpen(true)}
@@ -475,7 +475,7 @@ export default function QuotationNew() {
             Generate with AI
           </Button>
           <Button
- type="button"
+            type="button"
  variant="outline"
  className="gap-2 border-dashed border-primary/50 text-primary hover:bg-primary/5"
  onClick={() => setPoUploadOpen(true)}
@@ -494,56 +494,13 @@ export default function QuotationNew() {
 
       <Form {...form}>
         <form onSubmit={form.handleSubmit((v) => onSubmit(v))} className="space-y-8">
-          <Card>
-            <CardHeader className="pb-3 flex flex-row items-center justify-between gap-4">
-              <div>
-                <CardTitle className="text-lg">Currency</CardTitle>
-                <p className="text-xs text-muted-foreground mt-0.5">Select by code or full name</p>
-              </div>
-              <div className="w-64">
-                <Select
-                  value={currency}
-                  onValueChange={(val) => form.setValue("currency", normalizeCurrency(val))}
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Select currency…" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {CURRENCIES.map((c) => (
-                      <SelectItem key={c.code} value={c.code}>
-                        {c.code} — {c.name} ({c.symbol})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap gap-2">
-                {CURRENCIES.slice(0, 6).map(c => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => form.setValue("currency", c.code)}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium border transition-colors ${currency === c.code ? "bg-primary text-primary-foreground border-primary" : "border-border hover:bg-muted"}`}
-                  >
-                    {c.code} – {c.symbol}
-                  </button>
-                ))}
-                {!CURRENCIES.slice(0, 6).some(c => c.code === currency) && (
-                  <button
-                    type="button"
-                    className="px-4 py-1.5 rounded-full text-sm font-medium border bg-primary text-primary-foreground border-primary"
-                  >
-                    {CURRENCIES.find(c => c.code === currency)?.label || currency}
-                  </button>
-                )}
-              </div>
-            </CardContent>
-          </Card>
+          <CurrencyFieldCard
+            value={currency}
+            onChange={(val) => form.setValue("currency", normalizeCurrency(val))}
+          />
 
           <div className="space-y-6">
-            <Card>
+            <Card className="rounded-xl border border-[#E8EEF5] shadow-sm">
               <CardHeader className="pb-4">
                 <CardTitle className="text-lg">Customer Details</CardTitle>
               </CardHeader>
@@ -551,98 +508,105 @@ export default function QuotationNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex min-h-9 items-center justify-between gap-2">
-                        <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <FormControl>
+                            <ContactAutocomplete
+                              type="customer"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("customerName", c.name);
+                                  if (c.address) form.setValue("customerAddress", c.address);
+                                  if (c.contact) form.setValue("customerContact", c.contact);
+                                  if (c.email) form.setValue("customerContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                  window.dispatchEvent(
+                                  new CustomEvent("veda:directory-entry-selected", {
+                                  detail: {
+                                  type: "customer",
+                                  entry: {
+                                  name: c.name,
+                                  fullAddress: c.address,
+                                  address: c.address,
+                                  contactPerson: c.contact,
+                                  contactEmail: c.email,
+                                  deliveryAddress: c.deliveryAddress,
+                                },
+                                },
+                                }),
+                                  );
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
+                        </div>
                         <DirectoryPickerButton
                           type="customer"
-                          onSelect={(c) => {
-                            form.setValue("customerName", c.name);
-                            form.setValue("customerAddress", c.fullAddress);
-                            form.setValue("customerContact", c.contactPerson);
-                            form.setValue("customerContactEmail", c.contactEmail);
-                            if (c.phone) form.setValue("manpowerDetails.phone", c.phone);
-                            if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
-                            if (c.currency) {
+                          onSelect={
+                            (c) => {
+                              form.setValue("customerName", c.name);
+                              form.setValue("customerAddress", c.fullAddress);
+                              form.setValue("customerContact", c.contactPerson);
+                              form.setValue("customerContactEmail", c.contactEmail);
+                              if (c.phone) form.setValue("manpowerDetails.phone", c.phone);
+                              if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
+                              if (c.currency) {
                               form.setValue("currency", c.currency);
                               setDirectoryCurrency(c.currency);
                               setDirectoryCurrencyName(c.name);
                             }
-                            // Use customer-specific T&C if set; otherwise fall back to settings default
-                            if (c.quotationTerms) {
+                              // Use customer-specific T&C if set; otherwise fall back to settings default
+                              if (c.quotationTerms) {
                               form.setValue("notes", c.quotationTerms);
                             } else {
                               form.setValue("notes", settings?.quotationTerms ?? "");
                             }
-                            const manpower = manpowerLineFromCustomer(c);
-                            if (manpower) {
+                              const manpower = manpowerLineFromCustomer(c);
+                              if (manpower) {
                               const items = form.getValues("items");
                               const index = items.findIndex((item) => item.type !== "section");
                               if (index < 0) {
-                                append({
-                                  type: "item" as const,
-                                  sectionLabel: "",
-                                  sectionAlign: "left" as const,
-                                  partNumber: "",
-                                  description: manpower.description,
-                                  qty: 1,
-                                  uom: manpower.uom,
-                                  unitPrice: manpower.unitPrice,
-                                  discount: 0,
-                                  isFoc: false,
-                                  itemImage: "",
-                                });
-                              } else {
-                                form.setValue(`items.${index}.description`, manpower.description);
-                                form.setValue(`items.${index}.unitPrice`, manpower.unitPrice);
-                                form.setValue(`items.${index}.uom`, manpower.uom);
-                              }
+                              append({
+                              type: "item" as const,
+                              sectionLabel: "",
+                              sectionAlign: "left" as const,
+                              partNumber: "",
+                              description: manpower.description,
+                              qty: 1,
+                              uom: manpower.uom,
+                              unitPrice: manpower.unitPrice,
+                              discount: 0,
+                              isFoc: false,
+                              itemImage: "",
+                            });
+                            } else {
+                              form.setValue(`items.${index}.description`, manpower.description);
+                              form.setValue(`items.${index}.unitPrice`, manpower.unitPrice);
+                              form.setValue(`items.${index}.uom`, manpower.uom);
                             }
-                          }}
+                            }
+                            }
+                          }
                         />
                       </div>
-                      <FormControl>
-                        <ContactAutocomplete
-                          type="customer"
-                          value={field.value}
-                          onChange={field.onChange}
-                          onSelect={(c) => {
-                            form.setValue("customerName", c.name);
-                            if (c.address) form.setValue("customerAddress", c.address);
-                            if (c.contact) form.setValue("customerContact", c.contact);
-                            if (c.email) form.setValue("customerContactEmail", c.email);
-                            if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                            window.dispatchEvent(
-                              new CustomEvent("veda:directory-entry-selected", {
-                                detail: {
-                                  type: "customer",
-                                  entry: {
-                                    name: c.name,
-                                    fullAddress: c.address,
-                                    address: c.address,
-                                    contactPerson: c.contact,
-                                    contactEmail: c.email,
-                                    deliveryAddress: c.deliveryAddress,
-                                  },
-                                },
-                              }),
-                            );
-                          }}
-                        />
-                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContact" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Person</FormLabel>
-                      <FormControl><Input {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Email</FormLabel>
-                      <FormControl><Input type="email" {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -651,8 +615,8 @@ export default function QuotationNew() {
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Address</FormLabel>
-                      <FormControl><Textarea className="resize-none" rows={3} {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Address</FormLabel>
+                      <FormControl><Textarea className="resize-none rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" rows={3} {...field} /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -666,9 +630,10 @@ export default function QuotationNew() {
                 <CardTitle className="text-lg">Quotation Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${isManpower ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
+                {/* Row 1 — Date · Valid Upto · Payment (3 fields) */}
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormControl>
                         <IssueDateField value={field.value || ""} onChange={field.onChange} label="Quotation Date" hideHints />
                       </FormControl>
@@ -676,23 +641,50 @@ export default function QuotationNew() {
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="validUntil" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Quotation Valid Upto <span className="text-destructive">*</span></FormLabel>
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Quotation Valid Upto <span className="text-destructive">*</span></FormLabel>
                       <FormControl>
-                        <SyncBridgeDatePicker
-                          value={field.value || ""}
-                          onChange={field.onChange}
-                          placeholder="DD/MM/YYYY"
-                        />
+                        <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
+                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
+                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                </div>
+                {/* Row 2 — Private Document · Delivery Date */}
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <FormField control={form.control} name="isPrivate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
+                      <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                        <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                        <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
+                        <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                      </div>
+                    </FormItem>
+                  )} />
+                  {!isManpower && (
+                    <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                      <FormItem className="min-w-0">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                        <FormControl>
+                          <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                  )}
                   {isManpower && (
                     <>
                       <FormField control={form.control} name="manpowerDetails.serviceStartDate" render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Service Start Date</FormLabel>
+                        <FormItem className="min-w-0">
+                          <FormLabel className="text-base font-semibold text-[#334155]">Service Start Date</FormLabel>
                           <FormControl>
                             <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
                           </FormControl>
@@ -700,8 +692,8 @@ export default function QuotationNew() {
                         </FormItem>
                       )} />
                       <FormField control={form.control} name="manpowerDetails.serviceEndDate" render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Service End Date</FormLabel>
+                        <FormItem className="min-w-0">
+                          <FormLabel className="text-base font-semibold text-[#334155]">Service End Date</FormLabel>
                           <FormControl>
                             <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
                           </FormControl>
@@ -710,60 +702,7 @@ export default function QuotationNew() {
                       )} />
                     </>
                   )}
-                  {!isManpower && (
-                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Payment Terms</FormLabel>
-                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  )}
                 </div>
-                {!isManpower && (
-                <div className="flex flex-wrap items-end gap-2">
-                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                  <FormItem className="w-fit">
-                    <FormLabel>Delivery Date</FormLabel>
-                    <FormControl>
-                      <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} nowrap />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                  <FormItem className="w-fit shrink-0">
-                    <FormLabel>Private Document</FormLabel>
-                    <div className="flex h-10 w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2.5">
-                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                      <p className="whitespace-nowrap text-xs text-muted-foreground">Only you &amp; admins</p>
-                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
-                    </div>
-                  </FormItem>
-                )} />
-                </div>
-                )}
-                {isManpower && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.7fr)_minmax(0,0.9fr)_minmax(0,1.8fr)]">
-                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
-                    <FormItem className="min-w-0">
-                      <FormLabel>Payment Terms</FormLabel>
-                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Private Document</FormLabel>
-                      <div className="flex h-10 items-center gap-3 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3">
-                        <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                        <p className="flex-1 text-xs text-muted-foreground">Only you &amp; admins</p>
-                        <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
-                      </div>
-                    </FormItem>
-                  )} />
-                </div>
-                )}
               </CardContent>
             </Card>
 
@@ -994,8 +933,8 @@ export default function QuotationNew() {
  maxLength={3}
  placeholder="0.00"
  className="h-7 w-14 text-sm text-center pr-5"
- value={discountPct || ""}
- onChange={e => {
+   value={discountPct || ""}
+     onChange={e => {
                             const raw = e.target.value.replace(/[^0-9.]/g, "");
                             const n = Math.min(parseFloat(raw) || 0, 100);
                             setDiscountPct(n);
@@ -1007,8 +946,8 @@ export default function QuotationNew() {
                       <FormField control={form.control} name="discountAmount" render={({ field }) => (
                         <FormItem className="m-0 p-0"><FormControl>
                           <Input inputMode="decimal" className="h-7 w-24 text-sm text-right" placeholder=""
- value={field.value || ""}
- onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
+                            value={field.value || ""}
+                              onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
                           />
                         </FormControl></FormItem>
                       )} />
@@ -1044,7 +983,7 @@ export default function QuotationNew() {
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation("/quotations")}>Cancel</Button>
             <Button
- type="button"
+              type="button"
  variant="outline"
  disabled={isSubmitting}
  className="gap-2"
@@ -1054,7 +993,7 @@ export default function QuotationNew() {
               {isSubmitting ? "Saving..." : "Save as Draft"}
             </Button>
             <Button
- type="button"
+              type="button"
  disabled={isSubmitting}
  className="gap-2"
  onClick={form.handleSubmit(v => onSubmit(v, true), onFormInvalid)}
@@ -1098,15 +1037,15 @@ export default function QuotationNew() {
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
         ignoreStockLimit
         showWarehouse={false}
- onSelect={({ item, qty }: StockItemSelection) => {
-          if (stockPickerIndex === null) return;
-          form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
-          form.setValue(`items.${stockPickerIndex}.description`, `<p>${item.name}</p>`);
-          form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
-          form.setValue(`items.${stockPickerIndex}.uom`, item.uom || "");
-          if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
-          setStockPickerIndex(null);
-        }}
+          onSelect={({ item, qty }: StockItemSelection) => {
+            if (stockPickerIndex === null) return;
+            form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
+            form.setValue(`items.${stockPickerIndex}.description`, `<p>${item.name}</p>`);
+            form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+            form.setValue(`items.${stockPickerIndex}.uom`, item.uom || "");
+            if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
+            setStockPickerIndex(null);
+          }}
       />
 
       <ImportFromQuotationDialog

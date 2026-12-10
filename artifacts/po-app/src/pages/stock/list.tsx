@@ -64,8 +64,18 @@ import { AdjustStockDialog } from "@/components/adjust-stock-dialog";
 import { BarcodePreviewDialog, type BarcodePreviewItem } from "@/components/barcode-preview-dialog";
 import { BarcodePrintDialog, type BarcodePrintSource } from "@/components/barcode-print-dialog";
 import { usePagination } from "@/hooks/use-pagination";
-import { ListPagination } from "@/components/list-pagination";
 import { cn } from "@/lib/utils";
+import {
+  ManagementPageHeader,
+  ManagementTableCard,
+  inventoryCreateButtonClass,
+  inventoryCreateButtonStyle,
+  inventoryOutlineButtonClass,
+  inventoryFieldClass,
+  inventorySelectTriggerClass,
+  inventoryThClass,
+  inventoryTrClass,
+} from "@/pages/inventory/inventory-page-ui";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -592,25 +602,29 @@ export default function StockList() {
 
   return (
     <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">Item Master</h1>
-        </div>
-        <div className="flex flex-wrap gap-2 shrink-0 sm:justify-end">
-          <Button
-            variant="outline"
-            className="gap-2 border-[#2563EB] text-[#2563EB] hover:bg-blue-50"
-            onClick={() => setAdjustOpen(true)}
-          >
-            <ArrowUpDown className="h-4 w-4" />
-            Adjust stock
-          </Button>
-          <Button className="gap-2" onClick={() => setLocation("/stock/new")}>
-            <Plus className="h-4 w-4" />
-            New Stock Item
-          </Button>
-        </div>
-      </div>
+      <ManagementPageHeader
+        title="Item Master"
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              className={inventoryOutlineButtonClass}
+              onClick={() => setAdjustOpen(true)}
+            >
+              <ArrowUpDown className="h-4 w-4 text-[#2563EB]" />
+              Adjust stock
+            </Button>
+            <Button
+              className={cn("gap-2", inventoryCreateButtonClass)}
+              style={inventoryCreateButtonStyle}
+              onClick={() => setLocation("/stock/new")}
+            >
+              <Plus className="h-4 w-4" />
+              New Stock Item
+            </Button>
+          </div>
+        }
+      />
 
       <AdjustStockDialog open={adjustOpen} onOpenChange={setAdjustOpen} />
       <BarcodePreviewDialog
@@ -628,20 +642,20 @@ export default function StockList() {
         }}
       />
 
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="rounded-xl border border-[#E8EDF5] bg-white p-4 shadow-sm">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
             <Input
               placeholder="Search by item code, name, barcode..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 h-10"
+              className={cn("pl-10", inventoryFieldClass)}
             />
           </div>
           <div className="flex flex-wrap gap-2">
             <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-              <SelectTrigger className="w-[160px] h-10">
+              <SelectTrigger className={cn("w-[160px]", inventorySelectTriggerClass)}>
                 <SelectValue placeholder="All Categories" />
               </SelectTrigger>
               <SelectContent>
@@ -652,7 +666,7 @@ export default function StockList() {
               </SelectContent>
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-[140px] h-10">
+              <SelectTrigger className={cn("w-[140px]", inventorySelectTriggerClass)}>
                 <SelectValue placeholder="All Status" />
               </SelectTrigger>
               <SelectContent>
@@ -662,7 +676,7 @@ export default function StockList() {
               </SelectContent>
             </Select>
             <Select value={typeFilter} onValueChange={setTypeFilter}>
-              <SelectTrigger className="w-[140px] h-10">
+              <SelectTrigger className={cn("w-[140px]", inventorySelectTriggerClass)}>
                 <SelectValue placeholder="All Types" />
               </SelectTrigger>
               <SelectContent>
@@ -682,9 +696,9 @@ export default function StockList() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-9 gap-2 border-[#E5E7EB] bg-white px-3 text-sm text-[#374151] hover:bg-[#F9FAFB] shadow-sm"
+                  className={inventoryOutlineButtonClass}
                 >
-                  <Download className="h-4 w-4" />
+                  <Download className="h-4 w-4 text-[#2563EB]" />
                   Export
                   <ChevronDown className="h-4 w-4 opacity-60" />
                 </Button>
@@ -700,8 +714,8 @@ export default function StockList() {
             </DropdownMenu>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" variant="outline" className="h-10 gap-2" disabled={importing}>
-                  <Upload className="h-4 w-4" />
+                <Button type="button" variant="outline" className={inventoryOutlineButtonClass} disabled={importing}>
+                  <Upload className="h-4 w-4 text-[#2563EB]" />
                   {importing ? "Importing..." : "Import"}
                   <ChevronDown className="h-4 w-4 opacity-70" />
                 </Button>
@@ -755,36 +769,36 @@ export default function StockList() {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <ManagementTableCard pagination={{ page, totalPages, onPageChange: setPage }}>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full border-collapse text-sm">
             <thead>
-              <tr className="border-b border-gray-200 bg-gray-50/80">
-                <th className="w-12 px-4 py-3 text-left">
+              <tr className="border-0">
+                <th className={cn(inventoryThClass, "w-12 rounded-l-xl")}>
                   <Checkbox
                     checked={allSelected ? true : someSelected ? "indeterminate" : false}
                     onCheckedChange={(c) => toggleAll(c === true)}
                     aria-label="Select all"
                   />
                 </th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Item Code</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Item Name</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Barcode</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Category</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Brand</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">UOM</th>
-                <th className="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">Purchase Price</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Effective from</th>
-                <th className="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">Selling Price</th>
-                <th className="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">Stock Qty</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">Status</th>
-                <th className="w-20 px-3 py-3 text-center text-xs font-semibold uppercase tracking-wider text-gray-500">Actions</th>
+                <th className={inventoryThClass}>Item Code</th>
+                <th className={inventoryThClass}>Item Name</th>
+                <th className={inventoryThClass}>Barcode</th>
+                <th className={inventoryThClass}>Category</th>
+                <th className={inventoryThClass}>Brand</th>
+                <th className={inventoryThClass}>UOM</th>
+                <th className={cn(inventoryThClass, "text-right")}>Purchase Price</th>
+                <th className={inventoryThClass}>Effective from</th>
+                <th className={cn(inventoryThClass, "text-right")}>Selling Price</th>
+                <th className={cn(inventoryThClass, "text-right")}>Stock Qty</th>
+                <th className={inventoryThClass}>Status</th>
+                <th className={cn(inventoryThClass, "w-20 rounded-r-xl text-center")}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-16 text-center text-muted-foreground">
+                  <td colSpan={13} className="px-4 py-16 text-center text-[#6B7280]">
                     No items found. Create your first stock item.
                   </td>
                 </tr>
@@ -799,7 +813,8 @@ export default function StockList() {
                     <tr
                       key={item.rowKey || item.id}
                       className={cn(
-                        "border-b border-gray-100 transition-colors hover:bg-blue-50/40 cursor-pointer",
+                        inventoryTrClass,
+                        "cursor-pointer transition-colors",
                         item.isHistoryRow && "bg-slate-50/60",
                       )}
                       onClick={() => setLocation(`/stock/${item.id}/edit`)}
@@ -985,8 +1000,7 @@ export default function StockList() {
             </tbody>
           </table>
         </div>
-        <ListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
-      </div>
+      </ManagementTableCard>
 
       <Dialog
         open={!!importPreview}

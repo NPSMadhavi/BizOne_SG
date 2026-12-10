@@ -15,6 +15,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import {
+  inventoryCreateButtonClass,
+  inventoryCreateButtonStyle,
+  inventoryFieldClass,
+  inventoryOutlineButtonClass,
+} from "@/pages/inventory/inventory-page-ui";
+
+const aiFieldLabelClass = "text-[13px] font-semibold text-[#334155]";
 
 type Speaker = { id: number; userId: number; displayName: string; model: string; status: string };
 type StoredVoice = { userId: number; displayName: string; samples: number; recordedAt: string; enrolled: boolean };
@@ -363,8 +371,8 @@ export function AiAssistantSettings() {
           </div>
           <div className="h-12 w-px bg-blue-200" />
           <div>
-            <h2 className="text-2xl font-semibold tracking-tight text-slate-900">AI Assistant</h2>
-            <p className="text-sm text-slate-500">Configure your AI assistant's name, wake word and voice</p>
+            <h2 className="text-[32px] font-bold leading-tight tracking-tight text-[#1E3A8A]">AI Assistant</h2>
+            <p className="mt-1 text-sm text-[#6B7280]">Configure your AI assistant's name, wake word and voice</p>
           </div>
         </div>
 
@@ -378,20 +386,20 @@ export function AiAssistantSettings() {
         {/* ── Name and wake word ── */}
         <div className="grid gap-5 sm:grid-cols-2 sm:gap-12">
           <div className="space-y-2">
-            <Label htmlFor="ai-agent-name" className="text-base font-semibold text-slate-900">AI Agent Name</Label>
+            <Label htmlFor="ai-agent-name" className={aiFieldLabelClass}>AI Agent Name</Label>
             <Input
               id="ai-agent-name"
-              className="h-12 rounded-xl border-slate-200 text-base"
+              className={inventoryFieldClass}
               value={form.agentName}
               disabled={!isAdmin}
               onChange={(e) => setAgentName(e.target.value)}
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="ai-wake-word" className="text-base font-semibold text-slate-900">Wake Word</Label>
+            <Label htmlFor="ai-wake-word" className={aiFieldLabelClass}>Wake Word</Label>
             <Input
               id="ai-wake-word"
-              className="h-12 rounded-xl border-slate-200 text-base"
+              className={inventoryFieldClass}
               value={form.wakeWord}
               placeholder={`Hey ${name}`}
               disabled={!isAdmin}
@@ -403,7 +411,7 @@ export function AiAssistantSettings() {
 
         {/* ── Pause before the assistant takes your words ── */}
         <div className="space-y-2">
-          <Label htmlFor="ai-end-of-speech" className="text-base font-semibold text-slate-900">Wait after you stop speaking</Label>
+          <Label htmlFor="ai-end-of-speech" className={aiFieldLabelClass}>Wait after you stop speaking</Label>
           <div className="flex items-center gap-3">
             <Input
               id="ai-end-of-speech"
@@ -411,7 +419,7 @@ export function AiAssistantSettings() {
               min={0.6}
               max={4}
               step={0.1}
-              className="h-12 w-32 rounded-xl border-slate-200 text-base"
+              className={cn(inventoryFieldClass, "w-32")}
               value={(form.endOfSpeechMs / 1000).toString()}
               disabled={!isAdmin}
               onChange={(e) => {
@@ -574,12 +582,24 @@ export function AiAssistantSettings() {
 
         {/* ── Save ── */}
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" disabled={busy || !dirty || settingsUnavailable} onClick={() => void saveAll()}>
-            <Save className="mr-1 h-4 w-4" /> {saving ? "Saving…" : "Save"}
+          <Button
+            type="button"
+            disabled={busy || settingsUnavailable}
+            onClick={() => void saveAll()}
+            className={cn("gap-2", inventoryCreateButtonClass)}
+            style={inventoryCreateButtonStyle}
+          >
+            <Save className="h-4 w-4" /> {saving ? "Saving…" : "Save"}
           </Button>
           {isAdmin && (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => setForm((f) => ({ ...f, agentName: EMPTY.agentName, wakeWord: EMPTY.wakeWord }))}>
-              <RotateCcw className="mr-1 h-4 w-4" /> Restore Defaults
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              className={inventoryOutlineButtonClass}
+              onClick={() => setForm((f) => ({ ...f, agentName: EMPTY.agentName, wakeWord: EMPTY.wakeWord }))}
+            >
+              <RotateCcw className="h-4 w-4" /> Restore Defaults
             </Button>
           )}
           {dirty && !saving && <span className="text-xs text-slate-500">Unsaved changes</span>}

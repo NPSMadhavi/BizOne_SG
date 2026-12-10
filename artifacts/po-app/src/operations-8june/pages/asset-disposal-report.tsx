@@ -506,7 +506,7 @@ export default function AssetDisposalReportPage() {
     <div className="space-y-4 animate-in fade-in duration-300 pb-12">
       {/* 1. TOP HEADER & EXPORT ACTIONS */}
       <div className="flex flex-wrap items-center justify-between gap-4 py-1">
-        <h1 className="text-2xl font-bold tracking-tight text-[#1E3A8A]">
+        <h1 className="text-[32px] font-bold leading-tight tracking-tight text-[#1E3A8A]">
           Asset Disposal Report
         </h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -546,7 +546,7 @@ export default function AssetDisposalReportPage() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[1.8fr_1.1fr_1.1fr_1fr_auto] items-end">
           {/* Date Range (2 separate date inputs) */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#64748B]">Date Range</Label>
+            <Label className="text-base font-semibold text-[#334155]">Date Range</Label>
             <div className="grid grid-cols-2 gap-2">
               <StringDatePicker
                 value={dateFrom}
@@ -563,7 +563,7 @@ export default function AssetDisposalReportPage() {
 
           {/* Asset Category */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#64748B]">Asset Category</Label>
+            <Label className="text-base font-semibold text-[#334155]">Asset Category</Label>
             <Select value={category} onValueChange={setCategory}>
               <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All Categories" />
@@ -579,7 +579,7 @@ export default function AssetDisposalReportPage() {
 
           {/* Disposal Type */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#64748B]">Disposal Type</Label>
+            <Label className="text-base font-semibold text-[#334155]">Disposal Type</Label>
             <Select value={disposalType} onValueChange={setDisposalType}>
               <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All Types" />
@@ -594,7 +594,7 @@ export default function AssetDisposalReportPage() {
 
           {/* Status */}
           <div className="space-y-1">
-            <Label className="text-xs font-semibold text-[#64748B]">Status</Label>
+            <Label className="text-base font-semibold text-[#334155]">Status</Label>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <SelectTrigger className="h-10 bg-[#F4F7FC] border-[#DCE4F2] rounded-[10px] text-xs text-[#0F172A]">
                 <SelectValue placeholder="All" />
@@ -607,10 +607,15 @@ export default function AssetDisposalReportPage() {
             </Select>
           </div>
 
-          {/* Generate Report Button */}
+          {/* Generate Report Button — Create Employee style */}
           <Button
             type="button"
-            className="h-10 gap-1.5 bg-[#1E56C9] hover:bg-[#1A4BB0] text-white text-xs font-semibold px-5 rounded-[10px] shadow-sm"
+            className="h-10 gap-1.5 rounded-xl border-0 px-5 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
+            style={{
+              backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
+              backgroundColor: "#2B7BE8",
+              borderColor: "transparent",
+            }}
             onClick={generateReport}
           >
             <Search className="h-3.5 w-3.5" />
@@ -625,7 +630,7 @@ export default function AssetDisposalReportPage() {
         <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm flex flex-col justify-between">
           <div className="flex items-center gap-2 px-5 py-3 border-b border-[#F1F5F9]">
             <Clock className="h-4 w-4 text-[#2563EB]" />
-            <h3 className="text-sm font-bold text-[#0F172A]">Disposal Summary Chart</h3>
+            <h3 className="text-base font-semibold text-[#334155]">Disposal Summary Chart</h3>
           </div>
           <div className="p-4 sm:p-5 flex-1 flex flex-col xl:flex-row items-center justify-center gap-6 min-h-[220px]">
             {/* Donut SVG Chart (Enlarged inside card) */}
@@ -820,24 +825,24 @@ export default function AssetDisposalReportPage() {
       <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm">
         <div className="flex items-center gap-2 border-b border-[#E2E8F0] px-5 py-3">
           <FileText className="h-4 w-4 text-[#2563EB]" />
-          <h2 className="text-sm font-bold text-[#0F172A]">Disposed Assets Details</h2>
+          <h2 className="text-base font-semibold text-[#334155]">Disposed Assets Details</h2>
         </div>
 
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className="bg-[#F8FAFC] border-b border-[#E2E8F0]">
-                <TableHead className="w-10 text-xs font-semibold text-[#64748B]">#</TableHead>
-                <TableHead className="text-xs font-semibold text-[#64748B]">Asset Name</TableHead>
-                <TableHead className="text-xs font-semibold text-[#64748B]">Asset Category</TableHead>
-                <TableHead className="text-xs font-semibold text-[#64748B]">Purchase Date</TableHead>
-                <TableHead className="text-xs font-semibold text-[#64748B]">Disposal Date</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Original Cost (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Accum. Depreciation (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Net Book Value (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Sale Amount (S$)</TableHead>
-                <TableHead className="text-right text-xs font-semibold text-[#64748B]">Gain / Loss (S$)</TableHead>
-                <TableHead className="text-xs font-semibold text-[#64748B]">Disposal Type</TableHead>
+                <TableHead className="w-10 text-xs font-semibold text-[#1E3A8A]">#</TableHead>
+                <TableHead className="text-xs font-semibold text-[#1E3A8A]">Asset Name</TableHead>
+                <TableHead className="text-xs font-semibold text-[#1E3A8A]">Asset Category</TableHead>
+                <TableHead className="text-xs font-semibold text-[#1E3A8A]">Purchase Date</TableHead>
+                <TableHead className="text-xs font-semibold text-[#1E3A8A]">Disposal Date</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Original Cost (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Accum. Depreciation (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Net Book Value (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Sale Amount (S$)</TableHead>
+                <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Gain / Loss (S$)</TableHead>
+                <TableHead className="text-xs font-semibold text-[#1E3A8A]">Disposal Type</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

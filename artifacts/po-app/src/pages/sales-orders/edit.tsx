@@ -1,5 +1,6 @@
 import { useDocNav } from "@/lib/doc-nav";
-import { blankManpowerLine, emptySalesManpower, ManpowerLineItemsTable, ManpowerSalesCustomerFields, ManpowerSalesDateFields, salesManpowerSchema, quotationLineAmount , ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard } from "@/components/manpower-quotation-fields";
+import { blankManpowerLine, emptySalesManpower, ManpowerLineItemsTable, ManpowerSalesCustomerFields, salesManpowerSchema, quotationLineAmount , ManpowerRequirementsCard, ManpowerCustomerBillingRatesCard } from "@/components/manpower-quotation-fields";
+import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useForm, useFieldArray, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -35,13 +36,13 @@ import { DeliveryDateField } from "@/components/delivery-date-field";
 import { IssueDateField } from "@/components/issue-date-field";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
+import { CurrencyFieldCard } from "@/components/currency-field-card";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { generateSalesOrder_PDF } from "@/lib/pdf";
 import { useAuth } from "@/contexts/auth-context";
 import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CURRENCIES, normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
+import { normalizeCurrency, formatCurrency as formatCurrencySafe } from "@/lib/currencies";
 
 const itemSchema = z.object({
   type: z.enum(["item", "section"]).default("item"),
@@ -474,7 +475,7 @@ export default function SalesOrderEdit() {
           </div>
         </div>
         <Button
- type="button"
+          type="button"
  variant="outline"
  className="gap-2 border-dashed border-primary/50 text-primary hover:bg-primary/5 shrink-0"
  onClick={() => setPoUploadOpen(true)}
@@ -486,50 +487,13 @@ export default function SalesOrderEdit() {
 
       <Form {...form}>
         <form onSubmit={form.handleSubmit((v) => onSubmit(v))} className="space-y-8">
-          <Card>
-            <CardHeader className="pb-3 flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Currency</CardTitle>
-              <div className="w-56">
-                <Select value={currency} onValueChange={(val) => form.setValue("currency", val)}>
-                  <SelectTrigger className="h-8 text-xs">
-                    <SelectValue placeholder="Select currency" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60">
-                    {CURRENCIES.map(c => (
-                      <SelectItem key={c.code} value={c.code} className="text-xs">
-                        {c.label} ({c.name})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap gap-2">
-                {CURRENCIES.slice(0, 6).map(c => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    onClick={() => form.setValue("currency", c.code)}
-                    className={`px-4 py-1.5 rounded-full text-sm font-medium border transition-colors ${currency === c.code ? "bg-primary text-primary-foreground border-primary" : "border-border hover:bg-muted"}`}
-                  >
-                    {c.code} – {c.symbol}
-                  </button>
-                ))}
-                {!CURRENCIES.slice(0, 6).some(c => c.code === currency) && (
-                  <button
-                    type="button"
-                    className="px-4 py-1.5 rounded-full text-sm font-medium border bg-primary text-primary-foreground border-primary"
-                  >
-                    {CURRENCIES.find(c => c.code === currency)?.label || currency}
-                  </button>
-                )}
-              </div>
-            </CardContent>
-          </Card>
+          <CurrencyFieldCard
+            value={currency}
+            onChange={(val) => form.setValue("currency", val)}
+          />
 
           <div className="space-y-6">
-            <Card>
+            <Card className="rounded-xl border border-[#E8EEF5] shadow-sm">
               <CardHeader className="pb-4">
                 <CardTitle className="text-lg">Customer Details</CardTitle>
               </CardHeader>
@@ -537,58 +501,65 @@ export default function SalesOrderEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <div className="flex min-h-9 items-center justify-between gap-2">
-                        <FormLabel className="leading-none">Customer Name <span className="text-destructive">*</span></FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <FormControl>
+                            <ContactAutocomplete
+                              type="customer"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("customerName", c.name);
+                                  if (c.address) form.setValue("customerAddress", c.address);
+                                  if (c.contact) form.setValue("customerContact", c.contact);
+                                  if (c.email) form.setValue("customerContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
+                        </div>
                         <DirectoryPickerButton
                           type="customer"
-                          onSelect={(c) => {
-                            form.setValue("customerName", c.name);
-                            form.setValue("customerAddress", c.fullAddress);
-                            form.setValue("customerContact", c.contactPerson);
-                            form.setValue("customerContactEmail", c.contactEmail);
-                            if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
-                            if (c.currency) {
+                          onSelect={
+                            (c) => {
+                              form.setValue("customerName", c.name);
+                              form.setValue("customerAddress", c.fullAddress);
+                              form.setValue("customerContact", c.contactPerson);
+                              form.setValue("customerContactEmail", c.contactEmail);
+                              if (c.effectiveGstRate !== undefined) { form.setValue("tax", c.effectiveGstRate); setIsOverseas(!!c.isOverseas); }
+                              if (c.currency) {
                               form.setValue("currency", c.currency);
                               setDirectoryCurrency(c.currency);
                               setDirectoryCurrencyName(c.name);
                             }
-                            // Use customer-specific T&C if set; otherwise fall back to settings default
-                            if (c.quotationTerms) {
+                              // Use customer-specific T&C if set; otherwise fall back to settings default
+                              if (c.quotationTerms) {
                               form.setValue("notes", c.quotationTerms);
                             } else {
                               form.setValue("notes", docSettings?.quotationTerms ?? "");
                             }
-                          }}
+                            }
+                          }
                         />
                       </div>
-                      <FormControl>
-                        <ContactAutocomplete
-                          type="customer"
-                          value={field.value}
-                          onChange={field.onChange}
-                          onSelect={(c) => {
-                            form.setValue("customerName", c.name);
-                            if (c.address) form.setValue("customerAddress", c.address);
-                            if (c.contact) form.setValue("customerContact", c.contact);
-                            if (c.email) form.setValue("customerContactEmail", c.email);
-                            if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                          }}
-                        />
-                      </FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContact" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Person</FormLabel>
-                      <FormControl><Input {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="flex h-5 items-center leading-none">Contact Email</FormLabel>
-                      <FormControl><Input type="email" {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -597,8 +568,8 @@ export default function SalesOrderEdit() {
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <FormField control={form.control} name="customerAddress" render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Address</FormLabel>
-                      <FormControl><Textarea className="resize-none" rows={3} {...field} /></FormControl>
+                      <FormLabel className="text-base font-semibold text-[#334155]">Address</FormLabel>
+                      <FormControl><Textarea className="resize-none rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" rows={3} {...field} /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
@@ -611,27 +582,11 @@ export default function SalesOrderEdit() {
                 <CardTitle className="text-lg">Sales Order Details</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${isManpower ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
-                  {!isManpower && (
-                  <FormField control={form.control} name="status" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Status</FormLabel>
-                      <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring">
-                        <option value="draft">Draft</option>
-                        <option value="confirmed">Confirmed</option>
-                        <option value="sent">Sent</option>
-                        <option value="cancelled">Cancelled</option>
-                        {["converted_to_invoice", "converted_to_do", "converted"].includes(field.value) && (
-                          <option value={field.value}>
-                            {field.value === "converted_to_invoice" ? "Converted to Invoice" : field.value === "converted_to_do" ? "Converted to DO" : "Converted"}
-                          </option>
-                        )}
-                      </select>
-                    </FormItem>
-                  )} />
-                  )}
+                {isManpower ? (
+                <>
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="min-w-0">
                       <FormControl>
                         <IssueDateField value={field.value || ""} onChange={field.onChange} label="Sales Order Date" hideHints />
                       </FormControl>
@@ -639,8 +594,8 @@ export default function SalesOrderEdit() {
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="qtNumber" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Quotation Reference Number</FormLabel>
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Quotation Reference Number</FormLabel>
                       <FormControl>
                         <QuotationRefSelect
                           value={field.value || ""}
@@ -660,72 +615,129 @@ export default function SalesOrderEdit() {
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="paymentTerms" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Payment Terms</FormLabel>
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
                       <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
-                  {isManpower && (
+                  <FormField control={form.control} name="manpowerDetails.poDate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">PO Date</FormLabel>
+                      <FormControl>
+                        <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                      </FormControl>
+                    </FormItem>
+                  )} />
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Private Document</FormLabel>
-                      <div className="flex h-10 items-center gap-3 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3">
-                        <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                        <p className="flex-1 text-xs text-muted-foreground">Only you &amp; admins</p>
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
+                      <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                        <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                        <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
                         <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
                       </div>
                     </FormItem>
                   )} />
-                  )}
                 </div>
-                {!isManpower && (
-                <div className="flex flex-wrap items-end gap-2">
-                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                  <FormItem className="w-fit">
-                    <FormLabel>Delivery Date</FormLabel>
-                    <FormControl>
-                      <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} nowrap />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                  <FormItem className="w-fit shrink-0">
-                    <FormLabel>Private Document</FormLabel>
-                    <div className="flex h-10 w-fit items-center gap-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2.5">
-                      <Lock className="h-4 w-4 text-muted-foreground shrink-0" />
-                      <p className="whitespace-nowrap text-xs text-muted-foreground">Only you &amp; admins</p>
-                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
-                    </div>
-                  </FormItem>
-                )} />
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <FormField control={form.control} name="status" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Status</FormLabel>
+                      <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring">
+                        <option value="draft">Draft</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="sent">Sent</option>
+                        <option value="cancelled">Cancelled</option>
+                        {["converted_to_invoice", "converted_to_do", "converted"].includes(field.value) && (
+                          <option value={field.value}>
+                            {field.value === "converted_to_invoice" ? "Converted to Invoice" : field.value === "converted_to_do" ? "Converted to DO" : "Converted"}
+                          </option>
+                        )}
+                      </select>
+                    </FormItem>
+                  )} />
                 </div>
+                </>
+                ) : (
+                <>
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <FormField control={form.control} name="issueDate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormControl>
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Sales Order Date" hideHints />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="qtNumber" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Quotation Reference Number</FormLabel>
+                      <FormControl>
+                        <QuotationRefSelect
+                          value={field.value || ""}
+                          disabled={qtLookupLoading}
+                          placeholder="Select quotation"
+                          onChange={(value) => {
+                            field.onChange(value);
+                            const next = String(value || "").trim().toUpperCase().replace(/\s+/g, "");
+                            if (next !== lastLoadedQtRef.current) lastLoadedQtRef.current = "";
+                          }}
+                          onSelect={(qtNumber) => {
+                            void loadQuotationByRef(qtNumber);
+                          }}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="paymentTerms" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
+                      <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                </div>
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <FormField control={form.control} name="isPrivate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
+                      <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                        <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                        <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
+                        <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                      </div>
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                      <FormControl>
+                        <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="status" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Status</FormLabel>
+                      <select value={field.value} onChange={e => field.onChange(e.target.value)} className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring">
+                        <option value="draft">Draft</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="sent">Sent</option>
+                        <option value="cancelled">Cancelled</option>
+                        {["converted_to_invoice", "converted_to_do", "converted"].includes(field.value) && (
+                          <option value={field.value}>
+                            {field.value === "converted_to_invoice" ? "Converted to Invoice" : field.value === "converted_to_do" ? "Converted to DO" : "Converted"}
+                          </option>
+                        )}
+                      </select>
+                    </FormItem>
+                  )} />
+                </div>
+                </>
                 )}
-                {isManpower ? (
-                  <ManpowerSalesDateFields control={form.control}>
-                    <FormField control={form.control} name="status" render={({ field }) => (
-                      <FormItem className="min-w-0">
-                        <FormLabel>Status</FormLabel>
-                        <select
-                          value={field.value}
-                          onChange={e => field.onChange(e.target.value)}
-                          className="flex h-10 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring"
-                        >
-                          <option value="draft">Draft</option>
-                          <option value="confirmed">Confirmed</option>
-                          <option value="sent">Sent</option>
-                          <option value="cancelled">Cancelled</option>
-                          {["converted_to_invoice", "converted_to_do", "converted"].includes(field.value) && (
-                            <option value={field.value}>
-                              {field.value === "converted_to_invoice" ? "Converted to Invoice" : field.value === "converted_to_do" ? "Converted to DO" : "Converted"}
-                            </option>
-                          )}
-                        </select>
-                      </FormItem>
-                    )} />
-                  </ManpowerSalesDateFields>
-                ) : null}
               </CardContent>
             </Card>
           </div>
@@ -940,8 +952,8 @@ export default function SalesOrderEdit() {
  maxLength={3}
  placeholder="0"
  className="h-7 w-14 text-sm text-center pr-5"
- value={discountPct || ""}
- onChange={e => {
+   value={discountPct || ""}
+     onChange={e => {
                             const raw = e.target.value.replace(/[^0-9.]/g, "");
                             const n = Math.min(parseFloat(raw) || 0, 100);
                             setDiscountPct(n);
@@ -953,8 +965,8 @@ export default function SalesOrderEdit() {
                       <FormField control={form.control} name="discountAmount" render={({ field }) => (
                         <FormItem className="m-0 p-0"><FormControl>
                           <Input inputMode="decimal" className="h-7 w-24 text-sm text-right" placeholder="0.00"
- value={field.value || ""}
- onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
+                            value={field.value || ""}
+                              onChange={e => { setDiscountPct(0); field.onChange(parseFloat(e.target.value) || 0); }}
                           />
                         </FormControl></FormItem>
                       )} />
@@ -992,7 +1004,7 @@ export default function SalesOrderEdit() {
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation(`/sales-orders/${id}`)}>Cancel</Button>
             <Button
- type="button"
+              type="button"
  variant="outline"
  disabled={isSubmitting}
  className="gap-2 min-w-32"
@@ -1002,7 +1014,7 @@ export default function SalesOrderEdit() {
               {isSubmitting ? "Saving..." : "Save Changes"}
             </Button>
             <Button
- type="button"
+              type="button"
  disabled={isSubmitting}
  className="gap-2"
  onClick={form.handleSubmit(v => onSubmit(v, true))}
@@ -1037,27 +1049,27 @@ export default function SalesOrderEdit() {
  onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}
         ignoreStockLimit
         showWarehouse={false}
- onSelect={({ item, selectedSerials, selectedSerialIds, qty }: StockItemSelection) => {
-          if (stockPickerIndex === null) return;
-          const serials = selectedSerials || [];
-          const serialRows: string[] = [];
-          for (let i = 0; i < serials.length; i += 3) {
+          onSelect={({ item, selectedSerials, selectedSerialIds, qty }: StockItemSelection) => {
+            if (stockPickerIndex === null) return;
+            const serials = selectedSerials || [];
+            const serialRows: string[] = [];
+            for (let i = 0; i < serials.length; i += 3) {
             serialRows.push(serials.slice(i, i + 3).join("&nbsp;&nbsp;&nbsp;"));
           }
-          const serialHtml = serialRows.map((row) => `<p>${row}</p>`).join("");
-          const desc = serials.length > 0
+            const serialHtml = serialRows.map((row) => `<p>${row}</p>`).join("");
+            const desc = serials.length > 0
             ? `<p>${item.name}</p><p><strong>Serial Numbers:</strong></p>${serialHtml}`
             : `<p>${item.name}</p>`;
-          form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
-          form.setValue(`items.${stockPickerIndex}.description`, desc);
-          form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
-          form.setValue(`items.${stockPickerIndex}.uom`, item.uom || "");
-          form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
-          form.setValue(`items.${stockPickerIndex}.selectedSerials`, serials);
-          form.setValue(`items.${stockPickerIndex}.selectedSerialIds`, selectedSerialIds || []);
-          if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
-          setStockPickerIndex(null);
-        }}
+            form.setValue(`items.${stockPickerIndex}.partNumber`, item.code);
+            form.setValue(`items.${stockPickerIndex}.description`, desc);
+            form.setValue(`items.${stockPickerIndex}.unitPrice`, Number(item.unitPrice) || 0);
+            form.setValue(`items.${stockPickerIndex}.uom`, item.uom || "");
+            form.setValue(`items.${stockPickerIndex}.stockItemId`, item.id);
+            form.setValue(`items.${stockPickerIndex}.selectedSerials`, serials);
+            form.setValue(`items.${stockPickerIndex}.selectedSerialIds`, selectedSerialIds || []);
+            if (qty && qty > 0) form.setValue(`items.${stockPickerIndex}.qty`, qty);
+            setStockPickerIndex(null);
+          }}
       />
 
       <ImportFromQuotationDialog
