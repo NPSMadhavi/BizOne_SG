@@ -187,8 +187,8 @@ for (const u of ["femail", "fee male", "female", "woman", "girl", "f", "second o
 
 // Adaptive silence timer
 {
-  assert.equal(SILENCE_MS_CHOICE, 1000);
-  assert.equal(SILENCE_MS_FREE_TEXT, 1900);
+  assert.equal(SILENCE_MS_CHOICE, 650);
+  assert.equal(SILENCE_MS_FREE_TEXT, 1150);
   assert.equal(
     silenceMsForGuidedField({ type: "select", options: GENDER }),
     SILENCE_MS_CHOICE,
