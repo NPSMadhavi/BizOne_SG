@@ -5,23 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   HUNG_TURN_MS, IDLE_THINKING_MS, STALE_BARGE_MS, STALE_SPEAKING_MS,
-  standbyRepair, wakeAfterUncheckedCommand, wakeWhileActive, type StandbyState,
+  standbyRepair, wakeWhileActive, type StandbyState,
 } from "../veda-standby-repair.ts";
 import { DEFAULT_VAD, evaluateVadFrame, vadConfigForSensitivity } from "../veda-voice-engine.ts";
-import { MIN_SPEECH_LEVEL, speechLevel, voicedPart } from "../voice-sample.ts";
 
 // ── 1. A normal voice is loud enough ──
-// 8 s microphone buffer, a short command (0.6 s) said at a normal level, silence around it.
-const rate = 16000;
-const buffer = new Float32Array(rate * 8);
-const speechRms = 0.006;
-for (let i = rate * 7; i < rate * 7 + rate * 0.6; i++) buffer[i] = speechRms * Math.SQRT2 * Math.sin((2 * Math.PI * 180 * i) / rate);
-assert.ok(speechLevel(buffer) >= MIN_SPEECH_LEVEL, `normal speech counts (${speechLevel(buffer).toFixed(4)})`);
-assert.ok(speechLevel(buffer) > 0.005, "measured at the speech, not averaged with the silence");
-assert.equal(speechLevel(new Float32Array(rate * 8)), 0, "silence stays silence");
-// The clip sent for the check is the speech, not 8 s of room noise.
-assert.ok(voicedPart(buffer).length < rate * 1.2);
-
 // Recording starts at conversational level (was 0.018: only a raised voice started it).
 assert.ok(DEFAULT_VAD.onsetRms <= 0.01);
 {
@@ -45,12 +33,7 @@ assert.ok(DEFAULT_VAD.onsetRms <= 0.01);
 }
 assert.ok(vadConfigForSensitivity(2.5).onsetRms >= 0.005, "never so low that room hum triggers it");
 
-// ── 2. Wake is not blocked by a voice check that could not run ──
-assert.equal(wakeAfterUncheckedCommand("NO_CLIP"), true, "too short / too quiet: she still wakes");
-assert.equal(wakeAfterUncheckedCommand("SPEAKER_SERVICE_UNAVAILABLE"), true, "403 / service down: she still wakes");
-assert.equal(wakeAfterUncheckedCommand("VOICE_NOT_LEARNT"), true);
-assert.equal(wakeAfterUncheckedCommand("UNAUTHORIZED_SPEAKER"), false, "another person is still ignored");
-assert.equal(wakeAfterUncheckedCommand("REPLAY_REJECTED"), false);
+// ── 2. Wake and commands are never gated on a voice check (Voice Match removed) ──
 
 // ── 3. Stuck states are undone so the next wake is heard ──
 const base: StandbyState = {
@@ -91,9 +74,10 @@ const panel = readFileSync(new URL("../../components/agent-panel.tsx", import.me
 assert.match(panel, /const loopGen = \+\+loopGenRef\.current;/);
 assert.match(panel, /if \(loopGen === loopGenRef\.current\) \{\s*convActiveRef\.current = false;/, "an old loop's cleanup never ends a newer one");
 assert.match(panel, /isTurnBusy: \(\) => inFlightRef\.current \|\| isSpeakingRef\.current/);
-assert.match(panel, /if \(wakeAfterUncheckedCommand\(lastSpeakerRejectCode\(\)\)\) \{/);
 assert.match(panel, /const what = wakeWhileActive\(/);
-// A bare wake is never sent to the voice check.
-assert.match(panel, /if \(!followOn\) run\(\);/);
+for (const gone of ["assertSpeakerForVoice", "speakerCheckId", "speaker-gate", "voice-match-gate", "voice-sample", "voiceMatchOn", "veda:voice-ignored"]) {
+  assert.ok(!panel.includes(gone), `panel no longer uses ${gone}`);
+  assert.ok(!runtime.includes(gone), `runtime no longer uses ${gone}`);
+}
 
 console.log("veda-wake-standby: ok");

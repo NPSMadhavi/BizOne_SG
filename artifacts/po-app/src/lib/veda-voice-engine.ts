@@ -660,15 +660,12 @@ export function adaptiveEndpointMs(text: string): number {
 }
 
 /**
- * Talking over Veda (barge-in), once speech-to-text hears words that are not her own:
- *  - she stops speaking at once, in the browser, without waiting for the network;
- *  - without Voice Match the turn's request is cancelled at once too;
- *  - with Voice Match the request is cancelled only after the speaker check passes, and the check
- *    runs when the user has finished speaking (Veda silent by then, so the clip is their voice,
- *    not mostly hers). Another person's voice stops her talking but never cancels her work.
+ * Talking over Veda (barge-in), once speech-to-text hears words that are not her own: she stops
+ * speaking at once, in the browser, without waiting for the network, and the turn's request is
+ * cancelled at once too. There is no speaker check.
  */
-export function bargeInCutPlan(voiceMatch: boolean): { stopSpeechNow: true; cancelRequestNow: boolean; verifyWhenDone: boolean } {
-  return { stopSpeechNow: true, cancelRequestNow: !voiceMatch, verifyWhenDone: voiceMatch };
+export function bargeInCutPlan(): { stopSpeechNow: true; cancelRequestNow: true } {
+  return { stopSpeechNow: true, cancelRequestNow: true };
 }
 
 /**

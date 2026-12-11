@@ -29,6 +29,10 @@ export type ScreenInfo = {
   loading?: boolean;
   /** The Import / Export / Print / Email buttons the page or its open window shows. */
   actions?: string[];
+  /** Groups of items the page adds to (Create Payroll "Earnings"), with their count. */
+  sections?: ScreenSectionInfo[];
+  /** A dropdown menu open now ("Add earnings") and its entries. */
+  menu?: { title: string; items: string[] };
 };
 
 /** The browser's verdict on a save (po-app veda-save-check). */
@@ -126,6 +130,27 @@ export type ScreenIntent = { path?: string; wantsForm?: boolean; editsForm?: "fi
 const clip = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
 /** Keep only well-formed, short values from the browser's report. */
+export type ScreenSectionInfo = { name: string; count: number; items: { label: string; value: string }[] };
+
+/** Sections as the browser read them; the count is the items actually listed, never a sent number. */
+export function sanitizeSections(raw: unknown): ScreenSectionInfo[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 8).map((s: any) => {
+    const items = (Array.isArray(s?.items) ? s.items : []).slice(0, 30)
+      .map((it: any) => ({ label: clip(it?.label, 60), value: clip(it?.value, 60) }))
+      .filter((it: { label: string }) => it.label);
+    return { name: clip(s?.name, 60), count: items.length, items };
+  }).filter((s) => s.name);
+}
+
+export function sanitizeMenu(raw: unknown): { title: string; items: string[] } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const items = Array.isArray(r.items) ? r.items.slice(0, 40).map((i) => clip(i, 60)).filter(Boolean) : [];
+  if (!items.length && !r.title) return null;
+  return { title: clip(r.title, 60), items };
+}
+
 export function sanitizeScreen(raw: unknown): ScreenInfo | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -152,6 +177,8 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     ...(Array.isArray(r.actions) && r.actions.length
       ? { actions: r.actions.slice(0, 20).map((b) => clip(b, 50)).filter(Boolean) }
       : {}),
+    ...(sanitizeSections(r.sections).length ? { sections: sanitizeSections(r.sections) } : {}),
+    ...(sanitizeMenu(r.menu) ? { menu: sanitizeMenu(r.menu)! } : {}),
   };
 }
 

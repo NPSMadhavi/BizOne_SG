@@ -2,8 +2,7 @@
  * Single-owner Veda voice runtime: mic state machine, AudioContext unlock, singleton TTS.
  * Timeline events go through voiceTimelineMark (flagged).
  */
-import { getAssistantName, matchAssistantWake, voiceMatchOn } from "@/lib/assistant-identity";
-import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
+import { getAssistantName, matchAssistantWake } from "@/lib/assistant-identity";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
@@ -192,9 +191,6 @@ function killRec(reason: string) {
   const rec = _rec;
   _rec = null;
   if (!rec) return;
-  // Voice Match keeps the last seconds of audio across recogniser restarts (before and during her
-  // replies too), so a command said over her can still be checked. Otherwise nothing is kept.
-  if (!voiceMatchOn()) stopVoiceRing();
   voiceTimelineMark("sr_abort", { reason });
   try {
     rec.onresult = null;
@@ -1011,9 +1007,7 @@ function ensureRecognition() {
     rec.lang = _lang;
     rec.maxAlternatives = 8;
     _rec = rec;
-    // Voice Match: keep the last few seconds of microphone audio to check who said each command.
-    if (voiceMatchOn()) startVoiceRing();
-    // No second microphone capture: it only fed the voice check, which is off (anyone's voice is taken).
+    // No second microphone capture: there is no voice check (anyone's voice is taken).
     let buf = "";
     let lastFinalAt = 0;
     let pendingWake = "";
@@ -1240,7 +1234,6 @@ export function holdMicrophone(on: boolean): void {
     clearTimers();
     killRec("mic_hold");
     cancelSpeak("mic_hold");
-    stopVoiceRing();
   } else {
     ensureRecognition();
   }
@@ -1321,7 +1314,6 @@ export function stopVoiceRuntime() {
   _resumeRecAfterSpeak = false;
   clearTimers();
   killRec("stop");
-  stopVoiceRing();
   cancelSpeak("stop_runtime");
   setPhase("IDLE", "stop");
 }

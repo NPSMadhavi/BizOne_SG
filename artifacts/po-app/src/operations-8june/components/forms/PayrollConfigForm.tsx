@@ -421,7 +421,7 @@ function PayheadMenu({
         {items.length > 0 ? <DropdownMenuSeparator /> : null}
         {items.map((item) => (
           <div key={item.id} className="flex items-center gap-1 px-2 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-sm text-[#111827]">{item.label}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-[#111827]" data-veda-menu-item>{item.label}</span>
             <button
               type="button"
               className="rounded p-1 text-[#2563EB] hover:bg-[#EFF6FF]"
@@ -2591,7 +2591,8 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                     </>
                   )}
                   {earningCatalog.length > 0 && (
-                    <div className="col-span-full grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    // The assistant reads these (getScreenState sections): "how many earnings are there?"
+                    <div className="col-span-full grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" data-veda-section="Earnings">
                       {earningCatalog.map((item) => {
                         const fieldName = EARNING_FORM_FIELDS[item.id];
                         const fieldBody = fieldName ? (
@@ -2623,7 +2624,7 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                           </FormItem>
                         );
                         return (
-                          <div key={item.id} className="min-w-0">
+                          <div key={item.id} className="min-w-0" data-veda-item={item.label}>
                             {fieldBody}
                           </div>
                         );
@@ -2647,7 +2648,7 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                     onDelete={(item) => deletePayhead("deduction", item.id)}
                   />
                 </div>
-                <div className="grid grid-cols-1 items-start gap-x-4 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 items-start gap-x-4 gap-y-4 sm:grid-cols-2 lg:grid-cols-4" data-veda-section="Deductions">
                   {deductionCatalog.map((item) => {
                     const fieldName = DEDUCTION_FORM_FIELDS[item.id];
                     if (fieldName) {
@@ -2657,7 +2658,7 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                           control={form.control}
                           name={fieldName}
                           render={({ field }) => (
-                            <FormItem>
+                            <FormItem data-veda-item={item.label}>
                               <FormLabel className={payheadLabelClass}>{item.label}</FormLabel>
                               <FormControl>
                                 <OptionalAmountInput field={field} />
@@ -2669,7 +2670,7 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                       );
                     }
                     return (
-                      <FormItem key={item.id}>
+                      <FormItem key={item.id} data-veda-item={item.label}>
                         <FormLabel className={payheadLabelClass}>{item.label}</FormLabel>
                         <OptionalAmountInput
                           field={{

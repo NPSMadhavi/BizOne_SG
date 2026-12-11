@@ -139,13 +139,11 @@ import {
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, voiceMatchOn, standbyMessage } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, standbyMessage } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { joinReplyChunk } from "@/lib/veda-reply-join";
-import { wakeAfterUncheckedCommand, wakeWhileActive } from "@/lib/veda-standby-repair";
-import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
-import { ignoredVoiceNotice } from "@/lib/voice-match-gate";
-import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
+import { wakeWhileActive } from "@/lib/veda-standby-repair";
+import { idleCheckIn } from "@/lib/veda-idle-checkin";
 import {
   isGuidedCreatePath,
   sanitizeGuidedAnswer,
@@ -165,7 +163,7 @@ import {
 } from "@workspace/api-client-react";
 import { VEDA_EMAIL_DOC_TYPES, vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
-import { describeScreen, settledScreen } from "@/lib/veda-screen-report";
+import { describeScreen, openMenu, settledScreen, visibleSections } from "@/lib/veda-screen-report";
 import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
 import { runPageAction, visiblePageActions, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
@@ -1221,7 +1219,7 @@ function createSentenceSpeaker(
     let cut = false;
     // Assigned right below, before any speech event can call the cut handler.
     let handled: Promise<void> | null = null;
-    const plan = bargeInCutPlan(voiceMatchOn());
+    const plan = bargeInCutPlan();
     const heardPromise = listenForBargeIn(() => spokenSoFar || lastSpokenForEcho(), ctrl.signal, () => {
       // Words that are not her own: she stops talking now (no network wait).
       cut = true;
@@ -1233,9 +1231,6 @@ function createSentenceSpeaker(
     }, {
       // Before she has said anything (still working on it), "okay" / "hmm" does not stop the request.
       accept: (words) => Boolean(spokenSoFar) || worthInterruptingThinking(words),
-      // Voice Match: checked once the user has finished speaking (the clip is then their voice);
-      // only then is her work cancelled. Another person's voice only stops her talking.
-      ...(plan.verifyWhenDone ? { verifySpeaker: assertSpeakerForVoice, onVerified: () => { try { onCut?.(); } catch { /* ignore */ } } } : {}),
       ownCommand,
     });
     handled = heardPromise.then(async (heard) => {
@@ -1321,7 +1316,7 @@ function lastSpokenForEcho(): string {
   return _lastTtsSpokenText || getLastSpokenText() || "";
 }
 
-/** "voice" while a spoken turn is being sent (Voice Match checks it on the server); else "text". */
+/** "voice" while a spoken turn is being sent; else "text". */
 let _turnInputMode: "voice" | "text" = "text";
 
 /** Set when the user cut her off; the next request tells the server so (veda interrupted marker). */
@@ -1636,10 +1631,6 @@ function listenForBargeIn(
   onCut: () => void,
   opts?: {
     accept?: (words: string) => boolean;
-    // Voice Match: is it the enrolled user? Asked once they have finished speaking (she has stopped
-    // talking by then, so the clip is their voice). Not them: the words resolve as "" (ignored).
-    verifySpeaker?: () => Promise<boolean>;
-    onVerified?: () => void;
     // The request the user just sent: the listener that opens while she works re-hears its end.
     ownCommand?: string;
   },
@@ -1689,19 +1680,6 @@ function listenForBargeIn(
       finished = true;
       signal.removeEventListener("abort", finish);
       release();
-      if (opts?.verifySpeaker && cutFired && heard.trim()) {
-        void opts.verifySpeaker().then((ok) => {
-          if (!ok) {
-            logEchoDebug("barge-in ignored: speaker did not match", { words: heard });
-            window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
-            resolve("");
-            return;
-          }
-          try { opts.onVerified?.(); } catch { /* ignore */ }
-          resolve(heard);
-        }, () => resolve(""));
-        return;
-      }
       resolve(heard);
     };
     if (!SR || signal.aborted) { stopEnergy(); return finish(); }
@@ -1738,9 +1716,7 @@ function listenForBargeIn(
         }
         if (!heard && opts?.accept && !opts.accept(words)) return;
         if (heard === words && !final) return;
-        // Words that are not her own: stop her now. The speaker check (Voice Match) waits until
-        // they finish (see finish): checking at the first word sent a clip of mostly her voice,
-        // failed for the real user, and she carried on talking.
+        // Words that are not her own: stop her now.
         if (!heard) {
           logEchoDebug("barge-in", { words });
           fireCut("stt");
@@ -1798,13 +1774,6 @@ async function interpretBargeIn(heard: string): Promise<{ interrupted: true; sto
   if (isEnd) return { interrupted: true, stop: true };
   if (isHush || !bare) {
     voiceTimelineMark("user_interrupt", { via: "voice_hush", text: heard.slice(0, 40) });
-    return { interrupted: true };
-  }
-  // Personal / restricted voice access: a command said over her goes through the same speaker
-  // check as the wake listener; an unknown voice only gets her to stop talking.
-  if (!(await assertSpeakerForVoice())) {
-    window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
-    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
     return { interrupted: true };
   }
   return { interrupted: true, answer: heard };
@@ -2077,13 +2046,13 @@ async function streamChat(
       messages, memory, currentPath, selectedCompanyId, formContext, formSnapshot, screenContext, dashboardRange,
       // What this page offers (Import / Export / Print / Email), so "import" acts on this page.
       pageActions: typeof document !== "undefined" ? visiblePageActions() : [],
+      // Sections the page adds rows to (Create Payroll "Earnings"), and a dropdown open now.
+      pageSections: typeof document !== "undefined" ? visibleSections() : [],
+      openMenu: typeof document !== "undefined" ? openMenu() : null,
       agentSessionId, requestId,
       // The user cut off her last reply: she answers the new message directly.
       previousInterrupted: takePreviousInterrupted(),
-      // Voice Match: spoken turns are checked on the server too (typed ones never are).
       inputMode: _turnInputMode,
-      // Voice turns only: lets the server attach its own record of who is speaking.
-      speakerCheckId: takeSpeakerCheckId(),
       pageCatalog: pageCatalogForServer(),
       // Tabs and buttons on screen now, so a name on screen is read as that control.
       screenControls: { tabs: visibleTabLabels(), buttons: visibleButtonLabels() },
@@ -2135,11 +2104,6 @@ async function streamChat(
         if (ev.type === "superseded") { refreshIfSubmitted(); return "superseded"; }
         // The same words were just sent from this session: the first request answers this.
         if (ev.type === "duplicate") { refreshIfSubmitted(); return "superseded"; }
-        // Voice Match: the server ignored a voice that isn't this user's. Nothing ran.
-        if (ev.type === "voice_ignored") {
-          window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: "UNAUTHORIZED_SPEAKER" } }));
-          return "superseded";
-        }
         if (ev.type === "text" && ev.content) onText(ev.content);
         if (ev.type === "tool_call" && ev.name) {
           onTool(ev.name, typeof ev.label === "string" ? ev.label : undefined);
@@ -3424,6 +3388,8 @@ export function AgentPanel() {
       // No command for 10 s → Veda asks once; 10 s more of silence → she says so and shuts down
       // (back to waiting for "Veda"). Any command resets this.
       let idlePrompted = false;
+      // Quiet rounds waited through without a word while her question or a form is still open.
+      let quietRounds = 0;
       // "Open the." cut off before its object: held and joined with what the user says next.
       let heldFragment = "";
 
@@ -3466,7 +3432,18 @@ export function AgentPanel() {
               await speakInterruptible(ask);
               continue;
             }
-            if (!idlePrompted) {
+            // A question she asked, or a form still open: keep listening quietly; the check-in is
+            // only for a finished task (it came right after "Which employee should we use?").
+            const lastReply = [...messagesRef.current].reverse().find((m) => m.role === "assistant" && m.content)?.content || "";
+            let formOpenNow = false;
+            try { formOpenNow = describeScreen().formOpen; } catch { /* no screen */ }
+            const idle = idleCheckIn({ lastAssistant: lastReply, formOpen: formOpenNow, prompted: idlePrompted, quietRounds });
+            voiceTimelineMark("idle_decision", { idle, quietRounds, formOpen: formOpenNow });
+            if (idle === "keep_listening") {
+              quietRounds++;
+              continue;
+            }
+            if (idle === "ask") {
               // Once per conversation, a light check-in (not after every task, which sounded robotic).
               idlePrompted = true;
               voiceTimelineMark("idle_prompt");
@@ -3486,6 +3463,7 @@ export function AgentPanel() {
             break;
           }
           command = heard;
+          quietRounds = 0;
         }
         if (isShutdownCommand(command)) {
           logVoiceControl("shutdown", command);
@@ -3709,23 +3687,6 @@ export function AgentPanel() {
   const [voiceUnlockNeeded, setVoiceUnlockNeeded] = useState(false);
   const [voiceGettingReady, setVoiceGettingReady] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  // Voice Match ignored a voice: one quiet line in the log (not repeated back to back), and
-  // nothing runs. Reached from every voice path (wake, conversation, barge-in, mic button, server).
-  const noteIgnoredVoiceRef = useRef<(code: string | null) => void>(() => {});
-  noteIgnoredVoiceRef.current = (code) => {
-    const text = ignoredVoiceNotice(code);
-    voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", code });
-    setMessages((p) => {
-      const last = p[p.length - 1];
-      if (last?.notice && last.content === text) return p;
-      return [...p, { id: `voice-ignored-${Date.now()}`, role: "assistant", content: text, complete: true, notice: true }];
-    });
-  };
-  useEffect(() => {
-    const onIgnored = (e: Event) => noteIgnoredVoiceRef.current(((e as CustomEvent).detail?.code as string) || null);
-    window.addEventListener("veda:voice-ignored", onIgnored);
-    return () => window.removeEventListener("veda:voice-ignored", onIgnored);
-  }, []);
   const [ttsDegraded, setTtsDegraded] = useState(false);
 
   const wakeSupported = !!(
@@ -3785,11 +3746,6 @@ export function AgentPanel() {
       if (convActiveRef.current) enterListening(true);
       else endSessionToIdle();
     };
-    // Another person, a TV, or her own voice from the speakers: ignore it silently.
-    const rejectVoice = () => {
-      noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
-      resumeAfterRejectedVoice();
-    };
     configureVoiceRuntime({
       matchWake: matchWakeUtterance,
       // A turn running (or her voice playing): THINKING is real; otherwise a stuck one is undone.
@@ -3837,33 +3793,17 @@ export function AgentPanel() {
             activateVedaImmediately(undefined, true);
           } else if (what === "ack") enterListening(true);
         };
-        // Her name alone (well under a second of audio) is too short to tell voices apart
-        // reliably, so a bare wake only opens her and listens; everything that DOES something
-        // is checked against the recorded voice. In standard access the check never blocks:
-        // it only tells Veda who is speaking (and is skipped when no voice is learnt).
-        if (!followOn) run();
-        else void assertSpeakerForVoice().then((ok) => {
-          if (ok) { setVoiceNotice(null); run(); return; }
-          // The voice could not be checked (too little or too quiet audio, service down): she
-          // still wakes and listens; the command waits for the user to say it again.
-          if (wakeAfterUncheckedCommand(lastSpeakerRejectCode())) {
-            noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
-            run(undefined);
-            return;
-          }
-          rejectVoice();
-        });
+        // No speaker check: her name (with or without a command) runs straight away.
+        if (followOn) setVoiceNotice(null);
+        run();
       },
       onUtterance: (text) => {
         const run = () => {
           if (convActiveRef.current) enqueueRuntimeUtterance(text);
           else activateVedaImmediately(text);
         };
-        void assertSpeakerForVoice().then((ok) => {
-          if (!ok) { rejectVoice(); return; }
-          setVoiceNotice(null);
-          run();
-        });
+        setVoiceNotice(null);
+        run();
       },
       onError: (code, message) => {
         setWakeError(code);
@@ -4535,8 +4475,6 @@ export function AgentPanel() {
     // Wake listening resumes when this mic loop ends (see the runtime effect on panelListening).
     if (convActiveRef.current) stopConversation();
     stopVoiceRuntime();
-    // Voice Match: keep the last seconds of audio so each command can be checked.
-    if (voiceMatchOn()) startVoiceRing();
     setVoiceError(null);
     setMicError(false);
     setPanelListening(true);
@@ -4558,11 +4496,6 @@ export function AgentPanel() {
         const trimmed = String(t || "").trim();
         if (!trimmed) {
           // Interrupted with "wait/hold on" — keep the mic open and continue chat.
-          continue;
-        }
-        // Voice Match: the mic button takes only the enrolled voice too.
-        if (!(await assertSpeakerForVoice())) {
-          noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
           continue;
         }
         lastSpokenWordsRef.current = trimmed;
@@ -4593,7 +4526,6 @@ export function AgentPanel() {
     } catch {
       setVoiceError("Voice listening failed — try again or type instead.");
     } finally {
-      stopVoiceRing();
       setPanelListening(false);
       setConvState("idle");
       setConvText("");

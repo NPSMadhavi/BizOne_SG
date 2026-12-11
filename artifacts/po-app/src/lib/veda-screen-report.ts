@@ -20,7 +20,57 @@ export type ScreenReport = {
   loading?: boolean;
   /** The Import / Export / Print / Email buttons the page or its open window shows. */
   actions?: string[];
+  /** Groups of items a page adds to ("Earnings" payheads on Create Payroll), counted. */
+  sections?: ScreenSection[];
+  /** A dropdown menu open now ("Add earnings"): what it offers. */
+  menu?: OpenMenu;
 };
+
+export type ScreenSection = { name: string; count: number; items: { label: string; value: string }[] };
+export type OpenMenu = { title: string; items: string[] };
+
+/** One section as the assistant reads it: its items in order, counted, blanks named as such. */
+export function summarizeSection(name: string, items: Array<{ label: string; value: string }>): ScreenSection {
+  const clean = items
+    .map((it) => ({ label: String(it.label || "").replace(/\s+/g, " ").trim().slice(0, 60), value: String(it.value ?? "").replace(/\s+/g, " ").trim().slice(0, 60) }))
+    .filter((it) => it.label);
+  return { name: String(name || "").trim().slice(0, 60), count: clean.length, items: clean.slice(0, 30) };
+}
+
+/**
+ * Sections a page marks with data-veda-section, each item with data-veda-item (its label) and the
+ * value of the input inside it. Dynamically added rows are read as they are now, not as loaded.
+ */
+export function visibleSections(root: ParentNode = document): ScreenSection[] {
+  if (typeof document === "undefined") return [];
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-veda-section]"))
+    .filter((el) => visible(el) && !el.closest(PANEL))
+    .slice(0, 8)
+    .map((el) => summarizeSection(
+      String(el.dataset.vedaSection || ""),
+      Array.from(el.querySelectorAll<HTMLElement>("[data-veda-item]")).filter(visible).map((item) => {
+        const input = item.querySelector<HTMLElement>("input, textarea, select, button[role='combobox']");
+        const value = !input ? "" : input.tagName === "BUTTON" ? text(input) : String((input as HTMLInputElement).value ?? "");
+        return { label: String(item.dataset.vedaItem || "") || text(item.querySelector("label")), value };
+      }),
+    ))
+    .filter((s) => s.name);
+}
+
+/** The dropdown menu open now: the button that opened it and its entries. null when none. */
+export function openMenu(): OpenMenu | null {
+  if (typeof document === "undefined") return null;
+  const menu = Array.from(document.querySelectorAll<HTMLElement>("[role='menu']")).find((el) => visible(el) && !el.closest(PANEL));
+  if (!menu) return null;
+  const labelledBy = menu.getAttribute("aria-labelledby");
+  const title = labelledBy ? text(document.getElementById(labelledBy)) : "";
+  const items = Array.from(menu.querySelectorAll<HTMLElement>("[role='menuitem'], [data-veda-menu-item]"))
+    .filter(visible)
+    .map((el) => text(el))
+    .filter(Boolean)
+    .slice(0, 40);
+  return { title: title.slice(0, 60), items };
+}
 
 /**
  * Data requests the page has open. A page right after navigation renders its headings at once and
@@ -158,6 +208,8 @@ export function describeScreen(): ScreenReport {
     fieldErrors: visibleFieldErrors(root),
     ...(() => { const m = visibleMetrics(root); return m.length ? { metrics: m } : {}; })(),
     ...(() => { const a = visiblePageActions(); return a.length ? { actions: a } : {}; })(),
+    ...(() => { const sec = visibleSections(); return sec.length ? { sections: sec } : {}; })(),
+    ...(() => { const m = openMenu(); return m ? { menu: m } : {}; })(),
   };
 }
 

@@ -19,8 +19,7 @@ import {
 } from "../lib/veda-data-tools.js";
 import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
-import { canonicalAssistantText, getCompanyAssistant, getUserVoiceMatch, isRemovedSpeakingVoice, type AssistantConfig } from "../lib/ai-assistant.js";
-import { IGNORED_VOICE_MESSAGE } from "../lib/ai-assistant-policy.js";
+import { canonicalAssistantText, getCompanyAssistant, isRemovedSpeakingVoice, type AssistantConfig } from "../lib/ai-assistant.js";
 import { fuzzyRankRecords, stripNameQueryFiller } from "../lib/veda-name-search.js";
 import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-server";
 import {
@@ -49,7 +48,7 @@ import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-recor
 import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
-import { sanitizeScreen, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
+import { sanitizeMenu, sanitizeScreen, sanitizeSections, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
 import {
   brainMessage,
   brainOwner,
@@ -68,7 +67,6 @@ import {
 } from "../lib/veda-brain.js";
 import { READ_ONLY_TOOL_NAMES, changesStoredData } from "../lib/veda-tool-registry.js";
 import { isMemoryTool, memoryTools, runMemoryTool } from "../lib/veda-memory-tools.js";
-import { speakerContextForTurn, speakerPromptBlock, voiceTurnAllowed } from "../lib/veda-speaker-context.js";
 import {
   engineHistoryFromMessages,
   engineSessionId,
@@ -2608,22 +2606,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     res.end();
     return;
   }
-  // Voice Match: a spoken turn from a user with an enrolled voice runs only after a passed voice
-  // check from this session. Nothing runs otherwise (no tools, no form changes); the panel shows
-  // a quiet "Ignored voice" note. Typed chat is never checked.
-  if (req.body?.inputMode === "voice") {
-    const mine = await getUserVoiceMatch(companyId, Number(userId)).catch(() => ({ enrolled: false, strictness: "standard" as const }));
-    if (!voiceTurnAllowed({
-      inputMode: "voice", enrolled: mine.enrolled, strictness: mine.strictness,
-      check: req.session?.vedaSpeakerCheck, requestedCheckId: req.body?.speakerCheckId,
-    })) {
-      req.log?.info?.({ turnId }, "[veda] voice turn ignored: speaker not verified");
-      res.write(`data: ${JSON.stringify({ type: "voice_ignored", message: IGNORED_VOICE_MESSAGE, turnId })}\n\n`);
-      emitDoneOnce();
-      res.end();
-      return;
-    }
-  }
   if (normQuestion) {
     if (_recentChatUtterances.size > 300) _recentChatUtterances.clear();
     _recentChatUtterances.set(uttKey, uttNow);
@@ -2702,6 +2684,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const pageActionsNow: string[] = Array.isArray(req.body?.pageActions)
     ? req.body.pageActions.slice(0, 20).map((a: unknown) => String(a ?? "").replace(/\s+/g, " ").trim().slice(0, 50)).filter(Boolean)
     : [];
+  const sectionsNow = sanitizeSections(req.body?.pageSections);
+  const menuNow = sanitizeMenu(req.body?.openMenu);
   const screenState = () => {
     const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
     if (ack?.screen && ack.at >= turnStartedAt) return { ok: true, source: "after_last_action", ...ack.screen };
@@ -2715,6 +2699,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       fields: Array.isArray(formContext?.fields) ? formContext.fields.slice(0, 60) : [],
       // The Import / Export / Print / Email buttons this page shows: "import" means this page's.
       actions: pageActionsNow,
+      // Rows the page adds (Create Payroll "Earnings": each payhead and its amount, counted).
+      ...(sectionsNow.length ? { sections: sectionsNow } : {}),
+      ...(menuNow ? { menu: menuNow } : {}),
       screen: screenContext || null,
     };
   };
@@ -2821,9 +2808,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     today,
     timezone: vedaTimezone(),
   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`;
-  // Who is speaking (voice turns only): from the server-side voice check, never from the browser.
-  const speakerContext = speakerContextForTurn(req.session?.vedaSpeakerCheck, req.body?.speakerCheckId, Number(userId));
-  const speakerLine = speakerPromptBlock(speakerContext);
   // The user cut off her last reply (barge-in): answer the new message directly.
   // Cut off last turn: finish its unfinished request first when the new message carries on with it.
   const interruptedLine = interruptedContextLine(req.body?.previousInterrupted, messages);
@@ -2835,7 +2819,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       vedaGatewayConfig().systemPromptGatewayChars,
     )
     : `${liveCtxPrompt}\n\n${systemPrompt}`;
-  const gatewaySystem = speakerLine ? `${gatewaySystemBase}\n\n${speakerLine}` : gatewaySystemBase;
+  const gatewaySystem = gatewaySystemBase;
   const chatMessages: any[] = [
     {
       role: "system",
@@ -2979,7 +2963,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
-                  formCtxLine, screenControlsPromptLine(screenControls), memoryBlock, speakerLine, interruptedLine,
+                  formCtxLine, screenControlsPromptLine(screenControls), memoryBlock, interruptedLine,
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
                     : "",
@@ -2995,7 +2979,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 currentPath: String(currentPath || "/dashboard"),
                 pageTitle: String(req.body?.pageTitle || screenContext?.pageTitle || ""),
                 today,
-                ...(speakerContext ? { speaker: speakerContext } : {}),
               },
               // BizOne tools this user may use, plus long-term memory (brain path only).
               tools: brainTools(turnTools.tools, { preApproved: turnApproves }),

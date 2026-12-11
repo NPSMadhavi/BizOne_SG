@@ -76,12 +76,3 @@ export function wakeWhileActive(s: { waitingForSpeech: boolean; turnBusyForMs: n
   // Not waiting, not working, not speaking: the loop is lost. Give it a moment between steps.
   return s.quietForMs >= 1500 ? "restart" : "ack";
 }
-
-/**
- * Voice Match could not check a "Veda, <command>" (too little or too quiet audio, service down):
- * she still wakes and listens (the command is not run; the user says it again). Another person's
- * voice or a recording is ignored as before.
- */
-export function wakeAfterUncheckedCommand(code: string | null): boolean {
-  return code === "NO_CLIP" || code === "SPEAKER_SERVICE_UNAVAILABLE" || code === "VOICE_NOT_LEARNT";
-}

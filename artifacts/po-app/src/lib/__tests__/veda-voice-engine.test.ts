@@ -164,10 +164,8 @@ assert.deepEqual(getMicStats().acquireCount, 0);
   assert.equal(m.transition("listening"), "listening");
 }
 
-// Barge-in: she stops talking at once in every case; the request is cancelled at once without
-// Voice Match, and only after the (end-of-utterance) speaker check with it.
-assert.deepEqual(bargeInCutPlan(false), { stopSpeechNow: true, cancelRequestNow: true, verifyWhenDone: false });
-assert.deepEqual(bargeInCutPlan(true), { stopSpeechNow: true, cancelRequestNow: false, verifyWhenDone: true });
+// Barge-in: she stops talking and the request is cancelled at once (no speaker check).
+assert.deepEqual(bargeInCutPlan(), { stopSpeechNow: true, cancelRequestNow: true });
 // The words captured after a cut are delivered even though the cut cancelled the turn
 // (regression: they were dropped because the turn's signal was aborted).
 assert.equal(bargeInDelivery({ cut: true, heard: "open invoices", alreadyHandled: false }), "deliver");

@@ -20,8 +20,8 @@ id.setAssistantIdentity({ agentName: "Shekar" });
 assert.equal(id.standbyMessage(), 'Standing by. Say "Shekar" when you need me.');
 assert.equal(id.getAssistantName(), id.displayAssistantName());
 
-// A voices-only answer without a name keeps "Shekar" (it used to fall back to "Veda").
-id.setAssistantIdentity({ myVoiceEnrolled: true } as any);
+// An answer without a name keeps "Shekar" (it used to fall back to "Veda").
+id.setAssistantIdentity({ continuousListening: true } as any);
 assert.equal(id.getAssistantName(), "Shekar");
 assert.equal(id.standbyMessage(), 'Standing by. Say "Shekar" when you need me.');
 
