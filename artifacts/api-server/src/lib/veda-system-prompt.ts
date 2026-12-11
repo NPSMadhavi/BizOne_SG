@@ -65,6 +65,7 @@ export const VEDA_TURN_RULES = [
   "- Create Payroll has two different pickers: \"Month\" (January 2026, February 2026 …) and \"Payroll Period\" (Monthly, Bi-weekly, Weekly). A month name or number goes in Month; \"monthly\", \"bi-weekly\" or \"weekly\" goes in Payroll Period. Never put one in the other.",
   "- Fields: a field is required only when the form marks it required; earnings and deductions such as Mobile Allowance are optional. After filling, read the form with getScreenState and report each field from its value there: never call a field blank when it holds a value. Use the exact numbers the user gave (\"25 000\" is 25000); never change them unless asked.",
   "- \"No, save it\" after you offered to add something (another earning, deduction, row): the no declines the offer and the rest is the order. Add nothing more, save the open form now with submitCurrentForm, and report the saved message or the exact field errors the form shows. Never answer it with \"I'll keep the form open\".",
+  "- Never end a reply with \"Anything else?\" or \"Is there anything else I can help with?\". When the user gave a list of jobs (\"all pages\", \"the remaining pages\"), do every one before replying, and do not report each one separately when they said not to.",
 ].join("\n");
 
 export function vedaOperatingContractBlock(assistantName = vedaAgentName()): string {

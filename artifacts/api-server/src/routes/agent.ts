@@ -25,6 +25,7 @@ import { openai, getAssistantChat } from "@workspace/integrations-openai-ai-serv
 import {
   getTtsBreakerState,
   isTtsCircuitOpen,
+  ensureGatewayModel,
   isVedaGatewayConfigured,
   publicAiError,
   sanitizeGatewayError,
@@ -108,8 +109,9 @@ import { stepLabelFor } from "../lib/veda-step-label.js";
 import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, honestReply, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
+import { asksBulkDummyFill, BULK_STEP_NO_QUESTIONS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, continuesBulkFill, dropAnythingElse, pageName, resumesBulkFill, saveBulkFillState, unfinishedBulkFill, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
-import { bareNavigationTarget, instantReply, navigationTurnMessage, pageLabelForPath, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
+import { bareNavigationTarget, navigationTurnMessage, pageLabelForPath } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -2159,52 +2161,6 @@ function parseGatewayAssistantReply(text: string): { toolCalls: GatewayToolCall[
   return { toolCalls: [], spoken: cleaned };
 }
 
-// Documents an instant command can open: table, number column and entity key (veda-entity-registry).
-const INSTANT_DOCS: Record<InstantDocType, { table: any; column: string; entity: string }> = {
-  inv: { table: invoicesTable, column: "invNumber", entity: "invoices" },
-  qt: { table: quotationsTable, column: "qtNumber", entity: "quotations" },
-  so: { table: salesOrdersTable, column: "soNumber", entity: "sales_orders" },
-  po: { table: purchaseOrdersTable, column: "poNumber", entity: "purchase_orders" },
-  do: { table: deliveryOrdersTable, column: "doNumber", entity: "delivery_orders" },
-};
-
-/**
- * The one document of this company that "INV13" / "invoice 13" names ("INV-0013" too: letters and
- * number compared apart from dashes and zeros). Null when none or more than one match: then the
- * model handles the message.
- */
-async function findInstantDocument(cmd: Extract<InstantCommand, { kind: "record" }>, companyId: number) {
-  const types = cmd.docType ? [cmd.docType] : (Object.keys(INSTANT_DOCS) as InstantDocType[]);
-  const digits = cmd.digits.replace(/^0+/, "");
-  if (!digits) return null;
-  const found: Array<{ entity: string; id: number; number: string }> = [];
-  await Promise.all(types.map(async (type) => {
-    const { table, column, entity } = INSTANT_DOCS[type];
-    const col = table[column];
-    const rows = await db.select({ id: table.id, number: col }).from(table).where(and(
-      eq(table.companyId, companyId), eq(table.isDeleted, 0),
-      sql`ltrim(regexp_replace(${col}, '[^0-9]', '', 'g'), '0') = ${digits}`,
-      ...(cmd.prefix ? [sql`lower(regexp_replace(${col}, '[^A-Za-z]', '', 'g')) = ${cmd.prefix}`] : []),
-    )).limit(2);
-    for (const r of rows) found.push({ entity, id: Number(r.id), number: String(r.number || "") });
-  }));
-  return found.length === 1 ? found[0] : null;
-}
-
-/** The tool call an instant command makes, or null when it names nothing that exists. */
-async function instantToolCall(cmd: InstantCommand, companyId: number): Promise<{ name: string; args: Record<string, unknown>; reply: string } | null> {
-  if (cmd.kind === "back") return { name: "goBack", args: {}, reply: instantReply(cmd) };
-  if (cmd.kind === "page") return { name: "navigateTo", args: { path: cmd.path }, reply: instantReply(cmd) };
-  if (cmd.kind === "tab") return { name: "clickUiControl", args: { name: cmd.label, summary: `Opening ${cmd.label}` }, reply: instantReply(cmd) };
-  const doc = await findInstantDocument(cmd, companyId);
-  if (!doc) return null;
-  return {
-    name: "openRecord",
-    args: { entity: doc.entity, id: doc.id, mode: cmd.mode, name: doc.number },
-    reply: instantReply(cmd, doc.number),
-  };
-}
-
 async function emitExecutedTool(
   res: any,
   tc: GatewayToolCall,
@@ -2739,44 +2695,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
-  // Instant commands: "open invoices", "open INV13", "edit QT13", "go back" are done now, without
-  // waiting seconds for the model. Only an exact command naming a page in the user's menu or a
-  // document that exists; anything else, or any doubt, goes to the model below. Not while a form
-  // has unsaved changes (leaving it must be the model's careful call, with the discard question).
-  if (!formContext?.isDirty && String(rawQuestion).trim()) {
-    const instant = parseInstantCommand(question, pageCatalog, [assistantName, ...(assistantConfig.aliases || [])], screenControls.tabs);
-    const call = instant ? await instantToolCall(instant, companyId).catch(() => null) : null;
-    if (call) {
-      const result = await runTool(call.name, call.args).catch((e: any) => ({ error: String(e?.message || e) }));
-      if (toolSucceeded(result)) {
-        req.log?.info?.({ turnId, tool: call.name, ms: Date.now() - turnStartedAt }, "[veda] instant command");
-        const tc: GatewayToolCall = { id: `instant-${turnId}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } };
-        noteTool(call.name, call.args, result);
-        // The screen moves now; no waiting for the browser's report (the reply says "Opening…").
-        // A tab click waits for the browser's own "clicked" (well under a second): never "Opening"
-        // a tab that did not open.
-        const sent: any[] = [];
-        await emitExecutedTool(res, tc, result, sent, { companyId, userId, sessionId: String(agentSessionId || "") });
-        let reply = call.reply;
-        if (call.name === "clickUiControl") {
-          const last = sent[sent.length - 1];
-          let acked = false;
-          try { acked = Boolean(JSON.parse(String(last?.content || "{}")).acked); } catch { /* not confirmed */ }
-          if (!acked) reply = `I couldn't open ${String(call.args.name)} on this screen.`;
-        }
-        // The user moved on: a question Veda was waiting on is no longer the topic.
-        takePendingBrainRun(req.session, brainOwner(companyId, userId));
-        res.write(`data: ${JSON.stringify({ type: "text", content: reply, turnId, status: "completed" })}\n\n`);
-        await orch.finish(reply, [call.name]);
-        writeShow();
-        emitDoneOnce();
-        res.end();
-        return;
-      }
-      // Denied or failed: the model explains it to the user, as for any other request.
-    }
-  }
-
   const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
   const systemPrompt = buildAgentSystemPrompt({
     assistantName,
@@ -2906,7 +2824,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // Saves that run without the approval question this turn: save access, or the message
         // itself says to save / create / post ("create organization Prem Sai and save it").
         // "no, save it" / "don't add, save it": the save itself is what was asked, so it runs unasked.
-        const turnApproves = turnPreApproval(owner, declinesOfferAndSaves(String(latestUserText)) ? "save it" : String(latestUserText));
+        // "fill dummy data on all pages": every page's save is part of the request.
+        const turnApproves = turnPreApproval(owner,
+          declinesOfferAndSaves(String(latestUserText)) || asksBulkDummyFill(String(latestUserText))
+            || resumesBulkFill(String(latestUserText), Boolean(unfinishedBulkFill(owner))) ? "save it" : String(latestUserText));
         // "yes" to Veda's own "Shall I send INV13, QT13, PO30 and DO10 …?": that is the approval. If the
         // engine asks it again this turn, the yes answers it (every item at once) instead of the user.
         // The items that question named (kept in the session too, in case the chat history lost it).
@@ -2997,6 +2918,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
                   formCtxLine, screenControlsPromptLine(screenControls), memoryBlock, interruptedLine,
+                  unfinishedBulkFillLine(owner),
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
                     : "",
@@ -3083,7 +3005,53 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           const firstMessage = declineSave
             ? declineAndSaveMessage(String(latestUserText), questionBeforeLatestUser(messages))
             : formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText));
-          let outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
+          // "Fill dummy data in all pages" / "do the same for the remaining pages": one page after
+          // another (open, fill, save), progress kept in the session, one summary at the end.
+          const bulkResume = resumesBulkFill(String(latestUserText), Boolean(unfinishedBulkFill(owner)));
+          const bulkFill = !navTarget && !aboutLastAction && !formQuestion
+            && (asksBulkDummyFill(String(latestUserText)) || bulkResume);
+          let outcome: Awaited<ReturnType<typeof drive>>;
+          if (bulkFill) {
+            const { txnMode } = await loadCompanyTxnMode(companyId);
+            const targets = bulkFillTargets(txnMode === "manpower");
+            const state = bulkFillState(owner, bulkResume || continuesBulkFill(String(latestUserText)));
+            state.total = targets.length;
+            const todo = targets.filter((f) => !state.done.includes(f.entity));
+            let last: Awaited<ReturnType<typeof drive>> | null = null;
+            let stopped = false;
+            for (const f of todo) {
+              if (!isCurrent()) { stopped = true; break; }
+              const before = stepResults.length;
+              try {
+                last = await drive(bulkFillStepMessage(f, state.done.length + state.failed.length + 1, targets.length), `${requestId}-bulk-${f.entity}`, null);
+              } catch (e) {
+                if (e instanceof BrainTurnSuperseded) { saveBulkFillState(owner, state); throw e; }
+                state.failed.push({ entity: f.entity, label: pageName(f), reason: String((e as any)?.message || "error").slice(0, 80) });
+                saveBulkFillState(owner, state);
+                continue;
+              }
+              // The model asked anyway ("What GST number should I enter?"): the user said not to ask,
+              // so answer it once with "use dummy data" instead of leaving the question for the user.
+              if (last.kind === "ask" && isCurrent()) {
+                try {
+                  last = await drive(BULK_STEP_NO_QUESTIONS, `${requestId}-bulk-${f.entity}-noask`, last.pending);
+                } catch (e) {
+                  if (e instanceof BrainTurnSuperseded) { saveBulkFillState(owner, state); throw e; }
+                }
+              }
+              const steps = stepResults.slice(before);
+              if (steps.some((st) => st.tool === "submitCurrentForm" && st.ok)) state.done.push(f.entity);
+              else {
+                const why = steps.find((st) => !st.ok && st.error)?.error || (last.kind === "ask" ? "it needed an answer" : "not saved");
+                state.failed.push({ entity: f.entity, label: pageName(f), reason: String(why).slice(0, 80) });
+              }
+              saveBulkFillState(owner, state);
+            }
+            const summary = bulkFillSummary(state, targets.length, stopped);
+            outcome = { kind: "answer", status: "completed", text: summary, view: (last?.view || { run_id: "", session_id: "", status: "completed" }) as any };
+          } else {
+            outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
+          }
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
             outcome = await drive(checkFormFirstMessage(String(latestUserText)), `${requestId}-form`, null);
@@ -3092,7 +3060,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           // Send the model back once to act (a fresh request id; the engine dedupes by it).
           // "Sending INV11 now" after only opening it: the send never ran. Same: send it back once to act
           // (a send still asks the user through the engine's approval question).
-          if (outcome.kind === "answer" && !aboutLastAction && ((!changedData && promisesAction(outcome.text))
+          if (outcome.kind === "answer" && !aboutLastAction && !bulkFill && ((!changedData && promisesAction(outcome.text))
             || (!changedStoredData && claimsDataChange(outcome.text)))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
@@ -3124,7 +3092,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             const herePath = String(currentPath || "").split("?")[0];
             const fresh = ack?.screen?.fields && Date.now() - ack.at < 5 * 60_000
               && (ack.at >= turnStartedAt || !herePath || !ack.screen.path || ack.screen.path === herePath);
-            const claims = fresh && (outcome.kind === "answer" || outcome.status === "awaiting_input")
+            const claims = fresh && !bulkFill && (outcome.kind === "answer" || outcome.status === "awaiting_input")
               ? falseFieldClaims(outcome.text, ack!.screen!.fields) : [];
             if (claims.length) {
               req.log?.warn?.({ requestId, claims }, "[veda-brain] reply contradicts the live form; correcting");
@@ -3136,7 +3104,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking
             ? sanitizeSpokenReply(outcome.text)
-            : guardReply(sanitizeSpokenReply(outcome.text)) || emptyReplyText(stepResults, brainMessage("doneFallback") || "Done.");
+            : guardReply(sanitizeSpokenReply(dropAnythingElse(outcome.text))) || emptyReplyText(stepResults, brainMessage("doneFallback") || "Done.");
           // "Shall I send INV13, QT13, PO30 and DO10 …?": keep the items, so the next "yes" does all of them.
           {
             const asked = asksConfirmation(text) ? pendingBatchFromQuestion(text) : null;
@@ -3288,7 +3256,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     } else {
       for (let iteration = 0; iteration < vedaGatewayConfig().maxToolIterations; iteration++) {
         const stream = await assistant.client.chat.completions.create({
-          model: assistant.model,
+          model: assistant.model || (assistant.gateway ? await ensureGatewayModel() : ""),
           max_completion_tokens: vedaGatewayConfig().maxCompletionTokens,
           messages: chatMessages,
           ...(allowedTools.length > 0 ? { tools: allowedTools as any } : {}),

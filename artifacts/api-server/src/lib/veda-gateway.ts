@@ -75,7 +75,7 @@ function configuredModelName(): string {
   return (process.env.VEDA_LLM_MODEL || process.env.VEDA_MODEL || "").trim();
 }
 
-/** VEDA_LLM_MODEL, otherwise VEDA_MODEL, otherwise the first Qwen model the gateway reports. */
+/** VEDA_LLM_MODEL, otherwise VEDA_MODEL, otherwise the gateway's first model (or the first matching VEDA_MODEL_PATTERN). */
 export function ensureGatewayModel(): Promise<string> {
   const configured = configuredModelName();
   if (configured) return Promise.resolve(configured);
@@ -131,7 +131,7 @@ async function discoverGatewayModel(): Promise<string> {
   }
   let preferred: RegExp | null = null;
   try {
-    preferred = new RegExp(cfg.preferredModelPattern, "i");
+    preferred = cfg.preferredModelPattern ? new RegExp(cfg.preferredModelPattern, "i") : null;
   } catch {
     preferred = null;
   }

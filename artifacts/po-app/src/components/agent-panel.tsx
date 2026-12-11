@@ -1,3 +1,4 @@
+import { navChipLabel } from "@/lib/veda-nav-label";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { currencyEcho, speakCurrency } from "@/lib/veda-money";
 import {
@@ -4024,7 +4025,7 @@ export function AgentPanel() {
     } else {
       guidedFormPathRef.current = null;
     }
-    const label = entry?.label || PATH_LABELS[normalized] || catalogLabelForPath(normalized) || reason || normalized.split("/").filter(Boolean).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
+    const label = entry?.label || PATH_LABELS[normalized] || catalogLabelForPath(normalized) || navChipLabel(reason) || normalized.split("/").filter(Boolean).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
     setMessages(p => p.map(m =>
       m.role === "assistant" && !m.complete
         ? { ...m, navigated: { path: normalized, label } }

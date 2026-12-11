@@ -55,7 +55,7 @@ assert.match(truth, /keep the numbers the user gave/);
 
 // ── Wired into the chat turn ──
 const route = readFileSync(new URL("../routes/agent.ts", import.meta.url), "utf8");
-assert.match(route, /turnPreApproval\(owner, declinesOfferAndSaves\(String\(latestUserText\)\) \? "save it" : String\(latestUserText\)\)/,
+assert.match(route, /turnPreApproval\(owner,\s*declinesOfferAndSaves\(String\(latestUserText\)\) \|\| asksBulkDummyFill\(String\(latestUserText\)\)\s*\|\| resumesBulkFill\(String\(latestUserText\), Boolean\(unfinishedBulkFill\(owner\)\)\) \? "save it" : String\(latestUserText\)\)/,
   "the save runs this turn without another approval question");
 assert.match(route, /const declineSave = !navTarget && !aboutLastAction && !formQuestion && declinesOfferAndSaves\(/);
 assert.match(route, /await drive\(firstMessage, requestId, declineSave \? null : pending\)/, "the no never goes to the waiting question");

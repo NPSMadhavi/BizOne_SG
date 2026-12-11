@@ -122,6 +122,9 @@ const DEFAULT_PHRASES: { off: RegExp[]; on: RegExp[] } = {
     /\bgo ahead and (?:save|post|create|submit)\b/i,
     /\b(?:i'?m|i am|i) (?:giving|give|granting|grant) (?:you )?(?:full )?(?:access|permission)\b/i,
     /\byou (?:have|got) (?:my )?(?:full )?(?:access|permission)\b/i,
+    // "you can save", "i am givining perimission for save" (typed fast, misspelt).
+    /\byou (?:can|may) (?:save|submit|post)\b/i,
+    /\b(?:i'?m |i am |i )?giv\w* (?:you )?(?:full )?(?:per\w*mission|access)\b/i,
   ],
 };
 

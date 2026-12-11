@@ -62,7 +62,7 @@ assert.match(agent, /const aboutLastAction = !navTarget && asksAboutLastAction\(
 assert.match(agent, /if \(blockedOnQuestion\(call\.name\)\) \{/, "engine: acting tools are not run");
 assert.match(agent, /if \(blockedOnQuestion\(tc\.function\.name\)\) return/, "fallback: acting tools are not run");
 assert.match(agent, /const notChanged = aboutLastAction \? "" : brainMessage\("notChanged"\);/, "no \"I didn't actually do that yet\"");
-assert.match(agent, /outcome\.kind === "answer" && !aboutLastAction && \(/, "no act-now retry");
+assert.match(agent, /outcome\.kind === "answer" && !aboutLastAction && !bulkFill && \(/, "no act-now retry");
 assert.match(agent, /: aboutLastAction \? aboutLastActionMessage\(String\(latestUserText\)\) : delegatedTurnMessage\(/);
 assert.match(agent, /if \(aboutLastAction && pendingRun && !asking\) savePendingBrainRun\(req\.session, pendingRun\);/);
 

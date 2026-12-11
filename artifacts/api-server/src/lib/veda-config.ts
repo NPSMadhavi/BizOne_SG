@@ -195,8 +195,9 @@ export function vedaGatewayConfig(): VedaGatewayConfig {
     modelProbeTimeoutMs: numberInRange(env.VEDA_MODEL_PROBE_TIMEOUT_MS ?? g.modelProbeTimeoutMs, 4_000, 250, 60_000),
     modelLookupTtlMs: numberInRange(env.VEDA_MODEL_LOOKUP_TTL_MS ?? g.modelLookupTtlMs, 30_000, 1_000, 3_600_000),
     maxMessageChars: numberInRange(env.VEDA_MAX_MESSAGE_CHARS ?? g.maxMessageChars, 20_000, 1_000, 1_000_000),
-    preferredModelPattern: String(env.VEDA_MODEL_PATTERN || g.preferredModelPattern || "qwen"),
-    defaultModel: String(env.VEDA_DEFAULT_MODEL || g.defaultModel || "qwen"),
+    // No built-in model name: VEDA_LLM_MODEL picks it, else the gateway's own list (see veda-gateway).
+    preferredModelPattern: String(env.VEDA_MODEL_PATTERN || g.preferredModelPattern || ""),
+    defaultModel: String(env.VEDA_DEFAULT_MODEL || g.defaultModel || ""),
     maxTokens: numberInRange(env.VEDA_MAX_TOKENS ?? g.maxTokens, 2_048, 64, 32_768),
     temperature: numberInRange(env.VEDA_TEMPERATURE ?? g.temperature, 0.2, 0, 2),
     retryDelayMs: numberInRange(env.VEDA_RETRY_DELAY_MS ?? g.retryDelayMs, 300, 0, 60_000),
