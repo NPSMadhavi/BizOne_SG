@@ -216,7 +216,7 @@ export function DirectoryPickerButton({ type, onSelect, label, className }: Dire
         variant="outline"
         size="sm"
         className={cn(
-          "h-11 shrink-0 gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3.5 text-sm font-semibold text-[#2563EB] shadow-[0_2px_8px_rgba(43,123,232,0.12)] hover:bg-[#F8FBFF] hover:text-[#2563EB]",
+          "h-7 shrink-0 gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-2.5 text-xs font-semibold text-[#2563EB] shadow-[0_2px_8px_rgba(43,123,232,0.12)] hover:bg-[#F8FBFF] hover:text-[#2563EB]",
           className,
         )}
         onClick={() => setOpen(true)}

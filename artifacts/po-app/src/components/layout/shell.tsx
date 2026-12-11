@@ -295,8 +295,43 @@ interface NavGroupProps {
   hasActive?: boolean;
 }
 
+function scrollSidebarGroupIntoView(groupEl: HTMLElement) {
+  let scroller: HTMLElement | null = groupEl.parentElement;
+  while (scroller) {
+    const style = window.getComputedStyle(scroller);
+    const canScrollY =
+      (style.overflowY === "auto" || style.overflowY === "scroll") &&
+      scroller.scrollHeight > scroller.clientHeight + 1;
+    if (canScrollY) break;
+    scroller = scroller.parentElement;
+  }
+  if (!scroller) {
+    groupEl.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    return;
+  }
+  const gRect = groupEl.getBoundingClientRect();
+  const sRect = scroller.getBoundingClientRect();
+  const pad = 10;
+  if (gRect.bottom > sRect.bottom - pad) {
+    scroller.scrollBy({ top: gRect.bottom - sRect.bottom + pad, behavior: "smooth" });
+  } else if (gRect.top < sRect.top + pad) {
+    scroller.scrollBy({ top: gRect.top - sRect.top - pad, behavior: "smooth" });
+  }
+}
+
 function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible = true, hasActive = false }: NavGroupProps) {
   const collapsed = React.useContext(SidebarCtx);
+  const groupRef = React.useRef<HTMLDivElement | null>(null);
+
+  // When a bottom accordion (e.g. System) opens, scroll the sidebar down so the
+  // expanded children stay visible — without jumping groups that already fit.
+  React.useEffect(() => {
+    if (!isOpen || collapsed || !groupRef.current) return;
+    const el = groupRef.current;
+    const id = window.setTimeout(() => scrollSidebarGroupIntoView(el), 230);
+    return () => window.clearTimeout(id);
+  }, [isOpen, collapsed]);
+
   if (!visible) return null;
 
   if (collapsed) {
@@ -334,7 +369,7 @@ function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible =
   }
 
   return (
-    <div className="space-y-0.5">
+    <div ref={groupRef} className="space-y-0.5">
       <button
         type="button"
         onClick={() => onToggle(id)}
@@ -1104,7 +1139,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         )}
         {hasModuleAccess("accounting_ar") && (
           <NavItem href="/accounting/ar" icon={Wallet} active={location === "/accounting/ar"} inGroup>
-            Accounts Receivable
+            AR
           </NavItem>
         )}
         {hasModuleAccess("accounting_ar_aging") && (
@@ -1119,7 +1154,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         )}
         {hasModuleAccess("accounting_ap") && (
           <NavItem href="/accounting/ap" icon={HandCoins} active={location === "/accounting/ap"} inGroup>
-            Accounts Payable
+            AP
           </NavItem>
         )}
         {hasModuleAccess("accounting_ap_aging") && (

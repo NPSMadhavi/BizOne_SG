@@ -5,14 +5,24 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth-context";
-import { Download, Loader2, Package, Users, ChevronDown, ChevronUp, ChevronRight, FileText, Building2 } from "lucide-react";
+import { Download, Loader2, Package, Users, ChevronDown, FileText, Building2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { generateBalanceSheet_PDF } from "@/lib/pdf";
 import type { Asset } from "@shared/schema";
 import { AccountActivityPanel } from "@/pages/accounting/account-activity";
 import { payrollAmount, payrollEmployeeId, payrollEmployeeName, payrollEmployeeSubtitle, payrollPeriodLabel } from "@/pages/accounting/payroll-record-fields";
 import { useFollowWorkingYear } from "@/components/financial-year-controls";
+import { ManagementTableCard } from "@/operations-8june/components/layout/ManagementPageUI";
+import {
+  acctFilterLabelClass,
+  acctInputClass,
+  acctPageTitleClass,
+  acctPillActiveClass,
+  acctPillIdleClass,
+} from "@/pages/accounting/accounting-ui";
 
+const highlightBtnClass =
+  "h-10 gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3.5 text-[15px] font-semibold text-[#2563EB] shadow-[0_2px_8px_rgba(43,123,232,0.12)] hover:bg-[#F8FBFF]";
 
 interface AcctLine { code: string; name: string; subType: string | null; amount: number }
 interface BSData {
@@ -22,6 +32,8 @@ interface BSData {
   equity: AcctLine[]; retainedEarnings: number; totalEquity: number;
   totalLiabilitiesAndEquity: number;
   balanced: boolean;
+  difference?: number;
+  reconciliationWarning?: string | null;
 }
 
 /** Absolute amount + Dr/Cr — no brackets (assets normal Dr, liabilities/equity normal Cr). */
@@ -73,9 +85,9 @@ const QUARTER_ENDS = [
 
 function GroupLabel({ label }: { label: string }) {
   return (
-    <div className="flex items-center gap-3 px-5 py-2.5 bg-gray-50 border-b border-gray-100">
-      <div className="w-0.5 h-4 bg-gray-300 rounded-full" />
-      <span className="text-xs font-bold text-gray-500 uppercase tracking-widest">{label}</span>
+    <div className="flex items-center gap-3 border-b border-[#E8EDF5] bg-[#F8FAFC] px-5 py-2.5">
+      <div className="h-4 w-0.5 rounded-full bg-[#BFDBFE]" />
+      <span className="text-xs font-bold uppercase tracking-widest text-[#64748B]">{label}</span>
     </div>
   );
 }
@@ -112,10 +124,10 @@ function Section({
   return (
     <>
       {groupLabel && (
-        <div className="flex items-center justify-between px-5 py-2.5 bg-gray-50 border-b border-gray-100">
+        <div className="flex items-center justify-between border-b border-[#E8EDF5] bg-[#F8FAFC] px-5 py-2.5">
           <div className="flex items-center gap-3">
-            <div className="w-0.5 h-4 bg-gray-300 rounded-full" />
-            <span className="text-xs font-bold text-gray-500 uppercase tracking-widest">{groupLabel}</span>
+            <div className="h-4 w-0.5 rounded-full bg-[#BFDBFE]" />
+            <span className="text-xs font-bold uppercase tracking-widest text-[#64748B]">{groupLabel}</span>
           </div>
           {groupAction}
         </div>
@@ -124,7 +136,7 @@ function Section({
         const isClickable = Boolean(isRowClickable && isRowClickable(r));
         const isExpanded = Boolean(expandedRows[r.code]);
         return (
-          <div key={r.code} className="border-b border-gray-100 transition-all">
+          <div key={r.code} className="border-b border-[#E8EDF5] transition-all">
             <div
               data-veda-account={r.name}
               data-veda-account-code={r.code}
@@ -142,36 +154,36 @@ function Section({
                 if (isClickable && onToggleRow) onToggleRow(r);
               }}
               className={cn(
-                "flex items-baseline justify-between px-5 py-2",
-                isClickable ? "cursor-pointer hover:bg-blue-50/70 transition-colors group" : "hover:bg-gray-50/60"
+                "flex items-baseline justify-between px-5 py-2.5",
+                isClickable ? "cursor-pointer transition-colors hover:bg-[#EFF6FF] group" : "hover:bg-[#F8FAFC]"
               )}
             >
-              <span className="flex items-baseline gap-3 text-sm text-gray-600">
-                <span className="font-mono text-xs text-gray-400 w-10 shrink-0">{r.code}</span>
-                <span className={cn(isClickable && "group-hover:text-blue-700 font-medium")}>{r.name}</span>
+              <span className="flex items-baseline gap-3 text-[15px] text-[#475569]">
+                <span className="w-10 shrink-0 font-mono text-xs text-[#94A3B8]">{r.code}</span>
+                <span className={cn(isClickable && "font-medium group-hover:text-[#1E3A8A]")}>{r.name}</span>
                 {isClickable && (
                   <ChevronDown
                     className={cn(
-                      "h-3.5 w-3.5 text-gray-400 group-hover:text-blue-600 transition-transform duration-200",
-                      isExpanded && "rotate-180 text-blue-600"
+                      "h-3.5 w-3.5 text-[#94A3B8] transition-transform duration-200 group-hover:text-[#2563EB]",
+                      isExpanded && "rotate-180 text-[#2563EB]"
                     )}
                   />
                 )}
               </span>
-              <span data-veda-account-amount className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(r.amount, normal)}</span>
+              <span data-veda-account-amount className="ml-6 shrink-0 font-mono text-[15px] tabular-nums text-[#111827]">{fmtAmt(r.amount, normal)}</span>
             </div>
             {isExpanded && renderExpandedRow && (
-              <div className="bg-slate-50/80 p-3 border-t border-gray-200 animate-in fade-in duration-200">
+              <div className="animate-in fade-in border-t border-[#E8EDF5] bg-[#F8FAFC] p-3 duration-200">
                 {renderExpandedRow(r)}
               </div>
             )}
           </div>
         );
       })}
-      {active.length === 0 && <div className="px-5 py-3 text-xs text-gray-300 italic pl-[4.5rem]">No entries</div>}
-      <div className={cn("flex items-baseline justify-between px-5 py-3", isGrandTotal ? "bg-gray-900 text-white" : "bg-gray-50 border-t border-gray-200")}>
-        <span className={cn("text-xs font-bold uppercase tracking-wider", isGrandTotal ? "text-gray-300" : "text-gray-500")}>{subtotalLabel}</span>
-        <span className={cn("font-mono tabular-nums shrink-0 ml-6", isGrandTotal ? "text-white text-base font-bold" : "text-gray-900 text-sm font-semibold")}>
+      {active.length === 0 && <div className="px-5 py-3 pl-[4.5rem] text-sm italic text-[#94A3B8]">No entries</div>}
+      <div className={cn("flex items-baseline justify-between px-5 py-3", isGrandTotal ? "bg-[#1E3A8A] text-white" : "border-t border-[#E8EDF5] bg-[#F8FAFC]")}>
+        <span className={cn("text-xs font-bold uppercase tracking-wider", isGrandTotal ? "text-blue-200" : "text-[#64748B]")}>{subtotalLabel}</span>
+        <span className={cn("ml-6 shrink-0 font-mono tabular-nums", isGrandTotal ? "text-base font-bold text-white" : "text-[15px] font-semibold text-[#111827]")}>
           {fmtAmt(subtotal, normal)}
         </span>
       </div>
@@ -181,9 +193,9 @@ function Section({
 
 function SubtotalBar({ label, amount, normal = "cr" }: { label: string; amount: number; normal?: "dr" | "cr" }) {
   return (
-    <div className="flex items-baseline justify-between px-5 py-2.5 bg-gray-100 border-t-2 border-gray-200">
-      <span className="text-xs font-bold uppercase tracking-wider text-gray-500">{label}</span>
-      <span className="font-mono text-sm font-semibold tabular-nums ml-6 text-gray-900">{fmtAmt(amount, normal)}</span>
+    <div className="flex items-baseline justify-between border-t-2 border-[#E8EDF5] bg-[#E8F0FE] px-5 py-2.5">
+      <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">{label}</span>
+      <span className="ml-6 font-mono text-[15px] font-semibold tabular-nums text-[#111827]">{fmtAmt(amount, normal)}</span>
     </div>
   );
 }
@@ -393,91 +405,79 @@ export default function BalanceSheetPage() {
 
   return (
     <div className="space-y-5 pb-20 animate-in fade-in duration-300">
-      <div className="flex items-end justify-between flex-wrap gap-4 pb-4 border-b border-gray-200">
-        <div>
-          <h1 className="text-2xl font-bold text-[#2563EB]">Balance Sheet</h1>
-        </div>
-        <div className="flex items-end gap-4 flex-wrap">
-          {data && (
-            <span className={cn("text-xs font-semibold px-2.5 py-1 rounded border mb-0.5", data.balanced ? "border-green-200 text-green-700 bg-green-50" : "border-amber-200 text-amber-800 bg-amber-50")}>
-              {data.balanced ? "Balanced ✓" : "Out of balance"}
-            </span>
-          )}
-          {data && (
-            <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={pdfLoading} className="border-gray-200 text-gray-600 hover:text-gray-900 mb-0.5">
-              {pdfLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
-              Download PDF
-            </Button>
-          )}
-        </div>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <h1 className={acctPageTitleClass}>Balance Sheet</h1>
       </div>
 
-      {/* Date / quarter selector */}
-      <div className="flex flex-wrap items-end gap-4 p-4 bg-muted/20 border rounded-lg">
-        {/* Year */}
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Year</Label>
-          <select
-            value={selYear}
-            onChange={e => {
-              const y = parseInt(e.target.value);
-              setSelYear(y);
-              if (selQuarter !== null) selectQuarter(selQuarter, y);
-            }}
-            className="h-8 rounded-md border border-input bg-background px-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
-          >
-            {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
-          </select>
-        </div>
-
-        {/* Quarter buttons */}
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Quarter end</Label>
-          <div className="flex gap-1.5">
+      <ManagementTableCard>
+        <div className="flex flex-wrap items-end gap-2.5 px-4 py-3">
+          <div className="space-y-1">
+            <Label className={acctFilterLabelClass}>Year</Label>
+            <select
+              value={selYear}
+              onChange={e => {
+                const y = parseInt(e.target.value);
+                setSelYear(y);
+                if (selQuarter !== null) selectQuarter(selQuarter, y);
+              }}
+              className={cn(acctInputClass, "w-28 px-3")}
+            >
+              {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <Label className={acctFilterLabelClass}>As of</Label>
+            <Input
+              type="date"
+              value={asOf}
+              max={today}
+              onChange={e => handleDateChange(e.target.value)}
+              className={cn(acctInputClass, "w-40")}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pb-0.5">
             {QUARTER_ENDS.map((q, i) => (
               <button
                 key={q.label}
+                type="button"
                 onClick={() => selectQuarter(i, selYear)}
-                className={cn(
-                  "h-8 px-3 text-xs font-semibold rounded-md border transition-colors",
-                  selQuarter === i
-                    ? "bg-primary text-primary-foreground border-primary"
-                    : "bg-background border-input text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                )}
+                className={selQuarter === i ? acctPillActiveClass : acctPillIdleClass}
               >
                 {q.label}
-                <span className="ml-1 font-normal opacity-60">
+                <span className="font-normal opacity-70">
                   {new Date(`${selYear}-${q.month}-${q.day}T00:00:00`).toLocaleDateString("en-SG", { month: "short", day: "numeric" })}
                 </span>
               </button>
             ))}
           </div>
+          <div className="ml-auto flex flex-wrap items-end gap-2.5 pb-0.5">
+            {data && (
+              <span className={cn(
+                "rounded-xl border px-3 py-2 text-sm font-semibold",
+                data.balanced ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]" : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+              )}>
+                {data.balanced ? "Balanced ✓" : "Out of balance"}
+              </span>
+            )}
+            {data && (
+              <Button variant="outline" className={highlightBtnClass} onClick={handleDownloadPDF} disabled={pdfLoading}>
+                {pdfLoading ? <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" /> : <Download className="h-4 w-4 text-[#2563EB]" />}
+                Download PDF
+              </Button>
+            )}
+          </div>
         </div>
+      </ManagementTableCard>
 
-        {/* Custom date */}
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Or custom date</Label>
-          <Input
-            type="date"
-            value={asOf}
-            max={today}
-            onChange={e => handleDateChange(e.target.value)}
-            className="w-40 text-sm h-8 border-gray-200"
-          />
-        </div>
-      </div>
-
-      {isLoading && <div className="text-center py-16 text-sm text-gray-400">Loading…</div>}
-      {isError   && <div className="text-center py-16 text-sm text-red-500">{(error as Error).message}</div>}
+      {isLoading && <p className="py-16 text-center text-sm text-[#6B7280]">Loading…</p>}
+      {isError   && <p className="py-16 text-center text-sm text-red-600">{(error as Error).message}</p>}
 
       {data && (
         <>
-          <p className="text-xs text-gray-400">As at {fmtDate(data.asOf)} · All amounts in SGD · Accounts with zero balance are hidden.</p>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
-              <div className="px-5 py-3 border-b border-gray-200 bg-white">
-                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Assets</h2>
+          <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-2">
+            <ManagementTableCard>
+              <div className="border-b border-[#E8EDF5] bg-[#E8F0FE] px-5 py-3">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#1E3A8A]">Assets</h2>
               </div>
               <Section
                 groupLabel="Non-Current Assets (Fixed Assets)"
@@ -582,13 +582,13 @@ export default function BalanceSheetPage() {
                 expandedRows={expandedRows}
                 onToggleRow={(r) => toggleRow(r.code)}
                 isRowClickable={() => true}
-                renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />}
+                renderExpandedRow={(r) => <AccountActivityPanel accountCode={r.code} to={asOf} returnTo={sheetReturn(r.code)} />                }
               />
-            </div>
+            </ManagementTableCard>
 
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden flex flex-col h-full">
-              <div className="px-5 py-3 border-b border-gray-200 bg-white">
-                <h2 className="text-sm font-bold uppercase tracking-widest text-gray-800">Equity &amp; Liabilities</h2>
+            <ManagementTableCard>
+              <div className="border-b border-[#E8EDF5] bg-[#E8F0FE] px-5 py-3">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#1E3A8A]">Equity &amp; Liabilities</h2>
               </div>
               <Section
                 groupLabel="Current Liabilities"
@@ -900,54 +900,63 @@ export default function BalanceSheetPage() {
               <SubtotalBar label="Total Liabilities" amount={data.totalLiabilities} normal="cr" />
 
               <GroupLabel label="Equity" />
-              {data.equity.filter(e => Math.abs(e.amount) > 0.005).map(e => {
+              {data.equity.filter(e => {
+                // IRAS: never show Opening Balance Offset / Unallocated Opening Balance Equity.
+                if (e.code === "1090" || /opening balance (offset|equity)/i.test(e.name || "")) return false;
+                return Math.abs(e.amount) > 0.005;
+              }).map(e => {
                 const open = Boolean(expandedRows[e.code]);
                 return (
-                  <div key={e.code} className="border-b border-gray-100">
+                  <div key={e.code} className="border-b border-[#E8EDF5]">
                     <div
-                      className={cn("flex items-baseline justify-between px-5 py-2 cursor-pointer hover:bg-blue-50/70", open && "bg-blue-50/40")}
+                      className={cn("flex cursor-pointer items-baseline justify-between px-5 py-2.5 hover:bg-[#EFF6FF]", open && "bg-[#EFF6FF]/40")}
                       onClick={() => toggleRow(e.code)}
                     >
-                      <span className="flex items-baseline gap-3 text-sm text-gray-600">
-                        <span className="font-mono text-xs text-gray-400 w-10 shrink-0">{e.code}</span>
-                        <span className={cn(open && "text-blue-700 font-medium")}>{e.name}</span>
-                        <ChevronDown className={cn("h-3.5 w-3.5 text-gray-400 transition-transform", open && "rotate-180 text-blue-600")} />
+                      <span className="flex items-baseline gap-3 text-[15px] text-[#475569]">
+                        <span className="w-10 shrink-0 font-mono text-xs text-[#94A3B8]">{e.code}</span>
+                        <span className={cn(open && "font-medium text-[#1E3A8A]")}>{e.name}</span>
+                        <ChevronDown className={cn("h-3.5 w-3.5 text-[#94A3B8] transition-transform", open && "rotate-180 text-[#2563EB]")} />
                       </span>
-                      <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(e.amount, "cr")}</span>
+                      <span className="ml-6 shrink-0 font-mono text-[15px] tabular-nums text-[#111827]">{fmtAmt(e.amount, "cr")}</span>
                     </div>
                     {open && (
-                      <div className="bg-slate-50/80 border-t border-gray-200">
+                      <div className="border-t border-[#E8EDF5] bg-[#F8FAFC]">
                         <AccountActivityPanel accountCode={e.code} to={asOf} returnTo={sheetReturn(e.code)} />
                       </div>
                     )}
                   </div>
                 );
               })}
-              <div className="flex items-baseline justify-between px-5 py-2 border-b border-gray-100 hover:bg-gray-50/60">
-                <span className="flex items-baseline gap-3 text-sm text-gray-500 italic">
+              <div className="flex items-baseline justify-between border-b border-[#E8EDF5] px-5 py-2.5 hover:bg-[#F8FAFC]">
+                <span className="flex items-baseline gap-3 text-[15px] italic text-[#64748B]">
                   <span className="w-10 shrink-0" />Profit/(Loss) for the Period (from Profit &amp; Loss)
                 </span>
-                <span className="font-mono text-sm tabular-nums ml-6 shrink-0 text-gray-800">{fmtAmt(data.retainedEarnings, "cr")}</span>
+                <span className="ml-6 shrink-0 font-mono text-[15px] tabular-nums text-[#111827]">{fmtAmt(data.retainedEarnings, "cr")}</span>
               </div>
               <SubtotalBar label="Total Equity" amount={data.totalEquity} normal="cr" />
-            </div>
+            </ManagementTableCard>
           </div>
 
-          {/* Both grand totals on one shared row so they sit exactly level */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
-              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Assets</span>
-              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalAssets, "dr")}</span>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="flex items-baseline justify-between rounded-xl bg-[#1E3A8A] px-5 py-3 shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-blue-200">Total Assets</span>
+              <span className="ml-6 font-mono text-base font-bold tabular-nums text-white">{fmtAmt(data.totalAssets, "dr")}</span>
             </div>
-            <div className="flex items-baseline justify-between px-5 py-3 bg-gray-900 rounded-lg shadow-sm">
-              <span className="text-xs font-bold uppercase tracking-widest text-gray-300">Total Equity &amp; Liabilities</span>
-              <span className="font-mono text-base font-bold text-white tabular-nums ml-6">{fmtAmt(data.totalLiabilitiesAndEquity, "cr")}</span>
+            <div className="flex items-baseline justify-between rounded-xl bg-[#1E3A8A] px-5 py-3 shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-widest text-blue-200">Total Equity &amp; Liabilities</span>
+              <span className="ml-6 font-mono text-base font-bold tabular-nums text-white">{fmtAmt(data.totalLiabilitiesAndEquity, "cr")}</span>
             </div>
           </div>
 
           {!data.balanced && (
-            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-              Difference: {fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
+              {data.reconciliationWarning
+                || `Difference: ${fmtAmt(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity))} — check for unposted journal entries or missing account classifications.`}
+            </p>
+          )}
+          {data.balanced && data.reconciliationWarning && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
+              {data.reconciliationWarning}
             </p>
           )}
         </>

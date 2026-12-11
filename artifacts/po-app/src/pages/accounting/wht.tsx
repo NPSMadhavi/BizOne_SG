@@ -3,7 +3,7 @@ import { isoInBounds } from "@/lib/date-range";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,10 @@ import { Loader2, Plus, CheckCircle, Clock, AlertTriangle, Trash2, Undo2, Info }
 import { useAuth } from "@/contexts/auth-context";
 import { usePagination } from "@/hooks/use-pagination";
 import { ListPagination } from "@/components/list-pagination";
+import { acctPageTitleClass } from "@/pages/accounting/accounting-ui";
+
+const createBtnClass =
+  "h-10 gap-2 rounded-xl bg-gradient-to-r from-[#1E3A8A] to-[#2B7BE8] px-4 text-[15px] font-semibold text-white shadow-[0_2px_8px_rgba(43,123,232,0.25)] hover:opacity-95";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -355,19 +359,16 @@ export default function WhtRegister() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">Withholding Tax Register</h1>
-        </div>
-        <Button onClick={() => { setEditing(null); setShowNew(true); }} className="gap-2 shrink-0">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <h1 className={acctPageTitleClass}>Withholding Tax Register</h1>
+        <Button onClick={() => { setEditing(null); setShowNew(true); }} className={createBtnClass}>
           <Plus className="h-4 w-4" />
           New WHT Entry
         </Button>
       </div>
 
-      {/* Info banner */}
-      <div className="flex gap-2 p-3 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-sm text-blue-800 dark:text-blue-200">
-        <Info className="h-4 w-4 shrink-0 mt-0.5" />
+      <div className="flex gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-sm text-[#1E3A8A]">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
         <div>
           Under <strong>Section 45 ITA</strong>, Singapore-resident payers must withhold tax on certain payments
           to non-residents (interest, royalties, technical service fees, director's fees, etc.) and remit to IRAS

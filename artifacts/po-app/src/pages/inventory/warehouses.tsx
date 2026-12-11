@@ -69,9 +69,9 @@ const EMPTY = {
   remarks: "",
 };
 
-const whFieldLabelClass = "text-[13px] font-semibold text-[#334155]";
+const whFieldLabelClass = "text-[14px] font-semibold text-[#334155]";
 const whInputClass =
-  "h-11 rounded-xl border-[#E2E8F0] bg-white px-3 text-[14px] text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25";
+  "h-11 rounded-xl border-[#E2E8F0] bg-white px-3 text-[15px] text-[#0F172A] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25";
 const whModalShellClass = cn(
   "gap-0 overflow-hidden border-0 p-0 sm:rounded-2xl",
   "shadow-[0_24px_64px_rgba(15,23,42,0.22)]",
@@ -320,10 +320,10 @@ export default function WarehousesPage() {
                   <Warehouse className="h-5 w-5" strokeWidth={2.1} />
                 </span>
                 <div className="min-w-0 pt-0.5">
-                  <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
+                  <DialogTitle className="text-[21px] font-bold tracking-tight text-[#0F172A]">
                     {editRow ? "Edit Warehouse" : "New Warehouse"}
                   </DialogTitle>
-                  <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                  <DialogDescription className="mt-1 text-[14px] text-[#64748B]">
                     {editRow
                       ? "Update warehouse details in your system"
                       : "Add a new warehouse to your system"}
@@ -447,7 +447,7 @@ export default function WarehousesPage() {
                 value={form.address}
                 onChange={(e) => updateField("address", e.target.value)}
                 placeholder="Enter address"
-                className="min-h-[84px] resize-y rounded-xl border-[#E2E8F0] px-3 py-2.5 text-[14px] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                className="min-h-[84px] resize-y rounded-xl border-[#E2E8F0] px-3 py-2.5 text-[15px] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
               />
             </div>
 
@@ -458,7 +458,7 @@ export default function WarehousesPage() {
                 value={form.description}
                 onChange={(e) => updateField("description", e.target.value)}
                 placeholder="Enter notes (optional)"
-                className="min-h-[84px] resize-y rounded-xl border-[#E2E8F0] px-3 py-2.5 text-[14px] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                className="min-h-[84px] resize-y rounded-xl border-[#E2E8F0] px-3 py-2.5 text-[15px] placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
               />
             </div>
           </div>
@@ -468,7 +468,7 @@ export default function WarehousesPage() {
               type="button"
               variant="outline"
               onClick={() => setDialogOpen(false)}
-              className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[14px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+              className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[15px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
             >
               Cancel
             </Button>

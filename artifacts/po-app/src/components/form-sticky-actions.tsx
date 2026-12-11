@@ -22,9 +22,13 @@ export function FormStickyActions({
 }) {
   const styled = Children.map(children, (child) => {
     if (!isValidElement(child)) return child;
+    // Only style Button components — never native elements (div/label) or wrappers.
+    if (typeof child.type === "string") return child;
     const el = child as ReactElement<any>;
     const variant = el.props.variant ?? "default";
     const isOutline = variant === "outline" || variant === "secondary" || variant === "ghost";
+    const isDestructive = variant === "destructive";
+    if (isDestructive) return child;
     return cloneElement(el, {
       className: cn(el.props.className, isOutline ? outlineActionClass : primaryActionClass),
       style: isOutline

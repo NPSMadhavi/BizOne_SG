@@ -369,28 +369,10 @@ export default function ProformaInvoiceEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="customerName" render={({ field }) => (
                   <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
-                            <ContactAutocomplete
-                              type="customer"
-                              value={field.value}
-                              onChange={field.onChange}
-                              onSelect={
-                                (c) => {
-                                  form.setValue("customerName", c.name);
-                                  if (c.address) form.setValue("customerAddress", c.address);
-                                  if (c.contact) form.setValue("customerContact", c.contact);
-                                  if (c.email) form.setValue("customerContactEmail", c.email);
-                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                                }
-                              }
-                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
-                            />
-                          </FormControl>
-                        </div>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
                           type="customer"
                           onSelect={
                             (c) => {
@@ -409,19 +391,36 @@ export default function ProformaInvoiceEdit() {
                           }
                         />
                       </div>
+                    <FormControl>
+                            <ContactAutocomplete
+                              type="customer"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("customerName", c.name);
+                                  if (c.address) form.setValue("customerAddress", c.address);
+                                  if (c.contact) form.setValue("customerContact", c.contact);
+                                  if (c.email) form.setValue("customerContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
                       <FormMessage />
                     </FormItem>
                 )} />
                 <FormField control={form.control} name="customerContact" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                     <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                     <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>

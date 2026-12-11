@@ -2659,63 +2659,57 @@ export default function BankReconciliation() {
             {/* Filters + KPIs full width */}
             <div className="space-y-6">
                 {/* Filters Bar */}
-                <div className="@container min-w-0">
-                  <div className="flex flex-col gap-3 rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-sm sm:p-4 @[820px]:flex-row @[820px]:items-center">
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                      <select
-                        value={selectedAccount}
-                        onChange={(e) => setSelectedAccount(e.target.value)}
-                        className="h-11 min-w-0 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-3 text-[15px] font-medium text-[#0F172A] shadow-sm focus:border-[#2563EB] focus:outline-none"
-                      >
-                        {bankAccounts.length > 0 ? (
-                          bankAccounts.map(a => (
-                            <option key={a.id} value={String(a.id)}>{a.code} {a.name}</option>
-                          ))
-                        ) : (
-                          <option value="">No Bank Accounts Found</option>
-                        )}
-                      </select>
+                <div className="min-w-0">
+                  <div className="grid w-full grid-cols-1 items-center gap-2 rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-sm sm:grid-cols-[minmax(0,1.4fr)_minmax(130px,0.9fr)_auto_minmax(130px,0.9fr)_auto_auto] sm:gap-2.5 sm:p-3.5">
+                    <select
+                      value={selectedAccount}
+                      onChange={(e) => setSelectedAccount(e.target.value)}
+                      className="h-9 w-full min-w-0 truncate rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-[15px] font-medium text-[#0F172A] shadow-sm focus:border-[#2563EB] focus:outline-none"
+                    >
+                      {bankAccounts.length > 0 ? (
+                        bankAccounts.map(a => (
+                          <option key={a.id} value={String(a.id)}>{a.code} {a.name}</option>
+                        ))
+                      ) : (
+                        <option value="">No Bank Accounts Found</option>
+                      )}
+                    </select>
 
-                      <div className="flex shrink-0 items-center gap-2">
-                        <div className="w-[158px] shrink-0 overflow-hidden rounded-xl">
-                          <SyncBridgeDatePicker
-                            value={dateFrom}
-                            onChange={setDateFrom}
-                            placeholder="From"
-                            max={dateTo || undefined}
-                            className="h-11"
-                          />
-                        </div>
-                        <span className="shrink-0 text-sm text-[#94A3B8]">to</span>
-                        <div className="w-[158px] shrink-0 overflow-hidden rounded-xl">
-                          <SyncBridgeDatePicker
-                            value={dateTo}
-                            onChange={setDateTo}
-                            placeholder="To"
-                            min={dateFrom || undefined}
-                            className="h-11"
-                          />
-                        </div>
-                      </div>
+                    <div className="min-w-0 overflow-hidden rounded-lg">
+                      <SyncBridgeDatePicker
+                        value={dateFrom}
+                        onChange={setDateFrom}
+                        placeholder="From"
+                        max={dateTo || undefined}
+                        className="h-9 w-full"
+                      />
+                    </div>
+                    <span className="hidden self-center justify-self-center text-[13px] leading-none text-[#94A3B8] sm:inline">to</span>
+                    <div className="min-w-0 overflow-hidden rounded-lg">
+                      <SyncBridgeDatePicker
+                        value={dateTo}
+                        onChange={setDateTo}
+                        placeholder="To"
+                        min={dateFrom || undefined}
+                        className="h-9 w-full"
+                      />
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        variant="outline"
-                        onClick={() => setTransactions([])}
-                        className="h-11 shrink-0 gap-1.5 whitespace-nowrap rounded-xl border-rose-200 px-3.5 text-[15px] font-semibold text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Clear Statement
-                      </Button>
-                      <Button
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-xl bg-[#2563EB] px-4 text-[15px] font-semibold text-white shadow-[0_6px_16px_rgba(37,99,235,0.28)] hover:bg-[#1D4ED8]"
-                      >
-                        <Upload className="h-4 w-4 shrink-0" />
-                        <span>Upload Statement</span>
-                      </Button>
-                    </div>
+                    <Button
+                      variant="outline"
+                      onClick={() => setTransactions([])}
+                      className="h-9 w-full gap-1.5 whitespace-nowrap rounded-lg border-rose-200 px-3 text-[14px] font-semibold text-rose-600 hover:bg-rose-50 sm:w-auto"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Clear Statement
+                    </Button>
+                    <Button
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2563EB] px-3.5 text-[14px] font-semibold text-white shadow-[0_4px_12px_rgba(37,99,235,0.28)] hover:bg-[#1D4ED8] sm:w-auto"
+                    >
+                      <Upload className="h-3.5 w-3.5 shrink-0" />
+                      <span>Upload Statement</span>
+                    </Button>
                     <input
                       type="file"
                       ref={fileInputRef}

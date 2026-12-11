@@ -154,6 +154,18 @@ export default function VendorInvoiceNew() {
     [allAccounts]
   );
 
+  // Goods → Cost of Goods Sold (5000). Manpower/services → Cost of Services (5010).
+  const defaultedExpenseRef = useRef(false);
+  useEffect(() => {
+    if (defaultedExpenseRef.current || expenseAccounts.length === 0) return;
+    const code = isManpower ? "5010" : "5000";
+    const acct = expenseAccounts.find((a: any) => String(a.code) === code);
+    if (acct) {
+      setExpenseAccountId(String(acct.id));
+      defaultedExpenseRef.current = true;
+    }
+  }, [expenseAccounts, isManpower]);
+
   const filteredVendors = useMemo(() => {
     const partyOk = location.startsWith("/manpower/") ? isManpowerParty : isGeneralParty;
     const matching = vendors.filter((v: any) => partyOk(v));
@@ -627,7 +639,7 @@ export default function VendorInvoiceNew() {
                         <span className="truncate">
                           {selectedAccount
                             ? <><span className="font-mono text-xs mr-2 opacity-60">{selectedAccount.code}</span>{selectedAccount.name}</>
-                            : "— None (no journal entry) —"}
+                            : "— None (defaults to Cost of Goods Sold) —"}
                         </span>
                       </Button>
                     </PopoverTrigger>
@@ -642,7 +654,7 @@ export default function VendorInvoiceNew() {
                               onSelect={() => { setExpenseAccountId("none"); setExpenseAccountPickerOpen(false); }}
                               className="italic text-muted-foreground"
                             >
-                              — None (no journal entry) —
+                              — None (defaults to Cost of Goods Sold) —
                               {expenseAccountId === "none" && <Check className="ml-auto h-3.5 w-3.5 shrink-0" />}
                             </CommandItem>
                           </CommandGroup>
@@ -666,6 +678,11 @@ export default function VendorInvoiceNew() {
                   </Popover>
                 );
               })()}
+              <p className="text-xs text-muted-foreground">
+                {isManpower
+                  ? "Manpower / services invoices post to Cost of Services (5010)."
+                  : "Goods purchases post to Cost of Goods Sold (5000) on Profit & Loss."}
+              </p>
               {expenseAccountId && expenseAccountId !== "none" && (
                 <p className="text-xs text-emerald-700 flex items-center gap-1">
                   ✓ Will auto-post: DR {expenseAccounts.find((a: any) => String(a.id) === expenseAccountId)?.name} / CR Accounts Payable

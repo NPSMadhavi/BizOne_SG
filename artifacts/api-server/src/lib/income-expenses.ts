@@ -18,7 +18,7 @@ const GST_CODES = new Set(["1110", "1111", "1112", "1113", "2010", "2011", "2012
 
 type AcctRef = { code: string; name: string; type?: string | null; subType?: string | null };
 
-function isCashAccount(acct: AcctRef | undefined | null): boolean {
+export function isCashAccount(acct: AcctRef | undefined | null): boolean {
   if (!acct?.code) return false;
   if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
   // Chart codes 1000 / 1030 are always Cash (never Bank) — drives Cash Received / Cash Payments
@@ -31,7 +31,7 @@ function isCashAccount(acct: AcctRef | undefined | null): boolean {
   return /petty\s*cash|^cash\b|cash\s*(on\s*hand|&|and)\s*cash/i.test(n);
 }
 
-function isBankAccount(acct: AcctRef | undefined | null): boolean {
+export function isBankAccount(acct: AcctRef | undefined | null): boolean {
   if (!acct?.code) return false;
   if (NON_CASH_BANK_CODES.has(acct.code) || GST_CODES.has(acct.code)) return false;
   if (BANK_CODES.has(acct.code)) return true;
@@ -47,7 +47,7 @@ function isBankAccount(acct: AcctRef | undefined | null): boolean {
   return false;
 }
 
-function isCashOrBankAccount(acct: AcctRef | undefined | null): boolean {
+export function isCashOrBankAccount(acct: AcctRef | undefined | null): boolean {
   return isCashAccount(acct) || isBankAccount(acct);
 }
 

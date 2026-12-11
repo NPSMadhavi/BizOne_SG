@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot, Upload, FileSignature, ScrollText } from "lucide-react";
+import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot, Upload, FileSignature, ScrollText, Unlock } from "lucide-react";
 import { AiAssistantSettings } from "@/pages/settings/ai-assistant-settings";
 import { Badge } from "@/components/ui/badge";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
@@ -85,10 +85,12 @@ export default function Settings() {
   };
 
   const [gstInput, setGstInput] = useState<string>("");
-  const [gstEditing, setGstEditing] = useState(false);
-  const [gstPasswordOpen, setGstPasswordOpen] = useState(false);
+  const [gstUnlocked, setGstUnlocked] = useState(false);
+  const [gstPasswordMode, setGstPasswordMode] = useState<"unlock" | "save" | null>(null);
   const [gstPassword, setGstPassword] = useState("");
   const [gstSaving, setGstSaving] = useState(false);
+  const [gstUnlocking, setGstUnlocking] = useState(false);
+  const gstPasswordBusy = gstSaving || gstUnlocking;
 
   const [smtpHost, setSmtpHost] = useState("");
   const [smtpPort, setSmtpPort] = useState("587");
@@ -299,7 +301,7 @@ export default function Settings() {
   });
 
   useEffect(() => {
-    if (settings && !gstEditing) {
+    if (settings && !gstUnlocked) {
       setGstInput(String(settings.gstRate));
     }
     if (settings && !smtpEditing) {
@@ -349,20 +351,67 @@ export default function Settings() {
 
   const updateSettings = useUpdateSettings();
 
+  const openGstPassword = (mode: "unlock" | "save") => {
+    setGstPassword("");
+    setGstPasswordMode(mode);
+  };
+
+  const handleUnlockGst = () => {
+    openGstPassword("unlock");
+  };
+
+  const handleCancelGstUnlock = () => {
+    setGstUnlocked(false);
+    setGstInput(String(settings?.gstRate ?? 9));
+  };
+
   const handleSaveGst = () => {
     const rate = parseFloat(gstInput);
     if (isNaN(rate) || rate < 0 || rate > 100) {
       toast({ title: "Invalid rate", description: "GST rate must be between 0 and 100.", variant: "destructive" });
       return;
     }
-    setGstPassword("");
-    setGstPasswordOpen(true);
+    openGstPassword("save");
+  };
+
+  const confirmGstUnlock = async () => {
+    if (!gstPassword) {
+      toast({ title: "Password required", description: "Enter your admin password to unlock GST.", variant: "destructive" });
+      return;
+    }
+    setGstUnlocking(true);
+    try {
+      const response = await fetch("/api/auth/verify-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ password: gstPassword }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        toast({
+          title: response.status === 401 ? "Incorrect password" : "Error",
+          description: data.error || "Could not verify password.",
+          variant: "destructive",
+        });
+        return;
+      }
+      setGstUnlocked(true);
+      setGstInput(String(settings?.gstRate ?? 9));
+      setGstPassword("");
+      setGstPasswordMode(null);
+      toast({ title: "Unlocked", description: "You can change the GST rate. Save to apply it." });
+    } catch {
+      toast({ title: "Error", description: "Failed to verify password.", variant: "destructive" });
+    } finally {
+      setGstUnlocking(false);
+    }
   };
 
   const confirmGstSave = async () => {
     const rate = parseFloat(gstInput);
     if (!gstPassword) {
-      toast({ title: "Password required", description: "Enter your login password to update GST.", variant: "destructive" });
+      toast({ title: "Password required", description: "Enter your admin password to update GST.", variant: "destructive" });
       return;
     }
     setGstSaving(true);
@@ -384,15 +433,20 @@ export default function Settings() {
       }
       queryClient.invalidateQueries({ queryKey: getGetSettingsQueryKey() });
       queryClient.invalidateQueries({ queryKey: ["report-company-data"] });
-      setGstEditing(false);
+      setGstUnlocked(false);
       setGstPassword("");
-      setGstPasswordOpen(false);
-      toast({ title: "Saved", description: "GST rate updated successfully." });
+      setGstPasswordMode(null);
+      toast({ title: "Saved", description: "GST rate updated and applied across the application." });
     } catch {
       toast({ title: "Error", description: "Failed to update settings.", variant: "destructive" });
     } finally {
       setGstSaving(false);
     }
+  };
+
+  const confirmGstPassword = () => {
+    if (gstPasswordMode === "unlock") return confirmGstUnlock();
+    if (gstPasswordMode === "save") return confirmGstSave();
   };
 
   const handleSaveSmtp = () => {
@@ -677,29 +731,53 @@ export default function Settings() {
                           min="0"
                           max="100"
                           step="0.1"
-                          value={gstEditing ? gstInput : (settings?.gstRate ?? 9)}
-                          onChange={(e) => { setGstEditing(true); setGstInput(e.target.value); }}
-                          onFocus={() => { setGstEditing(true); setGstInput(String(settings?.gstRate ?? 9)); }}
-                          disabled={!isAdmin}
+                          value={gstUnlocked ? gstInput : (settings?.gstRate ?? 9)}
+                          onChange={(e) => setGstInput(e.target.value)}
+                          disabled={!isAdmin || !gstUnlocked}
                           className="pr-8"
                         />
                         <Percent className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                       </div>
                     </div>
-                    {isAdmin && (
+                    {isAdmin && !gstUnlocked && (
                       <Button
-                        onClick={handleSaveGst}
-                        disabled={gstSaving}
+                        type="button"
+                        onClick={handleUnlockGst}
+                        disabled={gstPasswordBusy}
                         className={cn("gap-2", inventoryCreateButtonClass)}
                         style={inventoryCreateButtonStyle}
                       >
-                        <Save className="h-4 w-4" />
-                        {gstSaving ? "Saving..." : "Save"}
+                        <Unlock className="h-4 w-4" />
+                        Unlock
                       </Button>
+                    )}
+                    {isAdmin && gstUnlocked && (
+                      <>
+                        <Button
+                          type="button"
+                          onClick={handleSaveGst}
+                          disabled={gstPasswordBusy}
+                          className={cn("gap-2", inventoryCreateButtonClass)}
+                          style={inventoryCreateButtonStyle}
+                        >
+                          <Save className="h-4 w-4" />
+                          {gstSaving ? "Saving..." : "Save"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handleCancelGstUnlock}
+                          disabled={gstPasswordBusy}
+                          className={settingsCancelBtnClass}
+                        >
+                          Cancel
+                        </Button>
+                      </>
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Current rate: <strong>{settings?.gstRate ?? 9}%</strong> {(settings as any)?.taxLabel ?? "GST"}
+                    {isAdmin && !gstUnlocked ? " — Unlock with admin password to change." : null}
                   </p>
                 </div>
               )}
@@ -819,7 +897,12 @@ export default function Settings() {
           </Card>
         </TabsContent>
 
-        <Dialog open={gstPasswordOpen} onOpenChange={(open) => { if (!gstSaving) setGstPasswordOpen(open); }}>
+        <Dialog
+          open={gstPasswordMode !== null}
+          onOpenChange={(open) => {
+            if (!open && !gstPasswordBusy) setGstPasswordMode(null);
+          }}
+        >
           <DialogContent className={cn(settingsModalShellClass, "sm:max-w-md")}>
             <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
               <div
@@ -829,40 +912,55 @@ export default function Settings() {
               <DialogHeader className="relative space-y-0 text-left">
                 <div className="flex items-start gap-3 pr-10">
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
-                    <Percent className="h-5 w-5" strokeWidth={2.1} />
+                    {gstPasswordMode === "unlock" ? (
+                      <Unlock className="h-5 w-5" strokeWidth={2.1} />
+                    ) : (
+                      <Percent className="h-5 w-5" strokeWidth={2.1} />
+                    )}
                   </span>
                   <div className="min-w-0 pt-0.5">
                     <DialogTitle className="text-[20px] font-bold tracking-tight text-[#0F172A]">
-                      Confirm GST update
+                      {gstPasswordMode === "unlock" ? "Unlock GST rate" : "Confirm GST update"}
                     </DialogTitle>
                     <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
-                      Enter your login password. GST changes only when the password is correct.
+                      {gstPasswordMode === "unlock"
+                        ? "Enter your admin password to unlock the GST rate field."
+                        : "Enter your admin password. The new GST rate applies across the application only when the password is correct."}
                     </DialogDescription>
                   </div>
                 </div>
               </DialogHeader>
             </div>
             <div className="space-y-1.5 px-6 py-5">
-              <Label htmlFor="gst-password" className={settingsFieldLabelClass}>Password</Label>
+              <Label htmlFor="gst-password" className={settingsFieldLabelClass}>Admin Password</Label>
               <Input
                 id="gst-password"
                 type="password"
                 autoComplete="current-password"
                 value={gstPassword}
                 onChange={(e) => setGstPassword(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") confirmGstSave(); }}
+                onKeyDown={(e) => { if (e.key === "Enter") confirmGstPassword(); }}
                 className={inventoryFieldClass}
               />
             </div>
             <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
-              <Button variant="outline" onClick={() => setGstPasswordOpen(false)} disabled={gstSaving} className={settingsCancelBtnClass}>Cancel</Button>
               <Button
-                onClick={confirmGstSave}
-                disabled={gstSaving}
+                variant="outline"
+                onClick={() => setGstPasswordMode(null)}
+                disabled={gstPasswordBusy}
+                className={settingsCancelBtnClass}
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={confirmGstPassword}
+                disabled={gstPasswordBusy}
                 className={cn(inventoryCreateButtonClass, "px-5")}
                 style={inventoryCreateButtonStyle}
               >
-                {gstSaving ? "Saving..." : "Update GST"}
+                {gstPasswordMode === "unlock"
+                  ? (gstUnlocking ? "Verifying..." : "Unlock")
+                  : (gstSaving ? "Saving..." : "Update GST")}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -227,10 +227,22 @@ export default function DeliveryOrderEdit() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <FormField control={form.control} name="customerName" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
+                        <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
+                          type="customer"
+                          onSelect={
+                            (c) => {
+                              form.setValue("customerName", c.name);
+                              form.setValue("customerAddress", c.fullAddress);
+                              form.setValue("customerContact", c.contactPerson);
+                              form.setValue("customerContactEmail", c.contactEmail);
+                            }
+                          }
+                        />
+                      </div>
+                    <FormControl>
                             <ContactAutocomplete
                               type="customer"
                               value={field.value}
@@ -247,32 +259,19 @@ export default function DeliveryOrderEdit() {
                               className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
                             />
                           </FormControl>
-                        </div>
-                        <DirectoryPickerButton
-                          type="customer"
-                          onSelect={
-                            (c) => {
-                              form.setValue("customerName", c.name);
-                              form.setValue("customerAddress", c.fullAddress);
-                              form.setValue("customerContact", c.contactPerson);
-                              form.setValue("customerContactEmail", c.contactEmail);
-                            }
-                          }
-                        />
-                      </div>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContact" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                       <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                       <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>

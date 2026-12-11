@@ -844,7 +844,7 @@ export default function InvoiceEdit() {
               <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="timesheetReferenceNo" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormLabel>Timesheet Reference No.</FormLabel>
+                    <FormLabel className="flex min-h-7 items-center">Timesheet Reference No.</FormLabel>
                     <FormControl>
                       <TimesheetRefSelect
                         value={field.value || ""}
@@ -860,30 +860,11 @@ export default function InvoiceEdit() {
                 )} />
                 <ManpowerInvoiceWorkLocation control={form.control} />
                 <FormField control={form.control} name="customerName" render={({ field }) => (
-                  <FormItem className="min-w-0">
-                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
-                            <ContactAutocomplete
-                              type="customer"
-                              value={field.value}
-                              onChange={field.onChange}
-                              onSelect={
-                                (c) => {
-                                  form.setValue("customerName", c.name);
-                                  if (c.address) form.setValue("customerAddress", c.address);
-                                  if (c.contact) form.setValue("customerContact", c.contact);
-                                  if (c.email) form.setValue("customerContactEmail", c.email);
-                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                                  void applyCustomerCurrency(c.name);
-                                }
-                              }
-                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
-                            />
-                          </FormControl>
-                        </div>
+                  <FormItem>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
                           type="customer"
                           onSelect={
                             (c) => {
@@ -905,6 +886,24 @@ export default function InvoiceEdit() {
                           }
                         />
                       </div>
+                    <FormControl>
+                            <ContactAutocomplete
+                              type="customer"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("customerName", c.name);
+                                  if (c.address) form.setValue("customerAddress", c.address);
+                                  if (c.contact) form.setValue("customerContact", c.contact);
+                                  if (c.email) form.setValue("customerContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                  void applyCustomerCurrency(c.name);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
                       <FormMessage />
                     </FormItem>
                 )} />
@@ -912,14 +911,14 @@ export default function InvoiceEdit() {
               <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <FormField control={form.control} name="customerContact" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                     <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                     <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
@@ -1001,29 +1000,10 @@ export default function InvoiceEdit() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="customerName" render={({ field }) => (
                   <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
-                            <ContactAutocomplete
-                              type="customer"
-                              value={field.value}
-                              onChange={field.onChange}
-                              onSelect={
-                                (c) => {
-                                  form.setValue("customerName", c.name);
-                                  if (c.address) form.setValue("customerAddress", c.address);
-                                  if (c.contact) form.setValue("customerContact", c.contact);
-                                  if (c.email) form.setValue("customerContactEmail", c.email);
-                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                                  void applyCustomerCurrency(c.name);
-                                }
-                              }
-                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
-                            />
-                          </FormControl>
-                        </div>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Customer Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
                           type="customer"
                           onSelect={
                             (c) => {
@@ -1043,19 +1023,37 @@ export default function InvoiceEdit() {
                           }
                         />
                       </div>
+                    <FormControl>
+                            <ContactAutocomplete
+                              type="customer"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("customerName", c.name);
+                                  if (c.address) form.setValue("customerAddress", c.address);
+                                  if (c.contact) form.setValue("customerContact", c.contact);
+                                  if (c.email) form.setValue("customerContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                  void applyCustomerCurrency(c.name);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
                       <FormMessage />
                     </FormItem>
                 )} />
                 <FormField control={form.control} name="customerContact" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                     <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="customerContactEmail" render={({ field }) => (
                   <FormItem>
-                    <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                     <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                     <FormMessage />
                   </FormItem>
@@ -1639,8 +1637,17 @@ export default function InvoiceEdit() {
             </CardContent>
           </Card>
 
-          <FormStickyActions className="justify-between items-end">
-            <div>
+          {!isManpower && (
+            <div className="flex justify-end px-1">
+              <label className="flex items-center gap-2 text-base font-medium text-[#334155]">
+                <Checkbox checked={createDeliveryOrder} onCheckedChange={(checked) => setCreateDeliveryOrder(!!checked)} />
+                Convert to DO
+              </label>
+            </div>
+          )}
+
+          <FormStickyActions className="items-center">
+            <div className="mr-auto flex items-center gap-4">
               {canManage && doc?.status === "draft" && (
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
@@ -1700,36 +1707,26 @@ export default function InvoiceEdit() {
                 </AlertDialog>
               )}
             </div>
-            <div className="flex flex-col items-end gap-2">
-              {!isManpower && (
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox checked={createDeliveryOrder} onCheckedChange={(checked) => setCreateDeliveryOrder(!!checked)} />
-                  Converted into Delivery Order
-                </label>
-              )}
-              <div className="flex justify-end gap-3">
-                <Button type="button" variant="outline" onClick={() => setLocation(withReturnTo(`/invoices/${id}`))}>Cancel</Button>
-                <Button
-                  type="button"
- variant="outline"
- disabled={isSubmitting}
- className="gap-2 min-w-32"
- onClick={form.handleSubmit(v => doSubmit(v, false), onFormInvalid)}
-                >
-                  <Save className="h-4 w-4" />
-                  {isSubmitting ? "Saving..." : "Save Changes"}
-                </Button>
-                <Button
-                  type="button"
- disabled={isSubmitting}
- className="gap-2"
- onClick={form.handleSubmit(v => doSubmit(v, true), onFormInvalid)}
-                >
-                  <Eye className="h-4 w-4" />
-                  Save & Preview
-                </Button>
-              </div>
-            </div>
+            <Button type="button" variant="outline" onClick={() => setLocation(withReturnTo(`/invoices/${id}`))}>Cancel</Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isSubmitting}
+              className="gap-2 min-w-32"
+              onClick={form.handleSubmit(v => doSubmit(v, false), onFormInvalid)}
+            >
+              <Save className="h-4 w-4" />
+              {isSubmitting ? "Saving..." : "Save Changes"}
+            </Button>
+            <Button
+              type="button"
+              disabled={isSubmitting}
+              className="gap-2"
+              onClick={form.handleSubmit(v => doSubmit(v, true), onFormInvalid)}
+            >
+              <Eye className="h-4 w-4" />
+              Save & Preview
+            </Button>
           </FormStickyActions>
         </form>
       </Form>

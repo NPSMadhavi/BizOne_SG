@@ -165,6 +165,8 @@ export default function VendorInvoiceEdit() {
 
   useEffect(() => {
     if (!pi || initialized.current) return;
+    // Wait for GL accounts so goods invoices on 5010 can be remapped to 5000.
+    if (expenseAccounts.length === 0) return;
 
     const piTotalAmount = parseFloat(String(pi.totalAmount ?? "0"));
     const piGstAmount = parseFloat(String(pi.gstAmount ?? "0"));
@@ -202,7 +204,22 @@ export default function VendorInvoiceEdit() {
     setTimesheetReferenceNo(pi.manpowerDetails?.timesheetReferenceNo || "");
     setTimesheetReferenceId(pi.manpowerDetails?.timesheetReferenceId || "");
     setVendorFromTimesheet(!!pi.manpowerDetails?.timesheetReferenceNo);
-    setExpenseAccountId(pi.expenseAccountId ? String(pi.expenseAccountId) : "none");
+    // Goods invoices wrongly stored on Cost of Services → show Cost of Goods Sold instead.
+    let nextExpenseId = pi.expenseAccountId ? String(pi.expenseAccountId) : "none";
+    if (!isManpower && nextExpenseId !== "none" && expenseAccounts.length > 0) {
+      const chosen = expenseAccounts.find((a: any) => String(a.id) === nextExpenseId);
+      if (chosen && String(chosen.code) === "5010") {
+        const cogs = expenseAccounts.find((a: any) => String(a.code) === "5000");
+        if (cogs) nextExpenseId = String(cogs.id);
+      }
+    } else if (isManpower && nextExpenseId === "none" && expenseAccounts.length > 0) {
+      const services = expenseAccounts.find((a: any) => String(a.code) === "5010");
+      if (services) nextExpenseId = String(services.id);
+    } else if (!isManpower && nextExpenseId === "none" && expenseAccounts.length > 0) {
+      const cogs = expenseAccounts.find((a: any) => String(a.code) === "5000");
+      if (cogs) nextExpenseId = String(cogs.id);
+    }
+    setExpenseAccountId(nextExpenseId);
     setExchangeRate(
       pi.exchangeRate != null && pi.exchangeRate !== ""
         ? formatExchangeRate(pi.exchangeRate)
@@ -210,7 +227,7 @@ export default function VendorInvoiceEdit() {
     );
     skipNextRateFetch.current = true;
     initialized.current = true;
-  }, [pi, selectedCompany]);
+  }, [pi, selectedCompany, isManpower, expenseAccounts]);
 
   useEffect(() => {
     if (!initialized.current) return;
@@ -671,7 +688,7 @@ export default function VendorInvoiceEdit() {
                         <span className="truncate">
                           {selectedAccount
                             ? <><span className="font-mono text-xs mr-2 opacity-60">{selectedAccount.code}</span>{selectedAccount.name}</>
-                            : "— None (no journal entry) —"}
+                            : "— None (defaults to Cost of Goods Sold) —"}
                         </span>
                       </Button>
                     </PopoverTrigger>
@@ -686,7 +703,7 @@ export default function VendorInvoiceEdit() {
                               onSelect={() => { setExpenseAccountId("none"); setExpenseAccountPickerOpen(false); }}
                               className="italic text-muted-foreground"
                             >
-                              — None (no journal entry) —
+                              — None (defaults to Cost of Goods Sold) —
                               {expenseAccountId === "none" && <Check className="ml-auto h-3.5 w-3.5 shrink-0" />}
                             </CommandItem>
                           </CommandGroup>
@@ -710,6 +727,11 @@ export default function VendorInvoiceEdit() {
                   </Popover>
                 );
               })()}
+              <p className="text-xs text-muted-foreground">
+                {isManpower
+                  ? "Manpower / services invoices post to Cost of Services (5010)."
+                  : "Goods purchases post to Cost of Goods Sold (5000) on Profit & Loss."}
+              </p>
               {expenseAccountId && expenseAccountId !== "none" && (
                 <p className="text-xs text-emerald-700 flex items-center gap-1">
                   ✓ Will auto-post: DR {expenseAccounts.find((a: any) => String(a.id) === expenseAccountId)?.name} / CR Accounts Payable

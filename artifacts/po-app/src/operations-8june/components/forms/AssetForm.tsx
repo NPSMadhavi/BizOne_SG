@@ -1358,7 +1358,6 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                               <SelectItem value="available">Available</SelectItem>
                               <SelectItem value="assigned">Assigned</SelectItem>
                               <SelectItem value="maintenance">Under Repair</SelectItem>
-                              <SelectItem value="retired">Retired</SelectItem>
                               <SelectItem value="disposed">Disposed</SelectItem>
                             </SelectContent>
                           </Select>

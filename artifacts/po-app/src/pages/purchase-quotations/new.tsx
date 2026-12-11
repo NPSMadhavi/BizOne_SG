@@ -379,28 +379,10 @@ export default function PurchaseQuotationNew() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="vendorName" render={({ field }) => (
                   <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Vendor Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
-                            <ContactAutocomplete
-                              type="vendor"
-                              value={field.value}
-                              onChange={field.onChange}
-                              onSelect={
-                                (c) => {
-                                  form.setValue("vendorName", c.name);
-                                  if (c.address) form.setValue("vendorAddress", c.address);
-                                  if (c.contact) form.setValue("vendorContact", c.contact);
-                                  if (c.email) form.setValue("vendorContactEmail", c.email);
-                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                                }
-                              }
-                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
-                            />
-                          </FormControl>
-                        </div>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Vendor Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
                           type="vendor"
                           onSelect={
                             (c) => {
@@ -424,15 +406,34 @@ export default function PurchaseQuotationNew() {
                           }
                         />
                       </div>
+                    <FormControl>
+                            <ContactAutocomplete
+                              type="vendor"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("vendorName", c.name);
+                                  if (c.address) form.setValue("vendorAddress", c.address);
+                                  if (c.contact) form.setValue("vendorContact", c.contact);
+                                  if (c.email) form.setValue("vendorContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
                       <FormMessage />
                     </FormItem>
                 )} />
                 <FormField control={form.control} name="vendorContact" render={({ field }) => (
-                  <FormItem><FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                  <FormItem>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                     <FormControl><Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="vendorContactEmail" render={({ field }) => (
-                  <FormItem><FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                  <FormItem>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                     <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl><FormMessage /></FormItem>
                 )} />
                 </div>

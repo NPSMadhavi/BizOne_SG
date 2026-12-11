@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
 
 export interface EmailDocInfo {
   docType: string;
@@ -38,6 +39,7 @@ interface EmailSendDialogProps {
   pdfFilenames?: string[];
   triggerSize?: "default" | "sm" | "lg" | "icon";
   triggerLabel?: string;
+  triggerClassName?: string;
   onSuccess?: (recipients: string[]) => void;
   poId?: number;
   docInfo?: EmailDocInfo;
@@ -142,6 +144,7 @@ export function EmailSendDialog({
   pdfFilenames,
   triggerSize = "default",
   triggerLabel,
+  triggerClassName,
   onSuccess,
   poId,
   docInfo,
@@ -393,7 +396,12 @@ export function EmailSendDialog({
     <Dialog open={open} onOpenChange={handleOpen}>
       {!hideTrigger && (
         <DialogTrigger asChild>
-          <Button variant="outline" size={triggerSize as any} className="gap-2" disabled={triggerDisabled}>
+          <Button
+            variant="outline"
+            size={triggerSize as any}
+            className={cn("gap-2", triggerClassName)}
+            disabled={triggerDisabled}
+          >
             <Mail className="h-4 w-4" />
             {triggerLabel ?? (triggerSize === "sm" ? "Email" : "Send Email")}
           </Button>

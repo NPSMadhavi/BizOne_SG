@@ -336,7 +336,7 @@ export default function Ir8aPage() {
               </span>
               <div className="min-w-0">
                 <p className="text-[13px] font-semibold text-[#64748B]">{stat.label}</p>
-                <p className="mt-1 text-[24px] font-bold leading-none tracking-tight text-[#0F172A]">{stat.value}</p>
+                <p className="mt-1 text-[18px] font-bold leading-snug tracking-tight text-[#0F172A]">{stat.value}</p>
                 <p className="mt-1.5 text-xs text-[#94A3B8]">{stat.hint}</p>
               </div>
             </div>

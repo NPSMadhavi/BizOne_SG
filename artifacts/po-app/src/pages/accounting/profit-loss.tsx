@@ -2,16 +2,26 @@ import { useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import { useAuth } from "@/contexts/auth-context";
-import { Download, Loader2, TrendingUp, TrendingDown, RefreshCw, ChevronDown, ChevronUp, ChevronRight, Users, FileText, Receipt, ShoppingCart } from "lucide-react";
+import { Download, Loader2, RefreshCw, ChevronDown, Users, FileText, Receipt, ShoppingCart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { generateProfitLoss_PDF } from "@/lib/pdf";
 import { payrollAmount, payrollEmployeeName, payrollEmployeeSubtitle, payrollPaymentStatus, payrollPeriodLabel } from "@/pages/accounting/payroll-record-fields";
-import { useFollowWorkingYear } from "@/components/financial-year-controls";
+import { useFollowWorkingYear, useWorkingYearBounds } from "@/components/financial-year-controls";
+import { ManagementTableCard } from "@/operations-8june/components/layout/ManagementPageUI";
+import { AccountActivityPanel } from "@/pages/accounting/account-activity";
+import {
+  acctFilterLabelClass,
+  acctInputClass,
+  acctPageTitleClass,
+  acctPillActiveClass,
+  acctPillIdleClass,
+} from "@/pages/accounting/accounting-ui";
+
+const highlightBtnClass =
+  "h-10 gap-2 rounded-xl border border-[#BFDBFE] bg-white px-3.5 text-[15px] font-semibold text-[#2563EB] shadow-[0_2px_8px_rgba(43,123,232,0.12)] hover:bg-[#F8FBFF]";
 
 interface PnlAccount { code: string; name: string; amount: number; }
 interface PnlData {
@@ -121,33 +131,39 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
           onClick?.();
         }
       } : undefined}
-      className={cn("flex items-center justify-between py-1.5 px-2 rounded text-sm transition-colors",
+      className={cn(
+        "flex items-center justify-between rounded-lg px-3 py-2 text-[15px] transition-colors",
         indent && "pl-8",
         highlight === "green" && "bg-emerald-50",
         highlight === "red" && "bg-red-50",
-        highlight === "blue" && "bg-blue-50",
-        highlight === "muted" && "bg-muted/40",
-        clickable ? "cursor-pointer hover:bg-blue-50/70 group" : ""
+        highlight === "blue" && "bg-[#EFF6FF]",
+        highlight === "muted" && "bg-[#F8FAFC]",
+        clickable ? "group cursor-pointer hover:bg-[#EFF6FF]" : "",
       )}
     >
       <div className="flex items-center gap-2">
-        {code && <span className="text-xs text-muted-foreground font-mono w-12 shrink-0">{code}</span>}
-        <span className={cn(bold ? "font-semibold" : "text-muted-foreground", isZero && !bold && "opacity-50", clickable && "group-hover:text-blue-700 font-medium")}>{label}</span>
+        {code && <span className="w-12 shrink-0 font-mono text-xs text-[#94A3B8]">{code}</span>}
+        <span className={cn(
+          bold ? "font-semibold text-[#111827]" : "text-[#475569]",
+          isZero && !bold && "opacity-50",
+          clickable && "font-medium group-hover:text-[#1E3A8A]",
+        )}>{label}</span>
         {clickable && (
           <ChevronDown
             className={cn(
-              "h-3.5 w-3.5 text-gray-400 group-hover:text-blue-600 transition-transform duration-200",
-              isExpanded && "rotate-180 text-blue-600"
+              "h-3.5 w-3.5 text-[#94A3B8] transition-transform duration-200 group-hover:text-[#2563EB]",
+              isExpanded && "rotate-180 text-[#2563EB]",
             )}
           />
         )}
       </div>
-      <span data-veda-account-amount data-veda-figure-value className={cn("tabular-nums font-mono text-sm",
+      <span data-veda-account-amount data-veda-figure-value className={cn(
+        "font-mono text-[15px] tabular-nums",
         bold && "font-semibold",
-        isZero && !bold ? "text-muted-foreground/50" : "text-gray-900",
-        highlight === "green" ? "text-emerald-700 font-bold" : "",
-        highlight === "red" ? "text-red-700 font-bold" : "",
-        highlight === "blue" ? "text-blue-700 font-bold" : "",
+        isZero && !bold ? "text-[#CBD5E1]" : "text-[#111827]",
+        highlight === "green" && "font-bold text-emerald-700",
+        highlight === "red" && "font-bold text-red-700",
+        highlight === "blue" && "font-bold text-[#1E3A8A]",
       )}>
         {fmtPlDrCr(amount, normal)}
       </span>
@@ -157,16 +173,15 @@ function PnlRow({ label, code, amount, bold, indent, highlight, normal = "cr", c
 
 function SectionHeader({ title }: { title: string }) {
   return (
-    <div className="pt-4 pb-1">
-      <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground px-2">{title}</p>
+    <div className="pb-1 pt-4">
+      <p className="px-3 text-xs font-bold uppercase tracking-widest text-[#64748B]">{title}</p>
     </div>
   );
 }
 
 function SubtotalRow({ label, amount, highlight, normal = "cr" }: { label: string; amount: number; highlight?: RowProps["highlight"]; normal?: "dr" | "cr" }) {
   return (
-    <div className="mt-1">
-      <Separator className="mb-1" />
+    <div className="mt-1 border-t border-[#E8EDF5] pt-1">
       <PnlRow label={label} amount={amount} bold highlight={highlight} normal={normal} />
     </div>
   );
@@ -175,17 +190,27 @@ function SubtotalRow({ label, amount, highlight, normal = "cr" }: { label: strin
 export default function ProfitLoss() {
   const { selectedCompany } = useAuth();
   const [, setLocation] = useLocation();
+  const workingYear = useWorkingYearBounds();
   const [boot] = useState(initialPlState);
   const [from, setFrom] = useState(boot.from);
   const [to, setTo]     = useState(boot.to);
   const [applied, setApplied] = useState({ from: boot.from, to: boot.to });
   const urlLocked = useRef(new URLSearchParams(window.location.search).has("from") || new URLSearchParams(window.location.search).has("to"));
-  useFollowWorkingYear(urlLocked.current, (nextFrom, nextTo) => {
+  const userPickedRef = useRef(urlLocked.current);
+  useFollowWorkingYear(userPickedRef.current || urlLocked.current, (nextFrom, nextTo) => {
+    if (userPickedRef.current) return;
     setFrom(nextFrom);
     setTo(nextTo);
     setApplied({ from: nextFrom, to: nextTo });
   });
   const [pdfLoading, setPdfLoading] = useState(false);
+
+  function applyPeriod(nextFrom: string, nextTo: string) {
+    userPickedRef.current = true;
+    setFrom(nextFrom);
+    setTo(nextTo);
+    setApplied({ from: nextFrom, to: nextTo });
+  }
 
   const { data, isLoading, isFetching, error } = useQuery<PnlData>({
     queryKey: ["profit-loss", applied.from, applied.to],
@@ -244,7 +269,7 @@ export default function ProfitLoss() {
     },
   });
 
-  function handleApply() { setApplied({ from, to }); }
+  function handleApply() { applyPeriod(from, to); }
 
   async function handleDownloadPDF() {
     if (!data) return;
@@ -267,76 +292,142 @@ export default function ProfitLoss() {
     return inPeriod(vi.piDate || vi.createdAt, applied.from, applied.to);
   });
 
+  function isVendorServicesInvoice(vi: any): boolean {
+    const md = vi?.manpowerDetails;
+    if (!md || typeof md !== "object") return false;
+    const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    if (str(md.timesheetReferenceNo)) return true;
+    if (md.timesheetReferenceId != null && String(md.timesheetReferenceId).trim() !== "") return true;
+    if (str(md.workLocation)) return true;
+    if (str(md.workerNames) || str(md.designation)) return true;
+    if (str(md.source) === "supplier" || str(md.source) === "own") return true;
+    if (str(md.workers) && str(md.workers) !== "0") return true;
+    if (typeof md.workers === "number" && md.workers > 0) return true;
+    if (Array.isArray(md.employeeIds) && md.employeeIds.length > 0) return true;
+    if (md.timesheetSnapshot && typeof md.timesheetSnapshot === "object") return true;
+    return false;
+  }
+
+  function purchaseInvoicesForCosAccount(code: string) {
+    if (code === "5010") return purchaseInvoices.filter(isVendorServicesInvoice);
+    if (code === "5000") return purchaseInvoices.filter((vi) => !isVendorServicesInvoice(vi));
+    return [];
+  }
+
+  function isSalesRevenueAccount(a: { code: string; name: string }) {
+    return a.code === "4000" || /^sales revenue$/i.test(a.name);
+  }
+
   function openDoc(path: string, expandCode: string) {
     const returnTo = encodeURIComponent(plReturnPath(applied.from, applied.to, expandCode));
     setLocation(`${path}?returnTo=${returnTo}`);
   }
 
+  function activityReturnTo(expandCode: string) {
+    return plReturnPath(applied.from, applied.to, expandCode);
+  }
+
   const loading = isLoading || isFetching;
 
+  const cal = currentYear();
+  const thisYearFrom = workingYear.active && workingYear.from ? workingYear.from : cal.from;
+  const thisYearTo = workingYear.active && workingYear.to ? workingYear.to : cal.to;
+  const thisYearStartY = Number(thisYearFrom.slice(0, 4)) || new Date().getFullYear();
+  const lastYearFrom = workingYear.active && workingYear.from
+    ? `${thisYearStartY - 1}-${thisYearFrom.slice(5)}`
+    : `${new Date().getFullYear() - 1}-01-01`;
+  const lastYearTo = workingYear.active && workingYear.to
+    ? `${Number(thisYearTo.slice(0, 4)) - 1}-${thisYearTo.slice(5)}`
+    : `${new Date().getFullYear() - 1}-12-31`;
+  const now = new Date();
+  const pad = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const thisMonthFrom = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  const lastMonthFrom = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const lastMonthTo = new Date(now.getFullYear(), now.getMonth(), 0);
+
+  const quickRanges = [
+    { label: "This Year",  from: thisYearFrom, to: thisYearTo },
+    { label: "Last Year",  from: lastYearFrom, to: lastYearTo },
+    { label: "This Month", from: thisMonthFrom, to: pad(new Date(now.getFullYear(), now.getMonth() + 1, 0)) },
+    { label: "Last Month", from: pad(lastMonthFrom), to: pad(lastMonthTo) },
+  ];
+
+  const periodFrom = data?.period?.from || applied.from;
+  const periodTo = data?.period?.to || applied.to;
+
   return (
-    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">
-      {/* Header */}
-      <div className="flex items-center justify-between flex-wrap gap-4 pb-4 border-b border-gray-200">
-        <div>
-          <h1 className="text-2xl font-bold text-[#2563EB]">Profit &amp; Loss</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">Income Statement — {selectedCompany?.name}</p>
-        </div>
-        {data && (
-          <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={pdfLoading} className="border-gray-200 text-gray-600 hover:text-gray-900">
-            {pdfLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
-            Download PDF
-          </Button>
-        )}
+    <div className="space-y-5 pb-20 animate-in fade-in duration-300">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <h1 className={acctPageTitleClass}>Profit &amp; Loss</h1>
       </div>
 
-      {/* Date filter */}
-      <Card>
-        <CardContent className="pt-4">
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="space-y-1">
-              <Label className="text-xs">From</Label>
-              <Input type="date" className="w-40 h-8 text-sm border-gray-200" value={from} onChange={e => setFrom(e.target.value)} />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">To</Label>
-              <Input type="date" className="w-40 h-8 text-sm border-gray-200" value={to} onChange={e => setTo(e.target.value)} />
-            </div>
-            <Button onClick={handleApply} disabled={loading} size="sm" className="gap-2">
-              {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : null}
-              Apply
-            </Button>
-            <div className="flex gap-2 ml-auto flex-wrap">
-              {[
-                { label: "This Year",  ...currentYear() },
-                { label: "Last Year",  from: `${new Date().getFullYear()-1}-01-01`, to: `${new Date().getFullYear()-1}-12-31` },
-                { label: "This Month", from: new Date().toISOString().slice(0,7)+"-01", to: new Date(new Date().getFullYear(), new Date().getMonth()+1, 0).toISOString().slice(0,10) },
-                { label: "Last Month", from: new Date(new Date().getFullYear(), new Date().getMonth()-1, 1).toISOString().slice(0,10), to: new Date(new Date().getFullYear(), new Date().getMonth(), 0).toISOString().slice(0,10) },
-              ].map(q => (
-                <Button key={q.label} variant="outline" size="sm" className="text-xs h-8" onClick={() => { setFrom(q.from); setTo(q.to); setApplied({ from: q.from, to: q.to }); }}>
-                  {q.label}
-                </Button>
-              ))}
-            </div>
+      <ManagementTableCard>
+        <div className="flex flex-wrap items-end gap-2.5 px-4 py-3">
+          <div className="space-y-1">
+            <Label className={acctFilterLabelClass}>From</Label>
+            <Input
+              type="date"
+              className={cn(acctInputClass, "w-40")}
+              value={from}
+              onChange={e => { userPickedRef.current = true; setFrom(e.target.value); }}
+            />
           </div>
-        </CardContent>
-      </Card>
+          <div className="space-y-1">
+            <Label className={acctFilterLabelClass}>To</Label>
+            <Input
+              type="date"
+              className={cn(acctInputClass, "w-40")}
+              value={to}
+              onChange={e => { userPickedRef.current = true; setTo(e.target.value); }}
+            />
+          </div>
+          <Button
+            onClick={handleApply}
+            disabled={loading}
+            className="h-10 gap-2 rounded-xl bg-gradient-to-r from-[#1E3A8A] to-[#2B7BE8] px-4 text-[15px] font-semibold text-white shadow-[0_2px_8px_rgba(43,123,232,0.25)] hover:opacity-95"
+          >
+            {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : null}
+            Apply
+          </Button>
+          <div className="flex flex-wrap items-center gap-2 pb-0.5">
+            {quickRanges.map(q => (
+              <button
+                key={q.label}
+                type="button"
+                onClick={() => applyPeriod(q.from, q.to)}
+                className={applied.from === q.from && applied.to === q.to ? acctPillActiveClass : acctPillIdleClass}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+          {data && (
+            <div className="ml-auto flex items-end pb-0.5">
+              <Button variant="outline" className={highlightBtnClass} onClick={handleDownloadPDF} disabled={pdfLoading}>
+                {pdfLoading ? <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" /> : <Download className="h-4 w-4 text-[#2563EB]" />}
+                Download PDF
+              </Button>
+            </div>
+          )}
+        </div>
+      </ManagementTableCard>
 
-      {error && <div className="text-destructive text-sm px-4">Failed to load P&amp;L statement.</div>}
+      {error && <p className="px-1 text-sm text-red-600">Failed to load P&amp;L statement.</p>}
 
-      {/* P&L Statement */}
       {data && (
         <>
-        <Card>
-          <CardHeader className="pb-2 text-center border-b">
-            <div className="text-xs text-muted-foreground uppercase tracking-widest mb-1">Income Statement</div>
-            <CardTitle className="text-xl">{selectedCompany?.name}</CardTitle>
-            <p className="text-sm text-muted-foreground">{fmtDate(data.period.from)} — {fmtDate(data.period.to)}</p>
-          </CardHeader>
-          <CardContent className="pt-4 space-y-0">
+        <ManagementTableCard>
+          <div className="border-b border-[#1E3A8A] bg-[#1E3A8A] px-5 py-4 text-center text-white">
+            <p className="mb-1 text-xs font-bold uppercase tracking-widest text-blue-200">Income Statement</p>
+            <p className="text-lg font-bold text-white">{selectedCompany?.name}</p>
+            <p className="mt-0.5 text-sm text-blue-100">{fmtDate(periodFrom)} — {fmtDate(periodTo)}</p>
+          </div>
+          <div className="space-y-0 px-3 py-4">
             <SectionHeader title="Revenue" />
             {data.revenue.map(a => {
               const isExpanded = Boolean(expandedRows[a.code]);
+              const showSalesInvoices = isSalesRevenueAccount(a);
               return (
                 <div key={a.code} className="transition-all">
                   <PnlRow
@@ -349,7 +440,7 @@ export default function ProfitLoss() {
                     isExpanded={isExpanded}
                     onClick={() => toggleRow(a.code)}
                   />
-                  {isExpanded && (
+                  {isExpanded && showSalesInvoices && (
                     <div className="ml-8 mr-2 my-2 border border-blue-200 rounded-lg bg-blue-50/20 overflow-hidden shadow-sm animate-in fade-in duration-200">
                       <div className="flex items-center justify-between px-3 py-2 bg-blue-50/60 border-b border-blue-100 text-xs">
                         <span className="font-semibold text-blue-900 flex items-center gap-1.5">
@@ -424,10 +515,46 @@ export default function ProfitLoss() {
                       </div>
                     </div>
                   )}
+                  {isExpanded && !showSalesInvoices && (
+                    <div className="ml-6 animate-in fade-in duration-200">
+                      <AccountActivityPanel
+                        accountCode={a.code}
+                        from={applied.from}
+                        to={applied.to}
+                        returnTo={activityReturnTo(a.code)}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
-            {data.otherIncome.map(a => <PnlRow key={a.code} code={a.code} label={a.name} amount={a.amount} indent normal="cr" />)}
+            {data.otherIncome.map(a => {
+              const isExpanded = Boolean(expandedRows[a.code]);
+              return (
+                <div key={a.code} className="transition-all">
+                  <PnlRow
+                    code={a.code}
+                    label={a.name}
+                    amount={a.amount}
+                    indent
+                    normal="cr"
+                    clickable
+                    isExpanded={isExpanded}
+                    onClick={() => toggleRow(a.code)}
+                  />
+                  {isExpanded && (
+                    <div className="ml-6 animate-in fade-in duration-200">
+                      <AccountActivityPanel
+                        accountCode={a.code}
+                        from={applied.from}
+                        to={applied.to}
+                        returnTo={activityReturnTo(a.code)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             <SubtotalRow label="Total Revenue" amount={data.totalRevenue} highlight="muted" normal="cr" />
 
             {(data.costOfSales.length > 0 || true) && (
@@ -436,6 +563,8 @@ export default function ProfitLoss() {
                 {data.costOfSales.length > 0
                   ? data.costOfSales.map(a => {
                       const isExpanded = Boolean(expandedRows[a.code]);
+                      const rowInvoices = purchaseInvoicesForCosAccount(a.code);
+                      const useVendorPanel = a.code === "5000" || a.code === "5010";
                       return (
                         <div key={a.code} className="transition-all">
                           <PnlRow
@@ -448,15 +577,16 @@ export default function ProfitLoss() {
                             isExpanded={isExpanded}
                             onClick={() => toggleRow(a.code)}
                           />
-                          {isExpanded && (
+                          {isExpanded && useVendorPanel && (
                             <div className="ml-8 mr-2 my-2 border border-amber-200 rounded-lg bg-amber-50/20 overflow-hidden shadow-sm animate-in fade-in duration-200">
                               <div className="flex items-center justify-between px-3 py-2 bg-amber-50/60 border-b border-amber-100 text-xs">
                                 <span className="font-semibold text-amber-900 flex items-center gap-1.5">
                                   <ShoppingCart className="h-3.5 w-3.5 text-amber-600" />
-                                  Cost of Sales &amp; Vendor Invoices — {purchaseInvoices.length} invoice{purchaseInvoices.length !== 1 ? "s" : ""}
+                                  {a.code === "5010" ? "Cost of Services" : "Cost of Goods Sold"}
+                                  {" "}&amp; Vendor Invoices — {rowInvoices.length} invoice{rowInvoices.length !== 1 ? "s" : ""}
                                 </span>
                                 <span className="font-mono text-muted-foreground">
-                                  Total: <strong className="text-gray-900">{fmtSGD(purchaseInvoices.reduce((s, vi) => s + docAmounts(vi).tot, 0))}</strong>
+                                  Total: <strong className="text-gray-900">{fmtSGD(rowInvoices.reduce((s, vi) => s + docAmounts(vi).tot, 0))}</strong>
                                 </span>
                               </div>
                               <div className="overflow-x-auto">
@@ -473,18 +603,18 @@ export default function ProfitLoss() {
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-gray-100 bg-white">
-                                    {purchaseInvoices.length === 0 ? (
+                                    {rowInvoices.length === 0 ? (
                                       <tr>
                                         <td colSpan={7} className="py-4 text-center text-gray-400 italic">No vendor invoices recorded.</td>
                                       </tr>
                                     ) : (
-                                      purchaseInvoices.map((vi: any) => {
+                                      rowInvoices.map((vi: any) => {
                                         const { tot, gst, taxable } = docAmounts(vi);
                                         return (
                                           <tr
                                             key={vi.id}
                                             className="hover:bg-amber-50 transition-colors cursor-pointer"
-                                            onClick={() => openDoc(`/vendor-invoices/${vi.id}`, a.code)}
+                                            onClick={() => openDoc(a.code === "5010" ? `/manpower/suppliers/vendor-invoices/${vi.id}` : `/vendor-invoices/${vi.id}`, a.code)}
                                           >
                                             <td className="py-2 px-3 font-mono font-medium text-blue-700 whitespace-nowrap">{vi.piNumber || `PI-${vi.id}`}</td>
                                             <td className="py-2 px-3 font-medium text-gray-900 whitespace-nowrap">{vi.vendorName || "—"}</td>
@@ -502,18 +632,18 @@ export default function ProfitLoss() {
                                       })
                                     )}
                                   </tbody>
-                                  {purchaseInvoices.length > 0 && (
+                                  {rowInvoices.length > 0 && (
                                     <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-gray-900">
                                       <tr>
-                                        <td colSpan={3} className="py-2.5 px-3 uppercase text-gray-600">Total Purchases ({purchaseInvoices.length})</td>
+                                        <td colSpan={3} className="py-2.5 px-3 uppercase text-gray-600">Total Purchases ({rowInvoices.length})</td>
                                         <td className="py-2.5 px-3 text-right font-mono">
-                                          {fmtSGD(purchaseInvoices.reduce((s, vi) => s + docAmounts(vi).taxable, 0))}
+                                          {fmtSGD(rowInvoices.reduce((s, vi) => s + docAmounts(vi).taxable, 0))}
                                         </td>
                                         <td className="py-2.5 px-3 text-right font-mono text-gray-600">
-                                          {fmtSGD(purchaseInvoices.reduce((s, vi) => s + docAmounts(vi).gst, 0))}
+                                          {fmtSGD(rowInvoices.reduce((s, vi) => s + docAmounts(vi).gst, 0))}
                                         </td>
                                         <td className="py-2.5 px-3 text-right font-mono text-gray-900">
-                                          {fmtSGD(purchaseInvoices.reduce((s, vi) => s + docAmounts(vi).tot, 0))}
+                                          {fmtSGD(rowInvoices.reduce((s, vi) => s + docAmounts(vi).tot, 0))}
                                         </td>
                                         <td></td>
                                       </tr>
@@ -521,6 +651,16 @@ export default function ProfitLoss() {
                                   )}
                                 </table>
                               </div>
+                            </div>
+                          )}
+                          {isExpanded && !useVendorPanel && (
+                            <div className="ml-6 animate-in fade-in duration-200">
+                              <AccountActivityPanel
+                                accountCode={a.code}
+                                from={applied.from}
+                                to={applied.to}
+                                returnTo={activityReturnTo(a.code)}
+                              />
                             </div>
                           )}
                         </div>
@@ -532,9 +672,14 @@ export default function ProfitLoss() {
               </>
             )}
 
-            <div className="pt-2">
-              <Separator />
-              <PnlRow label="Gross Profit" amount={data.grossProfit} bold highlight={data.grossProfit >= 0 ? "green" : "red"} normal="cr" />
+            <div className="mt-2 border-t border-[#E8EDF5] pt-2">
+              <PnlRow
+                label={data.grossProfit >= 0 ? "Gross Profit" : "Gross Loss"}
+                amount={data.grossProfit}
+                bold
+                highlight="muted"
+                normal="cr"
+              />
             </div>
 
             <SectionHeader title="Less: Operating Expenses" />
@@ -707,60 +852,75 @@ export default function ProfitLoss() {
             }
             <SubtotalRow label="Total Operating Expenses" amount={data.totalOperatingExpenses} normal="dr" />
 
-            <div className="pt-2">
-              <Separator />
-              <PnlRow label="Operating Profit (EBIT)" amount={data.operatingProfit} bold highlight={data.operatingProfit >= 0 ? "muted" : "red"} normal="cr" />
-            </div>
-
-            {data.incomeTax !== 0 && (
-              <>
-                <SectionHeader title="Less: Income Tax" />
-                <PnlRow code="7300" label="Income Tax Expense" amount={data.incomeTax} indent normal="dr" />
-              </>
-            )}
-
-            <div className="pt-3 pb-2">
-              <Separator className="mb-2" />
-              <Separator />
+            <div className="mt-2 border-t border-[#E8EDF5] pt-2">
               <PnlRow
-                label={data.netProfit >= 0 ? "Net Profit After Tax" : "Net Loss After Tax"}
-                amount={data.netProfit} bold
-                highlight={data.netProfit >= 0 ? "green" : "red"}
+                label={data.operatingProfit >= 0 ? "Operating Profit (EBIT)" : "Operating Loss (EBIT)"}
+                amount={data.operatingProfit}
+                bold
+                highlight="muted"
                 normal="cr"
               />
             </div>
 
-            {/* Summary cards */}
-            <div className="grid grid-cols-3 gap-4 pt-6 border-t mt-4">
-              <div className="text-center p-4 rounded-lg bg-emerald-50">
-                <TrendingUp className="h-5 w-5 text-emerald-600 mx-auto mb-1" />
-                <p className="text-xs text-muted-foreground uppercase tracking-wide">Revenue</p>
-                <p className="text-lg font-bold text-emerald-700">{fmtSGD(data.totalRevenue)}</p>
-              </div>
-              <div className="text-center p-4 rounded-lg bg-red-50">
-                <TrendingDown className="h-5 w-5 text-red-500 mx-auto mb-1" />
-                <p className="text-xs text-muted-foreground uppercase tracking-wide">Expenses</p>
-                <p className="text-lg font-bold text-red-700">{fmtSGD(data.totalCostOfSales + data.totalOperatingExpenses + data.incomeTax)}</p>
-              </div>
-              <div className={cn("text-center p-4 rounded-lg", data.netProfit >= 0 ? "bg-blue-50" : "bg-red-50")}>
-                <TrendingUp className={cn("h-5 w-5 mx-auto mb-1", data.netProfit >= 0 ? "text-blue-600" : "text-red-500")} />
-                <p className="text-xs text-muted-foreground uppercase tracking-wide">Net {data.netProfit >= 0 ? "Profit" : "Loss"}</p>
-                <p className={cn("text-lg font-bold", data.netProfit >= 0 ? "text-blue-700" : "text-red-700")}>{fmtSGD(Math.abs(data.netProfit))}</p>
-              </div>
+            <SectionHeader title="Less: Income Tax" />
+            <div className="transition-all">
+              <PnlRow
+                code="7300"
+                label="Income Tax Expense"
+                amount={data.incomeTax}
+                indent
+                normal="dr"
+                clickable
+                isExpanded={Boolean(expandedRows["7300"])}
+                onClick={() => toggleRow("7300")}
+              />
+              {Boolean(expandedRows["7300"]) && (
+                <div className="ml-6 animate-in fade-in duration-200">
+                  <AccountActivityPanel
+                    accountCode="7300"
+                    from={applied.from}
+                    to={applied.to}
+                    returnTo={activityReturnTo("7300")}
+                  />
+                </div>
+              )}
             </div>
 
-            <p className="text-[10px] text-muted-foreground text-center pt-4">
-              Generated {new Date().toLocaleString("en-SG")} · Based on posted journal entries only · All amounts in SGD
-            </p>
-          </CardContent>
-        </Card>
+            <div className="mt-3 border-t-2 border-[#E8EDF5] pb-2 pt-3">
+              <PnlRow
+                label={data.netProfit >= 0 ? "Net Profit After Tax" : "Net Loss After Tax"}
+                amount={data.netProfit}
+                bold
+                highlight="muted"
+                normal="cr"
+              />
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 divide-y divide-[#E8EDF5] overflow-hidden rounded-xl border border-[#E8EDF5] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              <div className="px-5 py-4">
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Revenue</p>
+                <p className="text-[18px] font-semibold tabular-nums text-[#15803D]">{fmtSGD(data.totalRevenue)}</p>
+              </div>
+              <div className="px-5 py-4">
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Expenses</p>
+                <p className="text-[18px] font-semibold tabular-nums text-[#B91C1C]">
+                  {fmtSGD(data.totalCostOfSales + data.totalOperatingExpenses + data.incomeTax)}
+                </p>
+              </div>
+              <div className="px-5 py-4">
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Net {data.netProfit >= 0 ? "Profit" : "Loss"}</p>
+                <p className="text-[18px] font-semibold tabular-nums text-[#111827]">
+                  {fmtSGD(Math.abs(data.netProfit))}
+                </p>
+              </div>
+            </div>
+          </div>
+        </ManagementTableCard>
         </>
       )}
 
       {loading && !data && (
-        <div className="flex justify-center py-16">
-          <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full" />
-        </div>
+        <p className="py-16 text-center text-sm text-[#6B7280]">Loading…</p>
       )}
     </div>
   );

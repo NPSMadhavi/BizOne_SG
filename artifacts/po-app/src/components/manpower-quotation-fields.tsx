@@ -1473,7 +1473,7 @@ export function ManpowerInvoiceWorkLocation({ control }: { control: Control<any>
   return (
     <FormField control={control} name="manpowerDetails.workLocation" render={({ field }) => (
       <FormItem>
-        <FormLabel>Work Location / Site</FormLabel>
+        <FormLabel className="flex min-h-7 items-center">Work Location / Site</FormLabel>
         <FormControl><Input {...field} value={field.value || ""} /></FormControl>
       </FormItem>
     )} />

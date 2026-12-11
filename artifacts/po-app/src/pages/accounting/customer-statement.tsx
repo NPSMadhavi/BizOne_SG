@@ -9,6 +9,22 @@ import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { generateCustomerStatement_PDF } from "@/lib/pdf";
 import { EmailSendDialog } from "@/components/email-send-dialog";
+import {
+  ManagementTableCard,
+  ManagementTableContainer,
+} from "@/operations-8june/components/layout/ManagementPageUI";
+import {
+  acctFilterLabelClass,
+  acctInputClass,
+  acctPageTitleClass,
+  acctTdClass,
+  acctTdRightClass,
+  acctTdStrongClass,
+  acctThClass,
+  acctToolbarClass,
+  acctTrClass,
+} from "@/pages/accounting/accounting-ui";
+
 
 interface StmtEntry {
   id: number;
@@ -102,16 +118,12 @@ export default function CustomerStatementPage() {
   return (
     <div className="space-y-5 pb-20 animate-in fade-in duration-300">
 
-      {/* Page header */}
-      <div className="flex items-end justify-between flex-wrap gap-4 pb-4 border-b border-gray-200">
-        <div>
-          <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-1">Accounts Receivable</p>
-          <h1 className="text-2xl font-bold text-[#2563EB]">Customer Statement</h1>
-        </div>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <h1 className={acctPageTitleClass}>Customer Statement</h1>
         {customer && data && data.entries.length > 0 && (
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={pdfLoading} className="border-gray-200 text-gray-600 hover:text-gray-900">
-              {pdfLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+            <Button variant="outline" className="h-10 rounded-xl border-[#E5E7EB] text-[#334155]" onClick={handleDownloadPDF} disabled={pdfLoading}>
+              {pdfLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
               Download PDF Statement
             </Button>
             <EmailSendDialog
@@ -134,47 +146,50 @@ export default function CustomerStatementPage() {
         )}
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap gap-4 items-end p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
-        <div className="flex-1 min-w-52 space-y-1 relative">
-          <Label className="text-xs text-gray-500">Customer Name</Label>
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2 h-4 w-4 text-gray-300" />
-            <Input
-              value={search}
-              onChange={e => { setSearch(e.target.value); setShowSuggestions(true); if (!e.target.value) setCustomer(""); }}
-              onFocus={() => setShowSuggestions(true)}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
-              placeholder="Search customers… or leave blank to see all"
-              className="pl-8 pr-8 text-sm h-8 border-gray-200"
-            />
-            {customer && (
-              <button
-                onClick={clearCustomer}
-                className="absolute right-2.5 top-2 text-gray-300 hover:text-gray-500"
-                title="Clear customer filter"
-              >
-                <X className="h-4 w-4" />
-              </button>
+      <ManagementTableCard>
+        <div className={cn(acctToolbarClass, "lg:items-end")}>
+          <div className="relative min-w-[220px] flex-1 max-w-md space-y-1">
+            <Label className={acctFilterLabelClass}>Customer Name</Label>
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+              <Input
+                value={search}
+                onChange={e => { setSearch(e.target.value); setShowSuggestions(true); if (!e.target.value) setCustomer(""); }}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
+                placeholder="Search customers… or leave blank to see all"
+                className={cn(acctInputClass, "pl-10 pr-10")}
+              />
+              {customer && (
+                <button
+                  onClick={clearCustomer}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  title="Clear customer filter"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            {showSuggestions && suggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full z-10 mt-1 max-h-48 overflow-y-auto rounded-xl border border-[#E5E7EB] bg-white shadow-lg">
+                {suggestions.map(n => (
+                  <button key={n} className="w-full px-3 py-2.5 text-left text-sm text-[#334155] hover:bg-[#F8FAFC]" onMouseDown={() => selectCustomer(n)}>{n}</button>
+                ))}
+              </div>
             )}
           </div>
-          {showSuggestions && suggestions.length > 0 && (
-            <div className="absolute top-full left-0 right-0 z-10 bg-white border border-gray-200 rounded-md shadow-lg mt-1 max-h-48 overflow-y-auto">
-              {suggestions.map(n => (
-                <button key={n} className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 text-gray-700" onMouseDown={() => selectCustomer(n)}>{n}</button>
-              ))}
+          <div className="flex flex-wrap items-end gap-2.5">
+            <div className="space-y-1">
+              <Label className={acctFilterLabelClass}>From</Label>
+              <Input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} className={cn(acctInputClass, "w-40")} />
             </div>
-          )}
+            <div className="space-y-1">
+              <Label className={acctFilterLabelClass}>To</Label>
+              <Input type="date" value={to} min={from} max={today} onChange={e => setTo(e.target.value)} className={cn(acctInputClass, "w-40")} />
+            </div>
+          </div>
         </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">From</Label>
-          <Input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} className="w-36 text-sm h-8 border-gray-200" />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">To</Label>
-          <Input type="date" value={to} min={from} max={today} onChange={e => setTo(e.target.value)} className="w-36 text-sm h-8 border-gray-200" />
-        </div>
-      </div>
+      </ManagementTableCard>
 
       {isLoading && <div className="text-center py-16 text-sm text-gray-400">Loading…</div>}
       {isError   && <div className="text-center py-16 text-sm text-red-500">{(error as Error).message}</div>}
@@ -191,51 +206,47 @@ export default function CustomerStatementPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            <p className="text-xs text-gray-400">
-              Showing all {summary.length} customer{summary.length !== 1 ? "s" : ""} with invoices in this period.
-              Click a row to drill into a customer's statement.
-            </p>
-            <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm border-collapse">
+            <ManagementTableCard>
+              <ManagementTableContainer>
+                <table className="w-full border-collapse">
                   <thead>
-                    <tr className="border-b-2 border-gray-200 bg-gray-50">
-                      <th className="text-left px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Customer</th>
-                      <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider w-20">Invoices</th>
-                      <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Total Billed</th>
-                      <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Total Paid</th>
-                      <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Balance Due</th>
+                    <tr className="border-0">
+                      <th className={acctThClass({ first: true })}>Customer</th>
+                      <th className={acctThClass({ align: "right" })}>Invoices</th>
+                      <th className={acctThClass({ align: "right" })}>Total Billed</th>
+                      <th className={acctThClass({ align: "right" })}>Total Paid</th>
+                      <th className={acctThClass({ align: "right", last: true })}>Balance Due</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {summary.map((c, i) => (
+                    {summary.map((c) => (
                       <tr
                         key={c.name}
-                        className={cn("border-b border-gray-100 cursor-pointer transition-colors hover:bg-blue-50/60", i % 2 === 0 ? "" : "bg-gray-50/40")}
+                        className={cn(acctTrClass, "cursor-pointer")}
                         onClick={() => selectCustomer(c.name)}
                       >
-                        <td className="px-4 py-3 font-medium text-sm text-gray-800">{c.name}</td>
-                        <td className="px-4 py-3 text-right text-sm text-gray-400 tabular-nums">{c.invoices}</td>
-                        <td className="px-4 py-3 text-right font-mono text-sm tabular-nums text-gray-800">S$ {fmtAmt(c.billed)}</td>
-                        <td className="px-4 py-3 text-right font-mono text-sm tabular-nums text-gray-500">S$ {fmtAmt(c.paid)}</td>
-                        <td className={cn("px-4 py-3 text-right font-mono text-sm tabular-nums font-semibold", c.balance > 0.005 ? "text-gray-900" : "text-gray-300")}>
+                        <td className={acctTdStrongClass}>{c.name}</td>
+                        <td className={acctTdRightClass}>{c.invoices}</td>
+                        <td className={acctTdRightClass}>S$ {fmtAmt(c.billed)}</td>
+                        <td className={acctTdRightClass}>S$ {fmtAmt(c.paid)}</td>
+                        <td className={cn(acctTdRightClass, "font-semibold")}>
                           S$ {fmtAmt(c.balance)}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
-                    <tr className="bg-gray-900 text-white">
-                      <td className="px-4 py-3 text-xs font-bold uppercase tracking-widest text-gray-300">Total — {summary.length} customer{summary.length !== 1 ? "s" : ""}</td>
-                      <td className="px-4 py-3 text-right font-mono text-sm tabular-nums text-gray-400">{summary.reduce((s, c) => s + c.invoices, 0)}</td>
-                      <td className="px-4 py-3 text-right font-mono text-sm tabular-nums">S$ {fmtAmt(grandBilled)}</td>
-                      <td className="px-4 py-3 text-right font-mono text-sm tabular-nums text-gray-300">S$ {fmtAmt(grandPaid)}</td>
-                      <td className="px-4 py-3 text-right font-mono text-base font-bold tabular-nums">S$ {fmtAmt(grandBalance)}</td>
+                    <tr className="border-t border-[#E8EDF5] bg-[#F8FAFC]">
+                      <td className={acctTdStrongClass}>Total — {summary.length} customer{summary.length !== 1 ? "s" : ""}</td>
+                      <td className={acctTdRightClass}>{summary.reduce((s, c) => s + c.invoices, 0)}</td>
+                      <td className={cn(acctTdRightClass, "font-semibold")}>S$ {fmtAmt(grandBilled)}</td>
+                      <td className={cn(acctTdRightClass, "font-semibold")}>S$ {fmtAmt(grandPaid)}</td>
+                      <td className={cn(acctTdRightClass, "font-bold")}>S$ {fmtAmt(grandBalance)}</td>
                     </tr>
                   </tfoot>
                 </table>
-              </div>
-            </div>
+              </ManagementTableContainer>
+            </ManagementTableCard>
           </div>
         )
       )}
@@ -249,7 +260,7 @@ export default function CustomerStatementPage() {
           </button>
 
           {/* Summary strip */}
-          <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E4] bg-white shadow-sm">
             <div className="grid grid-cols-3 divide-x divide-gray-100">
               <div className="px-5 py-4 bg-gray-900 text-white rounded-l-lg">
                 <p className="text-xs text-gray-400 mb-1">Total Billed</p>
@@ -269,18 +280,18 @@ export default function CustomerStatementPage() {
           </div>
 
           {/* Invoice table */}
-          <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E4] bg-white shadow-sm">
             <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
-                  <tr className="border-b-2 border-gray-200 bg-gray-50">
-                    <th className="text-left px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider w-32">Date</th>
-                    <th className="text-left px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Invoice No.</th>
-                    <th className="text-left px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Terms</th>
-                    <th className="text-left px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider w-28">Status</th>
-                    <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Total</th>
-                    <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Paid</th>
-                    <th className="text-right px-4 py-3 text-xs font-bold text-gray-600 uppercase tracking-wider">Balance</th>
+                  <tr className="border-0">
+                    <th className={acctThClass({ first: true })}>Date</th>
+                    <th className={acctThClass({ first: true })}>Invoice No.</th>
+                    <th className={acctThClass({ first: true })}>Terms</th>
+                    <th className={acctThClass()}>Status</th>
+                    <th className={acctThClass({ align: "right", last: true })}>Total</th>
+                    <th className={acctThClass({ align: "right", last: true })}>Paid</th>
+                    <th className={acctThClass({ align: "right", last: true })}>Balance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -290,7 +301,7 @@ export default function CustomerStatementPage() {
                   {data.entries.map(e => (
                     <tr
                       key={e.id}
-                      className="border-b border-gray-100 hover:bg-gray-50/70 cursor-pointer"
+                      className={cn(acctTrClass, "cursor-pointer")}
                       onClick={() => navigate(`/invoices/${e.id}`)}
                     >
                       <td className="px-4 py-3 text-sm text-gray-500">{fmtDate(e.issueDate)}</td>

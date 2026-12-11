@@ -6,7 +6,12 @@ import { DEFAULT_ACCOUNTS, ensureAccountsSeeded, ensureNamedAccount } from "../l
 import { getExchangeRateToSGD, getExchangeRateInfo } from "../lib/exchange-rate.js";
 import { backfillExpenseJEs } from "../lib/expense-auto-post.js";
 import { backfillAssetDepreciationJEs } from "../lib/asset-depreciation-auto-post.js";
-import { backfillVendorInvoiceJEs, repointManpowerVendorCostOfServices } from "../lib/vendor-invoice-auto-post.js";
+import {
+  backfillVendorInvoiceJEs,
+  repointGoodsPurchasesOffCostOfServices,
+  repointInventoryVendorPurchasesToCogs,
+  repointManpowerVendorCostOfServices,
+} from "../lib/vendor-invoice-auto-post.js";
 import { backfillPayrollJEs, reconcilePayrollSalaryPayable, toIsoDate } from "../lib/payroll-auto-post.js";
 import { rebuildForeignCurrencyJEs } from "../lib/rebuild-fx-jes.js";
 import { isSingaporeCountry, isIndiaCountry, isAccountingSupportedCountry } from "../lib/singapore.js";
@@ -18,6 +23,30 @@ import { logger } from "../lib/logger.js";
 import { softDeleteById } from "../lib/soft-delete.js";
 import { hideJournalsForDeletedSources } from "../lib/journal-entry-remove.js";
 import { computeCustomerReceivables } from "../lib/veda-customer-ar.js";
+import { isCashOrBankAccount } from "../lib/income-expenses.js";
+
+/** Ensure every financial statement sees the same posted journals from the whole app. */
+async function ensureFinancialStatementJournals(
+  companyId: number,
+  userId: number,
+  log?: { warn?: (obj: unknown, msg?: string) => void },
+) {
+  await ensureAccountsSeeded(companyId);
+  await hideJournalsForDeletedSources(companyId).catch(() => undefined);
+  try {
+    // Create/revive missing vendor invoice journals first, then move goods → 5000 / services → 5010.
+    await backfillVendorInvoiceJEs(companyId, userId, log);
+    await repointInventoryVendorPurchasesToCogs(companyId);
+    await repointGoodsPurchasesOffCostOfServices(companyId);
+    await repointManpowerVendorCostOfServices(companyId);
+    await backfillExpenseJEs(companyId, userId);
+    await backfillPayrollJEs(companyId, userId);
+    await backfillAssetDepreciationJEs(companyId, userId);
+    await rebuildForeignCurrencyJEs(companyId, userId, log);
+  } catch (err) {
+    log?.warn?.({ err }, "financial statement journal backfill failed");
+  }
+}
 import {
   contributeToF5,
   emptyF5Contribution,
@@ -203,8 +232,10 @@ router.get("/journal-entries", async (req, res): Promise<void> => {
   }
   try {
     await hideJournalsForDeletedSources(companyId);
+    await backfillVendorInvoiceJEs(companyId, req.session.userId!, req.log);
+    await repointInventoryVendorPurchasesToCogs(companyId);
+    await repointGoodsPurchasesOffCostOfServices(companyId);
     await repointManpowerVendorCostOfServices(companyId);
-    await backfillVendorInvoiceJEs(companyId, req.session.userId!);
     await backfillExpenseJEs(companyId, req.session.userId!);
     await backfillPayrollJEs(companyId, req.session.userId!);
     await backfillAssetDepreciationJEs(companyId, req.session.userId!);
@@ -550,21 +581,13 @@ router.get("/profit-loss", async (req, res): Promise<void> => {
   const fromDate = (req.query.from as string) || null;
   const toDate = (req.query.to as string) || null;
 
-  await hideJournalsForDeletedSources(companyId).catch(() => undefined);
-  await repointManpowerVendorCostOfServices(companyId);
-  await ensureAccountsSeeded(companyId);
-  try {
-    await rebuildForeignCurrencyJEs(companyId, req.session.userId!, req.log);
-  } catch (err) {
-    req.log?.warn?.({ err }, "profit & loss FX rebuild failed");
-  }
+  await ensureFinancialStatementJournals(companyId, req.session.userId!, req.log);
 
-  // All revenue + expense accounts for this company
+  // Include inactive revenue/expense accounts so P&L net matches Balance Sheet period earnings.
   const accounts = await db.select()
     .from(accountsTable)
     .where(and(
       eq(accountsTable.companyId, companyId),
-      eq(accountsTable.isActive, true),
       sql`${accountsTable.type} IN ('revenue','expense')`,
     ))
     .orderBy(asc(accountsTable.code));
@@ -1095,18 +1118,20 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
   const companyId = req.session.companyId!;
   const asOf = (req.query.asOf as string) || new Date().toISOString().split("T")[0];
 
-  try {
-    await hideJournalsForDeletedSources(companyId);
-    await backfillVendorInvoiceJEs(companyId, req.session.userId!);
-    await backfillExpenseJEs(companyId, req.session.userId!);
-    await backfillPayrollJEs(companyId, req.session.userId!);
-    await backfillAssetDepreciationJEs(companyId, req.session.userId!);
-    await rebuildForeignCurrencyJEs(companyId, req.session.userId!, req.log);
-  } catch (err) {
-    req.log?.warn?.({ err }, "balance sheet journal/FX backfill failed");
-  }
+  await ensureFinancialStatementJournals(companyId, req.session.userId!, req.log);
 
-  await ensureAccountsSeeded(companyId);
+  // IRAS: do not present unallocated Opening Balance Equity (1090).
+  // Allocate any residual on 1090 into Retained Earnings (3100).
+  try {
+    await allocateOpeningBalanceOffsetToRetainedEarnings(
+      companyId,
+      req.session.userId!,
+      asOf,
+      req.log,
+    );
+  } catch (err) {
+    req.log?.warn?.({ err }, "Could not auto-clear opening balance offset for balance sheet");
+  }
 
   // Include inactive accounts too — dropping them drops one side of JEs and breaks A = L+E.
   const allAccounts = await db.select().from(accountsTable)
@@ -1117,7 +1142,7 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
   // opening JE for that year + in-year activity only (prior years already folded into openings).
   const fy = await findFyForDate(companyId, asOf);
   const entries = fy
-    ? await db.select({ entryId: journalEntriesTable.id })
+    ? await db.select({ entryId: journalEntriesTable.id, refType: journalEntriesTable.refType })
       .from(journalEntriesTable)
       .where(and(
         eq(journalEntriesTable.companyId, companyId),
@@ -1131,7 +1156,7 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
           )
         )`,
       ))
-    : await db.select({ entryId: journalEntriesTable.id })
+    : await db.select({ entryId: journalEntriesTable.id, refType: journalEntriesTable.refType })
       .from(journalEntriesTable)
       .where(and(
         eq(journalEntriesTable.companyId, companyId),
@@ -1141,14 +1166,24 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
       ));
 
   const linesByAccount: Record<number, { debit: number; credit: number }> = {};
+  // Period P&L must match /api/profit-loss — exclude fy_opening & ledger_ob_adjust from R/E.
+  const periodPlByAccount: Record<number, { debit: number; credit: number }> = {};
+  const openingRef = new Set(["fy_opening", "ledger_ob_adjust"]);
   if (entries.length > 0) {
     const ids = entries.map(e => e.entryId);
+    const entryRef = new Map(entries.map(e => [e.entryId, String(e.refType || "")]));
     const lines = await db.select().from(journalLinesTable)
       .where(sql`${journalLinesTable.journalEntryId} = ANY(${sql.raw(`ARRAY[${ids.join(",")}]::int[]`)})`);
     for (const l of lines) {
       if (!linesByAccount[l.accountId]) linesByAccount[l.accountId] = { debit: 0, credit: 0 };
       linesByAccount[l.accountId].debit += parseFloat(l.debit ?? "0");
       linesByAccount[l.accountId].credit += parseFloat(l.credit ?? "0");
+      const ref = entryRef.get(l.journalEntryId) || "";
+      if (!openingRef.has(ref)) {
+        if (!periodPlByAccount[l.accountId]) periodPlByAccount[l.accountId] = { debit: 0, credit: 0 };
+        periodPlByAccount[l.accountId].debit += parseFloat(l.debit ?? "0");
+        periodPlByAccount[l.accountId].credit += parseFloat(l.credit ?? "0");
+      }
     }
   }
 
@@ -1173,7 +1208,9 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
     .limit(1);
 
   const isOpeningOffsetAcct = (a: typeof allAccounts[0]) =>
-    a.code === "1090" || /opening balance offset/i.test(a.name || "");
+    a.code === "1090"
+    || /opening balance offset/i.test(a.name || "")
+    || /opening balance equity/i.test(a.name || "");
 
   const assets = allAccounts
     .filter(a => a.type === "asset" && !isOpeningOffsetAcct(a))
@@ -1198,22 +1235,34 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
 
   const offsetAccount = allAccounts.find(isOpeningOffsetAcct);
   const offsetTotals = offsetAccount ? (linesByAccount[offsetAccount.id] ?? { debit: 0, credit: 0 }) : { debit: 0, credit: 0 };
-  const unreconciledOpeningOffset = parseFloat((offsetTotals.credit - offsetTotals.debit).toFixed(2));
+  // Equity-normal: credit − debit. Any residual after auto-clear is folded into Retained Earnings.
+  let unreconciledOpeningOffset = parseFloat((offsetTotals.credit - offsetTotals.debit).toFixed(2));
   if (Math.abs(unreconciledOpeningOffset) >= 0.01) {
-    equity.push({
-      code: offsetAccount?.code || "1090",
-      name: "Opening Balance Equity (Unallocated)",
-      subType: "retained_earnings",
-      amount: unreconciledOpeningOffset,
-    });
+    const reIdx = equity.findIndex(
+      (e) => e.code === "3100" || /retained earnings/i.test(e.name || ""),
+    );
+    if (reIdx >= 0) {
+      equity[reIdx] = {
+        ...equity[reIdx],
+        amount: parseFloat((equity[reIdx].amount + unreconciledOpeningOffset).toFixed(2)),
+      };
+    } else {
+      equity.push({
+        code: "3100",
+        name: "Retained Earnings",
+        subType: "retained_earnings",
+        amount: unreconciledOpeningOffset,
+      });
+    }
+    unreconciledOpeningOffset = 0;
   }
 
-  // Profit/(Loss) for the period = P&L (revenue − expense) + any balance sitting on 3200.
-  // Prior-year profit is already inside equity 3100 via fy_opening — do not add it again.
+  // Profit/(Loss) for the period = same posted R/E activity as Profit & Loss
+  // (excludes fy_opening / ledger_ob_adjust). Prior-year profit stays in equity 3100.
   let retainedEarnings = allAccounts
     .filter(a => a.type === "revenue" || a.type === "expense" || (a.type === "equity" && isCurrentYearEarnings(a)))
     .reduce((s, a) => {
-      const t = linesByAccount[a.id] ?? { debit: 0, credit: 0 };
+      const t = periodPlByAccount[a.id] ?? { debit: 0, credit: 0 };
       return s + (t.credit - t.debit);
     }, 0);
 
@@ -1234,12 +1283,10 @@ router.get("/balance-sheet", async (req, res): Promise<void> => {
     totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquity);
     difference = round2(totalAssets - totalLiabilitiesAndEquity);
   }
-  const balanced = Math.abs(difference) < 0.01 && Math.abs(unreconciledOpeningOffset) < 0.01;
+  const balanced = Math.abs(difference) < 0.01;
 
   let reconciliationWarning: string | null = null;
-  if (Math.abs(unreconciledOpeningOffset) >= 0.01) {
-    reconciliationWarning = `Unallocated Opening Balance Equity of ${Math.abs(unreconciledOpeningOffset).toFixed(2)}. Reconcile manual opening balances against Share Capital, Retained Earnings, or Liabilities.`;
-  } else if (Math.abs(difference) >= 0.01) {
+  if (Math.abs(difference) >= 0.01) {
     reconciliationWarning = `Balance Sheet is out of balance by ${Math.abs(difference).toFixed(2)} (${difference > 0 ? "Assets exceed Liabilities & Equity" : "Liabilities & Equity exceed Assets"}).`;
   }
 
@@ -1925,7 +1972,7 @@ async function ensureOpeningBalanceOffsetAccount(companyId: number) {
   let [equityAcct] = await db.select().from(accountsTable)
     .where(and(
       eq(accountsTable.companyId, companyId),
-      sql`(${accountsTable.code} = '1090' OR lower(${accountsTable.name}) LIKE '%opening balance offset%')`,
+      sql`(${accountsTable.code} = '1090' OR lower(${accountsTable.name}) LIKE '%opening balance offset%' OR lower(${accountsTable.name}) LIKE '%opening balance equity%')`,
     ))
     .limit(1);
   if (!equityAcct) {
@@ -1947,8 +1994,133 @@ async function ensureOpeningBalanceOffsetAccount(companyId: number) {
 }
 
 /**
+ * IRAS-aligned: Opening Balance Offset / Unallocated Opening Balance Equity (1090)
+ * must not remain on the Balance Sheet. Zero it by allocating to Retained Earnings (3100).
+ */
+async function allocateOpeningBalanceOffsetToRetainedEarnings(
+  companyId: number,
+  userId: number,
+  asOf: string,
+  log?: { warn?: (obj: unknown, msg?: string) => void },
+) {
+  const offsetAcct = await ensureOpeningBalanceOffsetAccount(companyId);
+  let [reAcct] = await db.select().from(accountsTable)
+    .where(and(
+      eq(accountsTable.companyId, companyId),
+      sql`(${accountsTable.code} = '3100' OR lower(${accountsTable.name}) LIKE '%retained earnings%')`,
+      sql`${accountsTable.id} <> ${offsetAcct.id}`,
+    ))
+    .limit(1);
+  if (!reAcct) {
+    reAcct = await ensureNamedAccount(companyId, {
+      code: "3100",
+      name: "Retained Earnings",
+      type: "equity",
+      subType: "retained_earnings",
+      isSystem: true,
+    });
+  }
+
+  const fy = await findFyForDate(companyId, asOf);
+  const entryDate = fy?.startDate || asOf;
+
+  // Net asset-style balance on 1090 from live posted journals (incl. OB offsets).
+  const balRows = await db.execute(sql`
+    SELECT
+      COALESCE(SUM(CAST(jl.debit AS numeric)), 0) AS debit,
+      COALESCE(SUM(CAST(jl.credit AS numeric)), 0) AS credit
+    FROM journal_lines jl
+    INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
+    WHERE jl.account_id = ${offsetAcct.id}
+      AND je.company_id = ${companyId}
+      AND je.status = 'posted'
+      AND COALESCE(je.is_deleted, 0) = 0
+      AND je.reversal_of_id IS NULL
+  `);
+  const row = (balRows as any).rows?.[0] ?? (balRows as any)[0] ?? { debit: 0, credit: 0 };
+  const debit = Number(row.debit || 0);
+  const credit = Number(row.credit || 0);
+  const net = Math.round((debit - credit) * 100) / 100; // asset-style
+  if (Math.abs(net) < 0.005) return;
+
+  // Reverse prior clear/allocate JEs for 1090 on this date, then post a fresh one.
+  const existing = await db.select({ id: journalEntriesTable.id })
+    .from(journalEntriesTable)
+    .where(and(
+      eq(journalEntriesTable.companyId, companyId),
+      eq(journalEntriesTable.refType, "ledger_ob_adjust"),
+      eq(journalEntriesTable.refId, offsetAcct.id),
+      eq(journalEntriesTable.entryDate, entryDate),
+      eq(journalEntriesTable.status, "posted"),
+      sql`${journalEntriesTable.reversalOfId} IS NULL`,
+      sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
+    ));
+  for (const e of existing) {
+    await db.update(journalEntriesTable)
+      .set({ status: "reversed" })
+      .where(eq(journalEntriesTable.id, e.id));
+  }
+
+  // Recompute after reversing prior self-clears.
+  const balRows2 = await db.execute(sql`
+    SELECT
+      COALESCE(SUM(CAST(jl.debit AS numeric)), 0) AS debit,
+      COALESCE(SUM(CAST(jl.credit AS numeric)), 0) AS credit
+    FROM journal_lines jl
+    INNER JOIN journal_entries je ON je.id = jl.journal_entry_id
+    WHERE jl.account_id = ${offsetAcct.id}
+      AND je.company_id = ${companyId}
+      AND je.status = 'posted'
+      AND COALESCE(je.is_deleted, 0) = 0
+      AND je.reversal_of_id IS NULL
+  `);
+  const row2 = (balRows2 as any).rows?.[0] ?? (balRows2 as any)[0] ?? { debit: 0, credit: 0 };
+  const net2 = Math.round((Number(row2.debit || 0) - Number(row2.credit || 0)) * 100) / 100;
+  if (Math.abs(net2) < 0.005) return;
+
+  const abs = Math.abs(net2);
+  const offsetDebit = net2 < 0 ? abs : 0;   // need debit to reduce credit balance
+  const offsetCredit = net2 > 0 ? abs : 0; // need credit to reduce debit balance
+
+  const [entry] = await db.insert(journalEntriesTable).values({
+    companyId,
+    entryDate,
+    description: `IRAS allocate Opening Balance Offset → ${reAcct.code} Retained Earnings`,
+    refType: "ledger_ob_adjust",
+    refId: offsetAcct.id,
+    refNumber: "OB-1090",
+    status: "posted",
+    createdBy: userId,
+  }).returning();
+
+  await db.insert(journalLinesTable).values([
+    {
+      journalEntryId: entry.id,
+      accountId: offsetAcct.id,
+      description: "Clear unallocated opening balance equity",
+      debit: offsetDebit.toFixed(2),
+      credit: offsetCredit.toFixed(2),
+    },
+    {
+      journalEntryId: entry.id,
+      accountId: reAcct.id,
+      description: "Allocated from Opening Balance Offset (1090)",
+      debit: offsetCredit.toFixed(2),
+      credit: offsetDebit.toFixed(2),
+    },
+  ]);
+
+  log?.warn?.(
+    { companyId, net: net2, journalEntryId: entry.id },
+    "Allocated unallocated opening balance equity (1090) to Retained Earnings",
+  );
+}
+
+/**
  * Set an account's opening balance as of `fromDate` by posting/replacing a balanced
  * `ledger_ob_adjust` journal entry against Opening Balance Offset (Equity 1090).
+ * For 1090 itself: allocate the difference to Retained Earnings (3100) so the
+ * unallocated offset can be cleared/removed from Account Ledger.
  */
 async function upsertAccountOpeningBalance(params: {
   req: any;
@@ -1961,26 +2133,71 @@ async function upsertAccountOpeningBalance(params: {
   const { req, companyId, userId, accountId, fromDate, amount } = params;
   const equityAcct = await ensureOpeningBalanceOffsetAccount(companyId);
   if (!equityAcct) throw Object.assign(new Error("Opening balance offset account (1090) not found"), { status: 400 });
-  if (equityAcct.id === accountId) {
-    throw Object.assign(new Error("Cannot set opening balance directly on Opening Balance Offset this way"), { status: 400 });
-  }
 
   const [account] = await db.select().from(accountsTable)
     .where(and(eq(accountsTable.id, accountId), eq(accountsTable.companyId, companyId)))
     .limit(1);
   if (!account) throw Object.assign(new Error("Account not found"), { status: 404 });
 
-  // Base opening before any ledger_ob_adjust on fromDate (includes fy_opening <= fromDate + prior activity < fromDate)
+  const isOffsetTarget = equityAcct.id === accountId;
+
+  // When editing 1090, balance against Retained Earnings (cannot offset against itself).
+  let contraAcct = equityAcct;
+  if (isOffsetTarget) {
+    let [reAcct] = await db.select().from(accountsTable)
+      .where(and(
+        eq(accountsTable.companyId, companyId),
+        sql`(${accountsTable.code} = '3100' OR lower(${accountsTable.name}) LIKE '%retained earnings%')`,
+        sql`${accountsTable.id} <> ${equityAcct.id}`,
+      ))
+      .limit(1);
+    if (!reAcct) {
+      reAcct = await ensureNamedAccount(companyId, {
+        code: "3100",
+        name: "Retained Earnings",
+        type: "equity",
+        subType: "retained_earnings",
+        isSystem: true,
+      });
+    }
+    contraAcct = reAcct;
+  }
+
+  // Remove previous self-adjustment JEs for this account + fromDate first
+  const existing = await db.select({ id: journalEntriesTable.id })
+    .from(journalEntriesTable)
+    .where(and(
+      eq(journalEntriesTable.companyId, companyId),
+      eq(journalEntriesTable.refType, "ledger_ob_adjust"),
+      eq(journalEntriesTable.refId, accountId),
+      eq(journalEntriesTable.entryDate, fromDate),
+      eq(journalEntriesTable.status, "posted"), sql`${journalEntriesTable.reversalOfId} IS NULL`, sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
+    ));
+  for (const e of existing) {
+    await db.update(journalEntriesTable)
+      .set({ status: "reversed" })
+      .where(eq(journalEntriesTable.id, e.id));
+  }
+
+  // Base opening after removing self-adjustments.
+  // For normal accounts: exclude same-day ledger_ob_adjust (about to be replaced).
+  // For 1090 offset: INCLUDE other accounts' same-day offsets — that is the unallocated balance to clear.
   const priorEntries = await db.select({ entryId: journalEntriesTable.id })
     .from(journalEntriesTable)
     .where(and(
       eq(journalEntriesTable.companyId, companyId),
       eq(journalEntriesTable.status, "posted"), sql`${journalEntriesTable.reversalOfId} IS NULL`, sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
-      sql`(
-        (${journalEntriesTable.entryDate} < ${fromDate} AND COALESCE(${journalEntriesTable.refType}, '') NOT IN ('fy_opening', 'ledger_ob_adjust'))
-        OR (${journalEntriesTable.refType} = 'fy_opening' AND ${journalEntriesTable.entryDate} <= ${fromDate})
-        OR (${journalEntriesTable.refType} = 'ledger_ob_adjust' AND ${journalEntriesTable.entryDate} < ${fromDate})
-      )`,
+      isOffsetTarget
+        ? sql`(
+            (${journalEntriesTable.entryDate} < ${fromDate} AND COALESCE(${journalEntriesTable.refType}, '') NOT IN ('fy_opening', 'ledger_ob_adjust'))
+            OR (${journalEntriesTable.refType} = 'fy_opening' AND ${journalEntriesTable.entryDate} <= ${fromDate})
+            OR (${journalEntriesTable.refType} = 'ledger_ob_adjust' AND ${journalEntriesTable.entryDate} <= ${fromDate})
+          )`
+        : sql`(
+            (${journalEntriesTable.entryDate} < ${fromDate} AND COALESCE(${journalEntriesTable.refType}, '') NOT IN ('fy_opening', 'ledger_ob_adjust'))
+            OR (${journalEntriesTable.refType} = 'fy_opening' AND ${journalEntriesTable.entryDate} <= ${fromDate})
+            OR (${journalEntriesTable.refType} = 'ledger_ob_adjust' AND ${journalEntriesTable.entryDate} < ${fromDate})
+          )`,
     ));
   const priorIds = priorEntries.map(e => e.entryId);
   let baseDebit = 0, baseCredit = 0;
@@ -1997,22 +2214,6 @@ async function upsertAccountOpeningBalance(params: {
   const desired = Math.round(amount * 100) / 100;
   const diff = Math.round((desired - baseOpening) * 100) / 100;
 
-  // Remove previous adjustment JEs for this account + fromDate
-  const existing = await db.select({ id: journalEntriesTable.id })
-    .from(journalEntriesTable)
-    .where(and(
-      eq(journalEntriesTable.companyId, companyId),
-      eq(journalEntriesTable.refType, "ledger_ob_adjust"),
-      eq(journalEntriesTable.refId, accountId),
-      eq(journalEntriesTable.entryDate, fromDate),
-      eq(journalEntriesTable.status, "posted"), sql`${journalEntriesTable.reversalOfId} IS NULL`, sql`COALESCE(${journalEntriesTable.isDeleted}, 0) = 0`,
-    ));
-  for (const e of existing) {
-    await db.update(journalEntriesTable)
-      .set({ status: "reversed" })
-      .where(eq(journalEntriesTable.id, e.id));
-  }
-
   if (Math.abs(diff) >= 0.005) {
     const abs = Math.abs(diff);
     const acctDebit = diff > 0 ? abs : 0;
@@ -2020,7 +2221,9 @@ async function upsertAccountOpeningBalance(params: {
     const [entry] = await db.insert(journalEntriesTable).values({
       companyId,
       entryDate: fromDate,
-      description: `Opening balance adjustment — ${account.code} ${account.name}`,
+      description: isOffsetTarget
+        ? `Clear/allocate Opening Balance Offset → ${contraAcct.code} ${contraAcct.name}`
+        : `Opening balance adjustment — ${account.code} ${account.name}`,
       refType: "ledger_ob_adjust",
       refId: accountId,
       refNumber: `OB-${account.code}`,
@@ -2032,14 +2235,18 @@ async function upsertAccountOpeningBalance(params: {
       {
         journalEntryId: entry.id,
         accountId,
-        description: "Opening balance (Account Ledger)",
+        description: isOffsetTarget
+          ? "Opening Balance Offset adjustment"
+          : "Opening balance (Account Ledger)",
         debit: String(acctDebit.toFixed(2)),
         credit: String(acctCredit.toFixed(2)),
       },
       {
         journalEntryId: entry.id,
-        accountId: equityAcct.id,
-        description: `Offset — ${account.code}`,
+        accountId: contraAcct.id,
+        description: isOffsetTarget
+          ? `Allocated from ${account.code}`
+          : `Offset — ${account.code}`,
         debit: String(acctCredit.toFixed(2)),
         credit: String(acctDebit.toFixed(2)),
       },
@@ -2051,7 +2258,14 @@ async function upsertAccountOpeningBalance(params: {
       entityType: "ledger_opening_balance",
       entityId: accountId,
       entityLabel: `${account.code} ${account.name}`,
-      details: { fromDate, amount: desired, diff, journalEntryId: entry.id },
+      details: {
+        fromDate,
+        amount: desired,
+        diff,
+        journalEntryId: entry.id,
+        contraAccountId: contraAcct.id,
+        allocatedOffset: isOffsetTarget,
+      },
     });
   }
 
@@ -2262,20 +2476,31 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
     return;
   }
 
-  await ensureAccountsSeeded(companyId);
-  await hideJournalsForDeletedSources(companyId).catch(() => undefined);
-  try {
-    await rebuildForeignCurrencyJEs(companyId, req.session.userId!, req.log);
-  } catch (err) {
-    req.log?.warn?.({ err }, "cash flow FX rebuild failed");
-  }
+  await ensureFinancialStatementJournals(companyId, req.session.userId!, req.log);
 
+  // Include inactive accounts so custom bank GLs and legacy codes are not dropped.
   const accounts = await db.select()
     .from(accountsTable)
-    .where(and(eq(accountsTable.companyId, companyId), eq(accountsTable.isActive, true)))
+    .where(eq(accountsTable.companyId, companyId))
     .orderBy(asc(accountsTable.code));
 
   const byCode = (code: string) => accounts.find(a => a.code === code);
+  const isOffsetAcct = (a: typeof accounts[0]) =>
+    a.code === "1090" || /opening balance offset/i.test(a.name || "");
+  const isCurrentYearEarnings = (a: typeof accounts[0]) =>
+    a.code === "3200" || /current year earnings/i.test(a.name || "");
+  const isRetainedEarningsAcct = (a: typeof accounts[0]) =>
+    a.code === "3100" || (/retained earnings/i.test(a.name || "") && !isCurrentYearEarnings(a));
+  const isCashBank = (a: typeof accounts[0]) =>
+    a.type === "asset" && !isOffsetAcct(a) && isCashOrBankAccount(a);
+  const isCurrentAsset = (a: typeof accounts[0]) =>
+    a.type === "asset" && (a.subType === "current_asset" || (!a.subType && !/fixed|non.?current|accumulat/i.test(a.name || "")));
+  const isFixedAsset = (a: typeof accounts[0]) =>
+    a.type === "asset" && (a.subType === "fixed_asset" || a.subType === "non_current_asset" || /fixed asset|accumulat/i.test(a.name || ""));
+  const isCurrentLiability = (a: typeof accounts[0]) =>
+    a.type === "liability" && a.subType !== "long_term_liability" && a.subType !== "non_current_liability";
+  const isLongTermLiability = (a: typeof accounts[0]) =>
+    a.type === "liability" && (a.subType === "long_term_liability" || a.subType === "non_current_liability");
 
   // ── Period entries (fromDate..toDate inclusive) ──────────────────────────
   const periodEntries = await db.select({ entryId: journalEntriesTable.id })
@@ -2289,7 +2514,7 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
     ));
   const periodIds = periodEntries.map(e => e.entryId);
 
-  // ── Pre-period entries (before fromDate + FY/manual opening on/before fromDate) — for opening cash balance ──────
+  // ── Pre-period entries (before fromDate + FY/manual opening on/before fromDate) ──
   const preEntries = await db.select({ entryId: journalEntriesTable.id })
     .from(journalEntriesTable)
     .where(and(
@@ -2302,7 +2527,6 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
     ));
   const preIds = preEntries.map(e => e.entryId);
 
-  // Build debit/credit movement maps
   const periodMov: Record<number, { debit: number; credit: number }> = {};
   if (periodIds.length > 0) {
     const lines = await db.select().from(journalLinesTable)
@@ -2325,27 +2549,21 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
     }
   }
 
-  // CF impact for a balance sheet account over the period.
-  // credit − debit is positive for:
-  //   assets:     asset decreased → cash inflow
-  //   liabilities: liability increased → cash inflow
-  //   equity:     equity increased → cash inflow
-  const cfBs = (code: string): number => {
-    const acct = byCode(code);
-    if (!acct) return 0;
-    const m = periodMov[acct.id] ?? { debit: 0, credit: 0 };
+  // credit − debit: asset decrease / liability|equity increase → cash inflow
+  const cfMov = (acctId: number): number => {
+    const m = periodMov[acctId] ?? { debit: 0, credit: 0 };
     return +(m.credit - m.debit).toFixed(2);
   };
-
-  // Asset balance up to a given movement map (debit − credit for asset accounts)
-  const assetBal = (code: string, mov: typeof preMov): number => {
-    const acct = byCode(code);
-    if (!acct) return 0;
-    const m = mov[acct.id] ?? { debit: 0, credit: 0 };
+  const assetBal = (acctId: number, mov: typeof preMov): number => {
+    const m = mov[acctId] ?? { debit: 0, credit: 0 };
     return +(m.debit - m.credit).toFixed(2);
   };
+  const cfBs = (code: string): number => {
+    const acct = byCode(code);
+    return acct ? cfMov(acct.id) : 0;
+  };
 
-  // ── Net Profit ─────────────────────────────────────────────────────────────
+  // ── Net Profit (same basis as Profit & Loss) ───────────────────────────────
   let totalRevenue = 0, totalExpense = 0, depreciation = 0;
   for (const acct of accounts) {
     const m = periodMov[acct.id] ?? { debit: 0, credit: 0 };
@@ -2353,51 +2571,89 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
       totalRevenue += m.credit - m.debit;
     } else if (acct.type === "expense") {
       const exp = m.debit - m.credit;
-      if (acct.code === "6700") depreciation = exp;
+      if (acct.code === "6700" || /depreciation/i.test(acct.name || "")) depreciation += exp;
       totalExpense += exp;
     }
   }
   const netProfit = +(totalRevenue - totalExpense).toFixed(2);
   const addBackDepreciation = +depreciation.toFixed(2);
 
-  // ── Working Capital Changes ─────────────────────────────────────────────────
+  // ── Working Capital — all non-cash current assets + current liabilities ────
+  const namedWcCodes = new Set(["1100", "1120", "1110", "1200", "1300", "1400", "2000", "2010", "2020", "2040", "2050"]);
+  let otherCurrentAssetChange = 0;
+  let otherCurrentLiabilityChange = 0;
+  for (const acct of accounts) {
+    if (isCashBank(acct) || isOffsetAcct(acct) || namedWcCodes.has(acct.code)) continue;
+    if (isCurrentAsset(acct) && !isFixedAsset(acct)) otherCurrentAssetChange += cfMov(acct.id);
+    else if (isCurrentLiability(acct)) otherCurrentLiabilityChange += cfMov(acct.id);
+  }
   const wc = {
     changeAR: cfBs("1100"),
-    changeOtherReceivables: cfBs("1120"),
+    changeOtherReceivables: +(cfBs("1120") + otherCurrentAssetChange).toFixed(2),
     changeGstInput: cfBs("1110"),
     changeInventory: cfBs("1200"),
     changePrepayments: cfBs("1300"),
     changeDeposits: cfBs("1400"),
     changeAP: cfBs("2000"),
     changeGstOutput: cfBs("2010"),
-    changeAccruals: cfBs("2020"),
+    changeAccruals: +(cfBs("2020") + otherCurrentLiabilityChange).toFixed(2),
     changeStaffPayable: cfBs("2040"),
     changeCPF: cfBs("2050"),
   };
   const totalWC = +Object.values(wc).reduce((s, v) => s + v, 0).toFixed(2);
   const netOperating = +(netProfit + addBackDepreciation + totalWC).toFixed(2);
 
-  // ── Investing Activities ────────────────────────────────────────────────────
+  // ── Investing — all fixed / non-current asset movements ────────────────────
+  let equipment = cfBs("1500") + cfBs("1510");
+  let furniture = cfBs("1600") + cfBs("1610");
+  let renovation = cfBs("1700") + cfBs("1710");
+  const namedFa = new Set(["1500", "1510", "1600", "1610", "1700", "1710"]);
+  for (const acct of accounts) {
+    if (!isFixedAsset(acct) || namedFa.has(acct.code)) continue;
+    equipment += cfMov(acct.id);
+  }
   const investing = {
-    equipment: cfBs("1500"),
-    furniture: cfBs("1600"),
-    renovation: cfBs("1700"),
+    equipment: +equipment.toFixed(2),
+    furniture: +furniture.toFixed(2),
+    renovation: +renovation.toFixed(2),
   };
   const netInvesting = +Object.values(investing).reduce((s, v) => s + v, 0).toFixed(2);
 
-  // ── Financing Activities ────────────────────────────────────────────────────
+  // ── Financing — loans + share capital + other equity (not RE / CYE / offset) ─
+  let directorsLoan = cfBs("2100");
+  let bankLoan = cfBs("2200") + cfBs("2300");
+  let shareCapital = cfBs("3000");
+  for (const acct of accounts) {
+    if (["2100", "2200", "2300", "3000"].includes(acct.code)) continue;
+    if (isLongTermLiability(acct)) bankLoan += cfMov(acct.id);
+    else if (
+      acct.type === "equity" &&
+      !isOffsetAcct(acct) &&
+      !isCurrentYearEarnings(acct) &&
+      !isRetainedEarningsAcct(acct)
+    ) {
+      shareCapital += cfMov(acct.id);
+    }
+  }
   const financing = {
-    directorsLoan: cfBs("2100"),
-    bankLoan: cfBs("2200"),
-    shareCapital: cfBs("3000"),
+    directorsLoan: +directorsLoan.toFixed(2),
+    bankLoan: +bankLoan.toFixed(2),
+    shareCapital: +shareCapital.toFixed(2),
   };
   const netFinancing = +Object.values(financing).reduce((s, v) => s + v, 0).toFixed(2);
 
-  // ── Cash Reconciliation ─────────────────────────────────────────────────────
-  const netChange = +(netOperating + netInvesting + netFinancing).toFixed(2);
-  const cashCodes = ["1000", "1010", "1020", "1030"];
-  const openingCash = +cashCodes.reduce((s, c) => s + assetBal(c, preMov), 0).toFixed(2);
-  const closingCash = +(openingCash + netChange).toFixed(2);
+  // ── Cash Reconciliation from actual Cash & Bank GL balances ───────────────
+  const cashAccts = accounts.filter(isCashBank);
+  const openingCash = +cashAccts.reduce((s, a) => s + assetBal(a.id, preMov), 0).toFixed(2);
+  const closingCash = +cashAccts.reduce((s, a) => {
+    const pre = preMov[a.id] ?? { debit: 0, credit: 0 };
+    const per = periodMov[a.id] ?? { debit: 0, credit: 0 };
+    return s + ((pre.debit + per.debit) - (pre.credit + per.credit));
+  }, 0).toFixed(2);
+  // Prefer actual cash movement; fall back to indirect total when cash GLs are empty.
+  const actualCashChange = +(closingCash - openingCash).toFixed(2);
+  const indirectChange = +(netOperating + netInvesting + netFinancing).toFixed(2);
+  const netChange = cashAccts.length > 0 ? actualCashChange : indirectChange;
 
   res.json({
     period: { from: fromDate, to: toDate },
@@ -2414,6 +2670,7 @@ router.get("/cash-flow", async (req, res): Promise<void> => {
     netChange,
     openingCash,
     closingCash,
+    indirectNetChange: indirectChange,
   });
 });
 

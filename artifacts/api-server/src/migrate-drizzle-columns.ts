@@ -680,6 +680,13 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS ts_suffix text DEFAULT ''`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_counter integer NOT NULL DEFAULT 0`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_suffix text DEFAULT ''`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS emp_prefix text DEFAULT 'EMP'`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS emp_counter integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS emp_suffix text DEFAULT ''`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS demob_letter_template text`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS demob_letter_name text`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS work_contract_template text`,
+  `ALTER TABLE settings ADD COLUMN IF NOT EXISTS work_contract_name text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS vendor_proforma_invoices_company_vpi_number_unique ON vendor_proforma_invoices (company_id, vpi_number)`,
 
   // ── vendor_invoices (ensure note/signature + common fields) ───────────────

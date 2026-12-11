@@ -604,28 +604,10 @@ export default function PurchaseOrderNew() {
  name="vendorName"
  render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Vendor Name <span className="text-destructive">*</span></FormLabel>
-                      <div className="flex items-center gap-2">
-                        <div className="min-w-0 flex-1">
-                          <FormControl>
-                            <ContactAutocomplete
-                              type="vendor"
-                              value={field.value}
-                              onChange={field.onChange}
-                              onSelect={
-                                (c) => {
-                                  form.setValue("vendorName", c.name);
-                                  if (c.address) form.setValue("vendorAddress", c.address);
-                                  if (c.contact) form.setValue("vendorContact", c.contact);
-                                  if (c.email) form.setValue("vendorContactEmail", c.email);
-                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
-                                }
-                              }
-                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
-                            />
-                          </FormControl>
-                        </div>
+                      <div className="flex min-h-7 items-center justify-between gap-2">
+                        <FormLabel className="text-base font-semibold text-[#334155]">Vendor Name <span className="text-destructive">*</span></FormLabel>
                         <DirectoryPickerButton
+                          className="h-7 px-2.5 text-xs"
                           type="vendor"
                           onSelect={
                             (v) => {
@@ -644,6 +626,23 @@ export default function PurchaseOrderNew() {
                           }
                         />
                       </div>
+                    <FormControl>
+                            <ContactAutocomplete
+                              type="vendor"
+                              value={field.value}
+                              onChange={field.onChange}
+                              onSelect={
+                                (c) => {
+                                  form.setValue("vendorName", c.name);
+                                  if (c.address) form.setValue("vendorAddress", c.address);
+                                  if (c.contact) form.setValue("vendorContact", c.contact);
+                                  if (c.email) form.setValue("vendorContactEmail", c.email);
+                                  if (c.deliveryAddress) form.setValue("deliveryAddress", c.deliveryAddress);
+                                }
+                              }
+                              className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                            />
+                          </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -653,7 +652,7 @@ export default function PurchaseOrderNew() {
  name="vendorContact"
  render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Person</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
                       <FormControl><Input  {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>
@@ -664,7 +663,7 @@ export default function PurchaseOrderNew() {
  name="vendorContactEmail"
  render={({ field }) => (
                     <FormItem>
-                      <FormLabel className="text-base font-semibold text-[#334155]">Contact Email</FormLabel>
+                      <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Email</FormLabel>
                       <FormControl><Input type="email" {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" /></FormControl>
                       <FormMessage />
                     </FormItem>

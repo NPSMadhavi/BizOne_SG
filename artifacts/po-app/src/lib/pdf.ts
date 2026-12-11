@@ -3276,11 +3276,12 @@ export async function generateProfitLoss_PDF(
   addGroup("Revenue", [...data.revenue, ...data.otherIncome], "Total Revenue", data.totalRevenue, "cr");
   addGroup("Cost of Sales", data.costOfSales, "Total Cost of Sales", data.totalCostOfSales, "dr");
 
-  // Gross profit separator
-  tableBody.push(["GROSS PROFIT", "", fmtPl(data.grossProfit, "cr")]);
+  const grossLabel = data.grossProfit >= 0 ? "GROSS PROFIT" : "GROSS LOSS";
+  const operatingLabel = data.operatingProfit >= 0 ? "OPERATING PROFIT" : "OPERATING LOSS";
+  tableBody.push([grossLabel, "", fmtPl(data.grossProfit, "cr")]);
 
   addGroup("Operating Expenses", data.operatingExpenses, "Total Operating Expenses", data.totalOperatingExpenses, "dr");
-  tableBody.push(["OPERATING PROFIT", "", fmtPl(data.operatingProfit, "cr")]);
+  tableBody.push([operatingLabel, "", fmtPl(data.operatingProfit, "cr")]);
 
   if (Math.abs(data.incomeTax) > 0.005) {
     tableBody.push(["7300", "Income Tax Expense", fmtPl(data.incomeTax, "dr")]);
@@ -3288,8 +3289,8 @@ export async function generateProfitLoss_PDF(
   tableBody.push([data.netProfit >= 0 ? "NET PROFIT" : "NET LOSS", "", fmtPl(data.netProfit, "cr")]);
   const netIdx = tableBody.length - 1;
 
-  const grossIdx = tableBody.findIndex(r => r[0] === "GROSS PROFIT");
-  const opIdx    = tableBody.findIndex(r => r[0] === "OPERATING PROFIT");
+  const grossIdx = tableBody.findIndex(r => r[0] === grossLabel);
+  const opIdx    = tableBody.findIndex(r => r[0] === operatingLabel);
 
   (doc as any).autoTable({
     startY: 64,
