@@ -23,6 +23,10 @@ export type ScreenInfo = {
   table?: { columns: string[]; rows: string[] };
   /** After Save: did the browser see it saved (form closed, moved on, success message)? */
   saveCheck?: SaveCheckInfo;
+  /** Summary cards on the page (Dashboard KPIs) as shown: "Total Income" -> "S$487,841.50". */
+  metrics?: { label: string; value: string }[];
+  /** The browser sent this while the page was still loading its data. */
+  loading?: boolean;
 };
 
 /** The browser's verdict on a save (po-app veda-save-check). */
@@ -141,7 +145,44 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     ...(sanitizeProblems(r.fillProblems) ? { fillProblems: sanitizeProblems(r.fillProblems) } : {}),
     ...(sanitizeTable(r.table) ? { table: sanitizeTable(r.table) } : {}),
     ...(sanitizeSaveCheck(r.saveCheck) ? { saveCheck: sanitizeSaveCheck(r.saveCheck) } : {}),
+    ...(sanitizeMetrics(r.metrics) ? { metrics: sanitizeMetrics(r.metrics) } : {}),
+    ...(r.loading === true ? { loading: true } : {}),
   };
+}
+
+function sanitizeMetrics(raw: unknown): { label: string; value: string }[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw.slice(0, 20).flatMap((m) => {
+    if (!m || typeof m !== "object") return [];
+    const r = m as Record<string, unknown>;
+    const label = clip(r.label, 60);
+    const value = clip(r.value, 60);
+    return label && value ? [{ label, value }] : [];
+  });
+  return out.length ? out : undefined;
+}
+
+/** How long getScreenState waits for the browser's next report when the page was still loading. */
+export const SCREEN_RECHECK_MS = 800;
+export const STILL_LOADING_NOTE =
+  "The page was still loading, so its figures may not be shown yet. For an amount or total, use queryMetric instead of reading it off the screen.";
+
+/**
+ * getScreenState right after opening a page: the browser may have reported it before its data
+ * arrived (Dashboard cards still at 0.00). Then wait once for its next report (it sends one when
+ * loading finishes) and read again; still loading after that, say so instead of passing empty
+ * figures on as real ones.
+ */
+export async function screenAfterLoad<T extends { loading?: boolean }>(
+  read: () => T,
+  waitForNewer: (sinceAt: number, ms: number) => Promise<unknown>,
+  opts: { retryMs?: number; now?: () => number } = {},
+): Promise<T | (T & { note: string })> {
+  const first = read();
+  if (!first || first.loading !== true) return first;
+  await waitForNewer((opts.now || Date.now)(), opts.retryMs ?? SCREEN_RECHECK_MS);
+  const again = read();
+  return again && again.loading === true ? { ...again, note: STILL_LOADING_NOTE } : again;
 }
 
 function pagePath(p: string): string {

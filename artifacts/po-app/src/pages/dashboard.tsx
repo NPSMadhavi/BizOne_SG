@@ -581,6 +581,9 @@ export default function Dashboard() {
     retry: false,
   });
 
+  // The cards show 0.00 until these first load; marked busy so the assistant waits for them.
+  const cardsLoading = expensesQuery.isLoading || incomeQuery.isLoading || ieDashQuery.isLoading
+    || stockQuery.isLoading || vendorInvoicesQuery.isLoading;
   const expenses = expensesQuery.data ?? [];
   const incomeRecords = incomeQuery.data ?? [];
   const ieDash = ieDashQuery.data ?? null;
@@ -1168,7 +1171,10 @@ export default function Dashboard() {
       )}
 
       {/* Summary Cards — equal size, full-width row; blue only on selected (click) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      <div
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+        aria-busy={cardsLoading || undefined}
+      >
         {summaryCards.map((card) => {
           const Icon = card.icon;
           const highlighted = selectedCard === card.title;
@@ -1176,6 +1182,7 @@ export default function Dashboard() {
             <button
               type="button"
               key={card.title}
+              data-veda-metric={card.title}
               onClick={() => setSelectedCard(card.title)}
               className={`flex h-[128px] w-full min-w-0 flex-col justify-between rounded-[16px] p-5 text-left shadow-[0_4px_16px_rgba(47,79,196,0.08)] transition-shadow outline-none focus-visible:ring-2 focus-visible:ring-[#2B7BE8]/40 ${
                 highlighted
@@ -1205,6 +1212,7 @@ export default function Dashboard() {
                     highlighted ? "text-white" : "text-[#0F1C33]"
                   }`}
                   title={card.value}
+                  data-veda-metric-value
                 >
                   {card.value}
                 </p>

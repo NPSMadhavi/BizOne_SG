@@ -48,7 +48,7 @@ import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-recor
 import { OPEN_FORMS, OPEN_FORM_KEYS, findOpenForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
-import { sanitizeScreen, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
+import { sanitizeScreen, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
 import {
   brainMessage,
   brainOwner,
@@ -184,13 +184,14 @@ async function executeTool(
   userId: number,
   auth: AgentAuthContext,
   currentPath?: string,
-  turn?: { screenState?: () => unknown; userText?: () => string },
+  turn?: { screenState?: () => unknown; settledScreenState?: () => Promise<unknown>; userText?: () => string },
 ): Promise<any> {
   const denied = authorizeTool(auth, name, args || {}, currentPath);
   if (denied) return denied;
 
   // The screen as the browser last reported it: read, never guessed.
   if (name === "getScreenState") {
+    if (turn?.settledScreenState) return turn.settledScreenState();
     return turn?.screenState ? turn.screenState() : { ok: false, reason: "screen_not_reported" };
   }
 
@@ -2673,8 +2674,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       screen: screenContext || null,
     };
   };
+  // A page opened this turn may have reported itself before its data loaded: look once more.
+  const ackScope = { companyId, userId, sessionId: String(agentSessionId || "") };
+  const settledScreenState = () => screenAfterLoad(
+    screenState as () => { loading?: boolean },
+    (since, ms) => awaitUiAck(ackScope, "screen", { timeoutMs: ms, since, match: (a) => a.screen?.loading !== true }),
+  );
   // The user's latest words, for tools that must only do what was asked now (pageAction).
-  const turnCtx = { screenState, userText: () => String(latestUserText || "") };
+  const turnCtx = { screenState, settledScreenState, userText: () => String(latestUserText || "") };
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 

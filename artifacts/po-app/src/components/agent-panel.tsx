@@ -1872,6 +1872,9 @@ let _focusRecordForServer: () => { entity: string; id: number; name: string } | 
 
 // ── SSE stream ────────────────────────────────────────────────────────────────
 /** UI events after which the screen may look different: the server is told what it now shows. */
+/** Longest wait for a newly opened page to finish loading its data before it is reported. */
+const POST_NAV_SETTLE_MS = 2000;
+
 const SCREEN_CHANGING_EVENTS = new Set([
   "navigate", "open_form", "open_directory_form", "go_back", "close_dialog", "cancel_form",
   "ui_click", "fill_form", "form_action", "open_record", "page_action",
@@ -1954,7 +1957,9 @@ function reportScreenAfter(eventType: string, action?: string) {
   const saveCheckP = before ? waitForSaveResult(before).catch(() => null) : Promise.resolve(null);
   // A fill opens dropdowns one by one: report the screen once it has finished, with what did not take.
   const filling = eventType === "fill_form" ? waitForVedaFormFill() : Promise.resolve();
-  void filling.then(() => saveCheckP).then((saveCheck) => settledScreen().then((screen) => ({ screen, saveCheck }))).then(({ screen, saveCheck }) => {
+  // A page change loads its data after the heading shows: give it up to POST_NAV_SETTLE_MS.
+  const maxMs = eventType === "navigate" || eventType === "go_back" || eventType === "open_record" ? POST_NAV_SETTLE_MS : 1800;
+  const send = (screen: Awaited<ReturnType<typeof settledScreen>>, saveCheck: Awaited<typeof saveCheckP>) => {
     const fillProblems = eventType === "fill_form" ? recentFillProblems(startedAt) : [];
     // The fields (with their current values and choices) and buttons the user can see: the model
     // reads these to decide its next step instead of code guessing it.
@@ -1976,6 +1981,13 @@ function reportScreenAfter(eventType: string, action?: string) {
         ...(saveCheck ? { saveCheck } : {}),
       },
     });
+  };
+  void filling.then(() => saveCheckP).then(async (saveCheck) => {
+    const screen = await settledScreen(maxMs);
+    send(screen, saveCheck);
+    // Still loading at the limit: report again once it has finished, so the server's second look
+    // (getScreenState) reads the numbers instead of the empty cards.
+    if (screen.loading) send(await settledScreen(POST_NAV_SETTLE_MS), saveCheck);
   }).catch(() => { /* non-fatal: the server then says the screen was not confirmed */ });
 }
 
