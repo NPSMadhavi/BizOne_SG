@@ -45,7 +45,7 @@ assert.doesNotMatch(items, /source "sample"/);
 
 // A page without Import: the agent names the ones that have it instead of asking again.
 const customers = delegatedTurnMessage({ userText: "customers", formOpen: false, lastAssistant: askedModule });
-assert.match(customers, /Employees, Item Master, Multi Price Level, Bank Reconciliation/);
+for (const page of ["Employees", "Item Master", "Multi Price Level", "Bank Reconciliation", "Quotations", "Credit Notes"]) assert.match(customers, new RegExp(page));
 assert.match(customers, /Do not ask the same question again/);
 // "no" / "cancel" stay plain answers; a long new request is left alone.
 assert.equal(delegatedTurnMessage({ userText: "no", formOpen: false, lastAssistant: askedModule }), "");

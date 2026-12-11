@@ -1,6 +1,7 @@
 import { db, userCompaniesTable, companiesTable, APP_ALL_MODULES } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
 import { loadAssignedModules } from "./assigned-modules.js";
+import { emailDocFromPath } from "./veda-email-target.js";
 
 export type AgentAuthContext = {
   userId: number;
@@ -398,7 +399,7 @@ export function authorizeTool(
   if (name === "pageAction") {
     const access = pathAccess(currentPath || "");
     if (!access) return null;
-    if (String(args?.action || "") === "import") {
+    if (["import", "confirm_import"].includes(String(args?.action || ""))) {
       if (hasPermission(auth, access.module, "create") || hasPermission(auth, access.module, "edit")) return null;
       return accessDenied(access.module);
     }
@@ -430,7 +431,9 @@ export function authorizeTool(
   }
 
   if (name === "confirmDocument" || name === "sendDocumentEmail" || name === "updateDocumentFields") {
-    const module = DOC_TYPE_MODULE[String(args.docType || "")] || "invoices";
+    // "Send email" on a document's page names no type: the page's document decides.
+    const docType = String(args.docType || (name === "sendDocumentEmail" ? emailDocFromPath(currentPath || "")?.docType || "" : ""));
+    const module = DOC_TYPE_MODULE[docType] || "invoices";
     const action = name === "sendDocumentEmail" ? "view" : "edit";
     if (hasPermission(auth, module, action)) return null;
     return accessDenied(module);

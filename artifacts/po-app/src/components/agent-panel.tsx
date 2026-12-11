@@ -117,7 +117,7 @@ import {
   Square, Navigation, X, CheckCircle2, Plus, Radio,
   PanelRightClose, Columns, MicOff, ChevronDown,
 } from "lucide-react";
-import { completedStepsSummary, liveStepStatus, toolStepLabel, userInitial } from "@/lib/veda-tool-steps";
+import { completedStepsSummary, groupedSteps, liveStepStatus, userInitial } from "@/lib/veda-tool-steps";
 import { historyForServer } from "@/lib/veda-turn-history";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
@@ -142,6 +142,7 @@ import {
 import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, voiceMatchOn, standbyMessage } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { joinReplyChunk } from "@/lib/veda-reply-join";
+import { wakeAfterUncheckedCommand, wakeWhileActive } from "@/lib/veda-standby-repair";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import { ignoredVoiceNotice } from "@/lib/voice-match-gate";
 import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
@@ -166,7 +167,7 @@ import { VEDA_EMAIL_DOC_TYPES, vedaAutoSendDocumentEmail, type VedaEmailDocType 
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { describeScreen, settledScreen } from "@/lib/veda-screen-report";
 import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
-import { runPageAction, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
+import { runPageAction, visiblePageActions, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
 
 /** Page or record an answer is about (sent by the server as a "show" event). */
@@ -177,6 +178,8 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   toolCalls?: string[];
+  /** The server's specific line for each step ('Clicking "Import"'), "" when it sent none. */
+  stepLabels?: string[];
   complete?: boolean;
   docRef?: { number: string; path: string };
   navigated?: { path: string; label: string };
@@ -285,7 +288,7 @@ const TOOL_LABELS: Record<string, string> = {
   downloadCurrentDocument: "Downloading PDF",
   updateDocumentFields: "Updating document",
   navigateTo: "Navigating",
-  clickUiControl: "Clicking",
+  clickUiControl: "Clicking a button",
   openDirectoryForm: "Opening form",
   searchEmployees: "Searching employees",
   createEmployee: "Creating employee",
@@ -2030,7 +2033,7 @@ async function streamChat(
   messages: { role: string; content: string }[],
   memory: string[],
   onText: (c: string) => void,
-  onTool: (n: string) => void,
+  onTool: (n: string, label?: string) => void,
   onNav: (path: string, prefill: any, reason: string, key?: string) => void,
   signal: AbortSignal,
   onFill?: (fields: Record<string, any>) => void,
@@ -2072,6 +2075,8 @@ async function streamChat(
     credentials: "include",
     body: JSON.stringify({
       messages, memory, currentPath, selectedCompanyId, formContext, formSnapshot, screenContext, dashboardRange,
+      // What this page offers (Import / Export / Print / Email), so "import" acts on this page.
+      pageActions: typeof document !== "undefined" ? visiblePageActions() : [],
       agentSessionId, requestId,
       // The user cut off her last reply: she answers the new message directly.
       previousInterrupted: takePreviousInterrupted(),
@@ -2137,7 +2142,7 @@ async function streamChat(
         }
         if (ev.type === "text" && ev.content) onText(ev.content);
         if (ev.type === "tool_call" && ev.name) {
-          onTool(ev.name);
+          onTool(ev.name, typeof ev.label === "string" ? ev.label : undefined);
           if (ev.name === "submitCurrentForm") submittedForm = true;
           // Organizations & Sites page refreshes its lists (it listens for this).
           if (ev.name === "updateOrganization" || ev.name === "updateSite" || ev.name === "updateSiteLevel") {
@@ -2170,7 +2175,7 @@ async function streamChat(
         }
         if (ev.type === "page_action" && ev.action) {
           // The page's own Export / Import / Print button; the server waits for what really happened.
-          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined, ev.source === "sample" ? "sample" : undefined)
+          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined, ev.source === "sample" ? "sample" : undefined, ev.label ? String(ev.label) : undefined)
             .then((r) => postVedaUiAck({ action: "page_action", ok: r.ok, detail: r, at: Date.now() }))
             .catch(() => postVedaUiAck({ action: "page_action", ok: false, detail: { clicked: [], note: "The page action failed in the browser." }, at: Date.now() }));
         }
@@ -3030,6 +3035,12 @@ export function AgentPanel() {
   const panelInterrupt = useRef("");
   const lastSpokenWordsRef = useRef<string>("");
   const inFlightRef = useRef(false);
+  /** When the running turn started (a hung one is noticed when her name is called). */
+  const inFlightSinceRef = useRef(0);
+  /** Which conversation loop is current: an older loop's cleanup must not end a newer one. */
+  const loopGenRef = useRef(0);
+  /** Last time the conversation loop moved (started, listened, finished a turn). */
+  const loopProgressAtRef = useRef(0);
   /** runTurn (defined further down), so the voice loop can hand a turn to the agent engine. */
   const runTurnRef = useRef<((text: string, fromVoice?: boolean) => Promise<void>) | null>(null);
   const isSpeakingRef = useRef(false);
@@ -3351,6 +3362,8 @@ export function AgentPanel() {
       return;
     }
     convActiveRef.current = true;
+    const loopGen = ++loopGenRef.current;
+    loopProgressAtRef.current = Date.now();
     voiceTimelineMark("ambient_start", { firstCommand: firstCommand || null, spokenGreeting: Boolean(greetingText && !firstCommand) });
     // Do NOT kill the shared runtime recognizer — keep single mic owner
     cancelSpeech();
@@ -3439,7 +3452,9 @@ export function AgentPanel() {
           setConvText("Listening…");
           enterListening(true);
           // Single mic owner — wait for runtime utterance (no second SpeechRecognition)
+          loopProgressAtRef.current = Date.now();
           const heard = await waitForCommandOrIdle(ctrl.signal, VEDA_IDLE_MS);
+          loopProgressAtRef.current = Date.now();
           if (heard === null) {
             if (ctrl.signal.aborted || !convActiveRef.current) break;
             if (heldFragment) {
@@ -3579,6 +3594,7 @@ export function AgentPanel() {
         setConvText("");
         panelInterrupt.current = "";
         inFlightRef.current = true;
+        inFlightSinceRef.current = Date.now();
         try {
           await runTurnRef.current?.(command, true);
         } finally {
@@ -3592,17 +3608,25 @@ export function AgentPanel() {
       }
 
     } finally {
-      convActiveRef.current = false;
-      ambientAbortRef.current = null;
-      guidedFormPathRef.current = null;
-      cancelSpeech();
-      if (!shutdownRef.current) {
-        endSessionToIdle();
-        startVoiceRuntime({ session: false });
+      // A wake restarted the conversation meanwhile: that newer loop owns the mic and the state now.
+      // This cleanup used to end it ~200 ms after it began, so the wake seemed to do nothing.
+      if (loopGen === loopGenRef.current) {
+        convActiveRef.current = false;
+        ambientAbortRef.current = null;
+        guidedFormPathRef.current = null;
+        cancelSpeech();
+        if (!shutdownRef.current) {
+          endSessionToIdle();
+          startVoiceRuntime({ session: false });
+        }
+        await new Promise(r => setTimeout(r, 200));
+        if (loopGen === loopGenRef.current && !convActiveRef.current) {
+          setConvState("idle");
+          setConvText("");
+        }
+      } else {
+        voiceTimelineMark("ambient_old_loop_ended", { loopGen, current: loopGenRef.current });
       }
-      await new Promise(r => setTimeout(r, 200));
-      setConvState("idle");
-      setConvText("");
     }
   }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance, waitForCommandOrIdle]);
 
@@ -3768,6 +3792,8 @@ export function AgentPanel() {
     };
     configureVoiceRuntime({
       matchWake: matchWakeUtterance,
+      // A turn running (or her voice playing): THINKING is real; otherwise a stuck one is undone.
+      isTurnBusy: () => inFlightRef.current || isSpeakingRef.current,
       onPhase: (phase) => {
         if (phase === "SPEAKING") {
           setConvState("speaking");
@@ -3792,9 +3818,24 @@ export function AgentPanel() {
           return;
         }
         if (!identity.allowInterruptions && isSpeakingNow()) return;
-        const run = () => {
-          if (!convActiveRef.current) activateVedaImmediately(followOn, true);
-          else if (followOn) enqueueRuntimeUtterance(followOn);
+        const run = (command = followOn) => {
+          if (!convActiveRef.current) { activateVedaImmediately(command, true); return; }
+          if (command) { enqueueRuntimeUtterance(command); return; }
+          // Her name again while a conversation is marked active: answer it unless she is busy.
+          // A loop that stopped listening (a lost or hung turn) is started afresh; before, every
+          // later wake was dropped here until a reload.
+          const what = wakeWhileActive({
+            waitingForSpeech: voiceCmdWaitersRef.current.length > 0,
+            turnBusyForMs: inFlightRef.current ? Date.now() - inFlightSinceRef.current : 0,
+            speaking: isSpeakingRef.current || _isSpeakingTts,
+            quietForMs: Date.now() - loopProgressAtRef.current,
+          });
+          voiceTimelineMark("wake_while_active", { what });
+          if (what === "restart") {
+            // A hung request is dropped so the fresh conversation is not blocked behind it.
+            if (inFlightRef.current) { try { abortRef.current?.abort(); } catch { /* ignore */ } inFlightRef.current = false; }
+            activateVedaImmediately(undefined, true);
+          } else if (what === "ack") enterListening(true);
         };
         // Her name alone (well under a second of audio) is too short to tell voices apart
         // reliably, so a bare wake only opens her and listens; everything that DOES something
@@ -3802,9 +3843,15 @@ export function AgentPanel() {
         // it only tells Veda who is speaking (and is skipped when no voice is learnt).
         if (!followOn) run();
         else void assertSpeakerForVoice().then((ok) => {
-          if (!ok) { rejectVoice(); return; }
-          setVoiceNotice(null);
-          run();
+          if (ok) { setVoiceNotice(null); run(); return; }
+          // The voice could not be checked (too little or too quiet audio, service down): she
+          // still wakes and listens; the command waits for the user to say it again.
+          if (wakeAfterUncheckedCommand(lastSpeakerRejectCode())) {
+            noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
+            run(undefined);
+            return;
+          }
+          rejectVoice();
         });
       },
       onUtterance: (text) => {
@@ -4306,9 +4353,11 @@ export function AgentPanel() {
           setMessages(p => p.map(m => m.id === aid ? { ...m, content: full } : m));
           speaker?.push(joined.added);
         },
-        tool => {
+        (tool, label) => {
           // Tool events may reflect already-committed ERP work — keep badges even after barge-in.
-          setMessages(p => p.map(m => m.id === aid ? { ...m, toolCalls: [...(m.toolCalls ?? []), tool] } : m));
+          setMessages(p => p.map(m => m.id === aid
+            ? { ...m, toolCalls: [...(m.toolCalls ?? []), tool], stepLabels: [...(m.stepLabels ?? (m.toolCalls ?? []).map(() => "")), label || ""] }
+            : m));
         },
         (path, prefill, reason) => {
           if (!turnLive()) {
@@ -4451,6 +4500,7 @@ export function AgentPanel() {
     }
     if (!text.trim() || (!isShutdownCommand(text) && (thinking || inFlightRef.current))) return;
     inFlightRef.current = true;
+        inFlightSinceRef.current = Date.now();
     try {
       await runTurn(text, fromVoice);
     } finally {
@@ -4747,8 +4797,9 @@ export function AgentPanel() {
                       </button>
                       {expandedSteps.has(msg.id) && (
                         <ol className="ml-1.5 space-y-0.5 border-l border-border pl-2.5 text-[11px] text-muted-foreground">
-                          {msg.toolCalls.map((tc, i) => (
-                            <li key={i} title={tc}>{toolStepLabel(tc, TOOL_LABELS)}</li>
+                          {/* Identical steps in a row show once, with a count ("Reading the screen (×3)"). */}
+                          {groupedSteps(msg.toolCalls, msg.stepLabels, TOOL_LABELS).map((step, i) => (
+                            <li key={i} title={step.tool}>{step.text}</li>
                           ))}
                         </ol>
                       )}
@@ -4756,7 +4807,7 @@ export function AgentPanel() {
                   ) : !msg.progressNote && (
                     <span className="flex items-center gap-1 text-[11px] text-muted-foreground" data-veda-steps="live">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                      {liveStepStatus(msg.toolCalls, TOOL_LABELS)}
+                      {liveStepStatus(msg.toolCalls, TOOL_LABELS, msg.stepLabels)}
                     </span>
                   ))}
 

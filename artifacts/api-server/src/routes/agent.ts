@@ -98,12 +98,15 @@ import { interruptedContextLine } from "../lib/veda-interrupt.js";
 import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
 import { explainStop, isWhyQuestion, lastStopReason, saveStopReason, stopReasonFor, type StepResult } from "../lib/veda-stop-reason.js";
 import {
-  checkPageAction, clearFileWindow, FILE_WINDOW_HINT, isFileWindowFollowUp, noteFileWindow, notePageAction, opensFileWindow,
+  checkPageAction, clearFileWindow, FILE_WINDOW_HINT, isConfirmImportLabel, isConfirmImportText, isFileWindowFollowUp,
+  noteFileWindow, notePageAction, opensFileWindow,
 } from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
+import { resolveEmailArgs } from "../lib/veda-email-target.js";
+import { stepLabelFor } from "../lib/veda-step-label.js";
 import { dedupeReplySentences, emptyReplyText, honestReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
@@ -932,11 +935,21 @@ async function executeTool(
     }
 
     case "pageAction": {
-      const action = String(args.action || "").toLowerCase();
-      if (!["export", "import", "print"].includes(action)) return { error: "action must be export, import or print." };
+      let action = String(args.action || "").toLowerCase();
+      if (!["export", "import", "print", "confirm_import"].includes(action)) return { error: "action must be export, import, print or confirm_import." };
       const format = ["excel", "csv", "pdf"].includes(String(args.format || "").toLowerCase()) ? String(args.format).toLowerCase() : undefined;
-      // Only what the user asked now: not again for an e-mail request, not twice in a row.
+      const label = String(args.label || "").replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
       const owner = brainOwner(companyId, userId);
+      // "Click Import" / "import them" with rows staged: add those rows; never a second import or a
+      // "done a moment ago" refusal (the window was opened by the import just before).
+      if (action === "import" && String(args.source || "").toLowerCase() !== "sample" && isConfirmImportText(turn?.userText?.() || "")) {
+        action = "confirm_import";
+      }
+      if (action === "confirm_import") {
+        clearFileWindow(owner);
+        return { _pageAction: true, action, summary: args.summary || "Importing the rows ready in the import window" };
+      }
+      // Only what the user asked now: not again for an e-mail request, not twice in a row.
       // Import from the page's built-in sample file: no file window opens.
       const source = action === "import" && String(args.source || "").toLowerCase() === "sample" ? "sample" : undefined;
       const kind = source ? `${action}:${source}` : action;
@@ -945,7 +958,7 @@ async function executeTool(
       notePageAction(owner, kind, format, String(currentPath || ""));
       if (action === "import" && !source) noteFileWindow(owner);
       return {
-        _pageAction: true, action, format, ...(source ? { source } : {}),
+        _pageAction: true, action, format, ...(source ? { source } : {}), ...(label ? { label } : {}),
         summary: args.summary || (source ? "Loading the sample file into the import preview" : `${action[0].toUpperCase()}${action.slice(1)}${format ? ` (${format})` : ""}`),
       };
     }
@@ -955,6 +968,11 @@ async function executeTool(
       const label = String(args.name || args.label || "").trim();
       if (!label) return { error: "name is required (the on-screen button or link text)." };
       // "Upload Statement" / "Import" open the computer's file window: "open" next is about it.
+      // "Import (3)" / "Import" said as "click import" while rows are staged: the import window's own
+      // confirm, pressed and checked like pageAction confirm_import (not a new file window).
+      if (isConfirmImportLabel(label) || (/^import$/i.test(label) && isConfirmImportText(turn?.userText?.() || ""))) {
+        return executeTool("pageAction", { action: "confirm_import", summary: args.summary }, companyId, userId, auth, currentPath, turn);
+      }
       if (opensFileWindow(label)) noteFileWindow(brainOwner(companyId, userId));
       return { _uiClick: true, label, summary: args.summary || `Clicking ${label}` };
     }
@@ -1805,6 +1823,10 @@ async function executeTool(
     }
 
     case "sendDocumentEmail": {
+      // "Send email" on a document's page means that document; no recipient means ask, never guess.
+      const target = resolveEmailArgs(args || {}, String(currentPath || ""));
+      if (!target.ok) return { error: target.error, notRun: true, note: target.note };
+      args = target.args;
       if (!args.confirmed && !args.userConfirmed) {
         const to = (Array.isArray(args.recipients) ? args.recipients : [args.recipients]).map(normalizeEmailAddress).filter(Boolean);
         return {
@@ -2205,7 +2227,9 @@ async function emitExecutedTool(
     return;
   }
 
-  res.write(`data: ${JSON.stringify({ type: "tool_call", name: tc.function.name })}\n\n`);
+  // A specific line for the steps list ('Clicking "Import"', "Loading sample CSV"), not just the tool.
+  const stepLabel = stepLabelFor(tc.function.name, tc.function.arguments);
+  res.write(`data: ${JSON.stringify({ type: "tool_call", name: tc.function.name, ...(stepLabel ? { label: stepLabel } : {}) })}\n\n`);
 
   if (toolResult && toolResult._saveAccess) {
     // The panel shows "Saving without asking" with a button to turn it off.
@@ -2336,8 +2360,9 @@ async function emitExecutedTool(
 
   if (toolResult && toolResult._pageAction) {
     // The browser presses the page's own Export / Import / Print button and reports what it did.
-    res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null, source: toolResult.source || null })}\n\n`);
-    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: 4000 }) : null;
+    res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null, source: toolResult.source || null, label: toolResult.label || null })}\n\n`);
+    // Confirming an import waits for the page's own answer (window closes, "3 imported").
+    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: toolResult.action === "confirm_import" ? 9000 : 4000 }) : null;
     const detail = (ack?.detail || {}) as Record<string, unknown>;
     toolResult = ack
       ? {
@@ -2347,6 +2372,8 @@ async function emitExecutedTool(
         ...(toolResult.source ? { source: toolResult.source } : {}),
         pressed: Array.isArray(detail.clicked) ? detail.clicked : [],
         ...(Array.isArray(detail.available) ? { buttonsOnThisPage: detail.available } : {}),
+        ...(Array.isArray(detail.choices) && detail.choices.length ? { askWhich: detail.choices } : {}),
+        ...(detail.result ? { screenShowed: String(detail.result) } : {}),
         note: String(detail.note || ""),
         ...(ack.ok ? {} : { error: String(detail.note || `This page has no ${toolResult.action} button.`) }),
       }
@@ -2672,6 +2699,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   // getScreenState: the browser's newest after-action report from this turn, else the screen it sent
   // with the message. Both come from the browser itself; nothing here infers the page.
   const turnStartedAt = Date.now();
+  const pageActionsNow: string[] = Array.isArray(req.body?.pageActions)
+    ? req.body.pageActions.slice(0, 20).map((a: unknown) => String(a ?? "").replace(/\s+/g, " ").trim().slice(0, 50)).filter(Boolean)
+    : [];
   const screenState = () => {
     const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
     if (ack?.screen && ack.at >= turnStartedAt) return { ok: true, source: "after_last_action", ...ack.screen };
@@ -2683,6 +2713,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       dialog: screenContext?.openDialog || req.body?.openDialog || null,
       openForm: formContext?.openForm || null,
       fields: Array.isArray(formContext?.fields) ? formContext.fields.slice(0, 60) : [],
+      // The Import / Export / Print / Email buttons this page shows: "import" means this page's.
+      actions: pageActionsNow,
       screen: screenContext || null,
     };
   };
@@ -3020,6 +3052,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             userText: String(latestUserText),
             formOpen: Boolean(formContext?.openForm),
             lastAssistant: questionBeforeLatestUser(messages),
+            currentPath: String(currentPath || ""),
+            pageActions: pageActionsNow,
           });
           let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText)), requestId, pending);
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
@@ -3320,7 +3354,9 @@ function sanitizePageActionDetail(raw: unknown): Record<string, unknown> | undef
   return {
     clicked: list(r.clicked, 4) || [],
     ...(list(r.available, 25) ? { available: list(r.available, 25) } : {}),
-    note: String(r.note || "").slice(0, 240),
+    ...(list(r.choices, 8) ? { choices: list(r.choices, 8) } : {}),
+    ...(r.result ? { result: String(r.result).slice(0, 400) } : {}),
+    note: String(r.note || "").slice(0, 400),
   };
 }
 

@@ -61,8 +61,32 @@ export const FILE_WINDOW_HINT = "For security, your browser only lets you choose
 export function noteFileWindow(owner: string, now = Date.now()): void { fileWindows.set(owner, now); }
 export function clearFileWindow(owner: string): void { fileWindows.delete(owner); }
 
-/** A button whose click opens a file window ("Upload Statement", "Import", "Browse…"). */
-export function opensFileWindow(label: string): boolean { return FILE_BUTTON_RE.test(String(label || "")); }
+/** The button that adds rows already staged in an import window ("Import (3)", "Confirm Import"). */
+const CONFIRM_IMPORT_LABEL = /^(?:confirm(?:\s+(?:import|&\s*import|and\s+import))?|(?:start|run|complete|finish)\s+import|import\s*\(\s*\d+\s*\)|import\s+\d+(?:\s+\w+)?|import\s+(?:all|selected|now|rows|records|items|data|them)(?:\s*\(\s*\d+\s*\))?)$/i;
+export function isConfirmImportLabel(label: string): boolean {
+  const l = String(label || "").replace(/\s+/g, " ").trim();
+  return CONFIRM_IMPORT_LABEL.test(l) && !/\b(?:from|template|sample)\b/i.test(l);
+}
+
+/** A button whose click opens a file window ("Upload Statement", "Import", "Browse…"); not "Import (3)". */
+export function opensFileWindow(label: string): boolean {
+  return FILE_BUTTON_RE.test(String(label || "")) && !isConfirmImportLabel(label);
+}
+
+/**
+ * "click Import", "import them", "confirm import", "yes import", "add them": the user wants the rows
+ * already staged in the open import window added, not a new import (or a file window) started.
+ */
+const CONFIRM_IMPORT_WORDS = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|now|then|please|go ahead(?: and)?|and)[,.!\s]+)*(?:(?:click|press|hit|tap|select)\s+(?:on\s+)?(?:the\s+)?import(?:\s*\(?\d+\)?)?(?:\s+button)?|confirm(?:\s+the)?\s+import|import\s+(?:them|those|these|it|all(?:\s+of\s+them)?|the\s+(?:rows|records|data|employees|items|sample|staged\s+rows))|(?:add|save)\s+(?:them|those|these|all(?:\s+of\s+them)?|the\s+rows)|finish\s+(?:the\s+)?import|complete\s+(?:the\s+)?import|go\s+ahead\s+(?:and\s+|with\s+(?:the\s+)?)?import)(?:\s+(?:now|please|them))*[.!]*$/i;
+export function isConfirmImportText(text: string): boolean {
+  return CONFIRM_IMPORT_WORDS.test(String(text || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim());
+}
+
+/** The open screen shows an import window with rows ready (its buttons include "Import (3)"). */
+export function screenHasStagedImport(screen: { dialog?: string | null; actions?: string[]; buttons?: string[] } | null | undefined): boolean {
+  if (!screen?.dialog) return false;
+  return [...(screen.actions || []), ...(screen.buttons || [])].some(isConfirmImportLabel);
+}
 
 /** "open" / "select it" within two minutes of a file window opening for this user. */
 export function isFileWindowFollowUp(owner: string, userText: string, now = Date.now()): boolean {

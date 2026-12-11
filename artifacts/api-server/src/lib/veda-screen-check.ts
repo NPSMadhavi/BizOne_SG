@@ -27,6 +27,8 @@ export type ScreenInfo = {
   metrics?: { label: string; value: string }[];
   /** The browser sent this while the page was still loading its data. */
   loading?: boolean;
+  /** The Import / Export / Print / Email buttons the page or its open window shows. */
+  actions?: string[];
 };
 
 /** The browser's verdict on a save (po-app veda-save-check). */
@@ -147,6 +149,9 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
     ...(sanitizeSaveCheck(r.saveCheck) ? { saveCheck: sanitizeSaveCheck(r.saveCheck) } : {}),
     ...(sanitizeMetrics(r.metrics) ? { metrics: sanitizeMetrics(r.metrics) } : {}),
     ...(r.loading === true ? { loading: true } : {}),
+    ...(Array.isArray(r.actions) && r.actions.length
+      ? { actions: r.actions.slice(0, 20).map((b) => clip(b, 50)).filter(Boolean) }
+      : {}),
   };
 }
 

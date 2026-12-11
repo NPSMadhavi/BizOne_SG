@@ -7,6 +7,7 @@ import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
 import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
+import { standbyRepair } from "@/lib/veda-standby-repair";
 import {
   BARGE_HOLD_MAX_MS,
   isSilentReply,
@@ -33,6 +34,8 @@ export type VoiceRuntimeCallbacks = {
   onError?: (code: string, message: string) => void;
   onNeedUnlock?: (needed: boolean) => void;
   matchWake?: (raw: string) => { hit: boolean; followOn?: string };
+  /** The panel is running a turn: THINKING is real then (the standby supervisor leaves it alone). */
+  isTurnBusy?: () => boolean;
 };
 
 const ECHO_TAIL_MS = ECHO_TAIL_MS_SHARED;
@@ -41,6 +44,7 @@ const BASE = typeof import.meta !== "undefined"
   : "";
 
 let _phase: MicPhase = "IDLE";
+let _phaseAt = Date.now();
 /** When the user's voice was last heard (partial or final words, echo excluded). */
 let _lastHeardAt = 0;
 export function lastHeardSpeechAt(): number {
@@ -138,6 +142,7 @@ function setPhase(next: MicPhase, detail?: string) {
   if (_phase === next && !detail) return;
   const prev = _phase;
   _phase = next;
+  if (prev !== next) _phaseAt = Date.now();
   voiceTimelineMark("mic_phase", { from: prev, to: next, detail: detail || null, session: _sessionActive });
   _callbacks.onPhase?.(next, detail);
 }
@@ -1204,6 +1209,7 @@ function ensureRecognition() {
 let _micHeld = false;
 /** A reply-long "talk over Veda" listener owns the mic; don't start the background recogniser. */
 let _bargeListenerActive = false;
+let _bargeAt = 0;
 
 /**
  * Chrome runs one SpeechRecognition at a time. While Veda reads a reply, the panel keeps one
@@ -1213,6 +1219,7 @@ let _bargeListenerActive = false;
 export function setBargeListenerActive(on: boolean): void {
   if (on === _bargeListenerActive) return;
   _bargeListenerActive = on;
+  _bargeAt = Date.now();
   if (on) {
     if (_restartTimer) { clearTimeout(_restartTimer); _restartTimer = null; }
     killRec("barge_listener");
@@ -1248,15 +1255,67 @@ export function configureVoiceRuntime(cb: VoiceRuntimeCallbacks, lang?: string) 
   if (lang) _lang = lang;
 }
 
+// ── Standby supervisor ──────────────────────────────────────────────────────────────────────
+// Every 2 s while the runtime is on: undo a stuck THINKING / SPEAKING / "talk over her" state and
+// restart a recogniser that should be running, so her name always wakes her (veda-standby-repair).
+let _supervisor: ReturnType<typeof setInterval> | null = null;
+
+function superviseStandby(): void {
+  const now = Date.now();
+  const action = standbyRepair({
+    phase: _phase,
+    phaseForMs: now - _phaseAt,
+    recDesired: _recDesired,
+    recRunning: Boolean(_rec),
+    restartPending: Boolean(_restartTimer),
+    micHeld: _micHeld,
+    bargeListenerActive: _bargeListenerActive,
+    bargeForMs: _bargeListenerActive ? now - _bargeAt : 0,
+    speechBusy: speechBusy(),
+    micBlocked: micBlocked(),
+    turnBusy: Boolean(_callbacks.isTurnBusy?.()),
+  });
+  if (action === "none") return;
+  voiceTimelineMark("standby_repair", { action, phase: _phase, forMs: now - _phaseAt });
+  if (action === "release_speaking") {
+    if (!releaseSpeaking("standby_repair")) {
+      setSpeakingFlag(false);
+      _recDesired = true;
+      setPhase(_sessionActive ? "LISTENING" : "IDLE", "standby_repair");
+      ensureRecognition();
+    }
+  } else if (action === "release_barge") {
+    setBargeListenerActive(false);
+  } else if (action === "release_thinking") {
+    _recDesired = true;
+    setPhase(_sessionActive ? "LISTENING" : "IDLE", "standby_repair");
+    ensureRecognition();
+  } else if (action === "restart_recognition") {
+    ensureRecognition();
+  }
+}
+
+function startStandbySupervisor(): void {
+  if (_supervisor || typeof window === "undefined") return;
+  _supervisor = setInterval(superviseStandby, 2000);
+}
+
+function stopStandbySupervisor(): void {
+  if (_supervisor) clearInterval(_supervisor);
+  _supervisor = null;
+}
+
 /** Start single mic owner in IDLE (wake) or keep session listening. */
 export function startVoiceRuntime(opts?: { session?: boolean }) {
   _recDesired = true;
   _sessionActive = Boolean(opts?.session);
   setPhase(_sessionActive ? "LISTENING" : "IDLE", "start");
+  startStandbySupervisor();
   ensureRecognition();
 }
 
 export function stopVoiceRuntime() {
+  stopStandbySupervisor();
   _sessionActive = false;
   _recDesired = false;
   _resumeRecAfterSpeak = false;
@@ -1289,7 +1348,10 @@ export function enterListening(session = true) {
 export function endSessionToIdle() {
   _sessionActive = false;
   _recDesired = true;
-  setPhase("IDLE");
+  // Back on standby: any "talk over her" listener of the finished turn is over too.
+  if (_bargeListenerActive && !speechBusy()) setBargeListenerActive(false);
+  setPhase("IDLE", "end_session");
+  startStandbySupervisor();
   ensureRecognition();
 }
 

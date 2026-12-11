@@ -54,7 +54,7 @@ const dull = vadConfigForSensitivity(0.5);
 assert.ok(dull.onsetRms > DEFAULT_VAD.onsetRms);
 for (const s of [0.4, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5]) {
   const cfg = vadConfigForSensitivity(s);
-  assert.ok(cfg.onsetRms >= 0.008);
+  assert.ok(cfg.onsetRms >= 0.005);
   assert.ok(cfg.onsetHoldMs >= 50);
 }
 

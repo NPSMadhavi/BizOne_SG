@@ -122,16 +122,25 @@ function toRate16k(x: Float32Array, rate: number): Float32Array {
   return out;
 }
 
-/** RMS of the loudest 20% of 50 ms blocks — how loud the person spoke, ignoring pauses. */
-function speechLevel(x: Float32Array): number {
-  const block = 800;
+/**
+ * How loud the person spoke, ignoring pauses: RMS of the loudest 50 ms blocks, about half a
+ * second of them (at most a fifth of the clip). The ring holds 8 s; its loudest fifth (1.6 s) was
+ * mostly silence around a short command, so normal speech measured as "silent" and only a raised
+ * voice got through the Voice Match check.
+ */
+export function speechLevel(x: Float32Array, rate = 16000): number {
+  const block = Math.max(1, Math.floor(rate * 0.05));
   const levels: number[] = [];
   for (let i = 0; i + block <= x.length; i += block) levels.push(sampleRms(x.subarray(i, i + block)));
   if (!levels.length) return sampleRms(x);
   levels.sort((a, b) => b - a);
-  const top = levels.slice(0, Math.max(1, Math.floor(levels.length * 0.2)));
+  const take = Math.max(1, Math.min(10, Math.floor(levels.length * 0.2)));
+  const top = levels.slice(0, take);
   return top.reduce((a, b) => a + b, 0) / top.length;
 }
+
+/** Below this the buffer holds no speech worth checking. Normal speech is ~0.01 and up. */
+export const MIN_SPEECH_LEVEL = 0.0015;
 
 let ringChunks: Float32Array[] = [];
 let ringSamples = 0;
@@ -207,7 +216,7 @@ export function voicedPart(clip: Float32Array, rate = 16000, maxSeconds = 4, min
   const levels = Array.from({ length: n }, (_, i) => sampleRms(clip.subarray(i * block, (i + 1) * block)));
   const top = [...levels].sort((a, b) => b - a).slice(0, Math.max(1, Math.floor(n * 0.2)));
   const loud = top.reduce((a, b) => a + b, 0) / top.length;
-  const threshold = Math.max(0.003, loud * 0.25);
+  const threshold = Math.max(MIN_SPEECH_LEVEL, loud * 0.25);
   const keep = levels.map((l) => l >= threshold);
   // Pad each spoken stretch by 3 blocks (150 ms) so word edges are not cut.
   const padded = keep.map((_, i) => keep.slice(Math.max(0, i - 3), i + 4).some(Boolean));
@@ -232,7 +241,7 @@ export function recentWavBase64(seconds = 2.4): string | null {
   }
   const all = toRate16k(samples, ringRate);
   // Softer than the enrolment check: a quietly spoken command must still be checked.
-  if (speechLevel(all) < 0.003) return null;
+  if (speechLevel(all) < MIN_SPEECH_LEVEL) return null;
   // The speech in the whole buffer (up to `seconds` of it), not the last seconds of silence.
   return encodeWavBase64(voicedPart(all, 16000, Math.max(seconds, 1.5)), 16000);
 }

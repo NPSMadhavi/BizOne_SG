@@ -8,10 +8,13 @@ const STEP_LABELS: Record<string, string> = {
   getScreenState: "Checking screen",
   assertVisible: "Checking the page",
   scrollPage: "Scrolling",
-  pageAction: "Working on the page",
+  pageAction: "Using the page's Import / Export",
   importFile: "Opening file picker",
   openFilePicker: "Opening file picker",
-  clickUiControl: "Clicking",
+  clickUiControl: "Clicking a button",
+  clickControl: "Clicking a button",
+  openForm: "Opening form",
+  openOrganization: "Opening organization",
   navigateTo: "Opening page",
   fillCurrentForm: "Filling in the form",
   submitCurrentForm: "Saving",
@@ -63,10 +66,31 @@ export function toolStepLabel(tool: string, known: Record<string, string> = {}):
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** The one live line while she works: the latest step, e.g. "Checking screen…". */
-export function liveStepStatus(tools: string[] | undefined, known: Record<string, string> = {}): string {
-  const last = tools?.length ? tools[tools.length - 1] : "";
-  return `${last ? toolStepLabel(last, known) : "Working"}…`;
+/** One step's line: the server's specific wording when it sent one, else the tool's own. */
+export function stepText(tool: string, label: string | undefined, known: Record<string, string> = {}): string {
+  const specific = String(label || "").replace(/\s+/g, " ").trim();
+  return specific || toolStepLabel(tool, known);
+}
+
+/** The one live line while she works: the latest step, e.g. 'Clicking "Import"…'. */
+export function liveStepStatus(tools: string[] | undefined, known: Record<string, string> = {}, labels?: string[]): string {
+  const i = tools?.length ? tools.length - 1 : -1;
+  return `${i >= 0 ? stepText(tools![i], labels?.[i], known) : "Working"}…`;
+}
+
+/**
+ * The expanded "Completed N steps" list: each step's line, with identical lines in a row shown once
+ * and counted ("Reading the screen (×3)") instead of stacked.
+ */
+export function groupedSteps(tools: string[], labels: string[] | undefined, known: Record<string, string> = {}): Array<{ text: string; tool: string; count: number }> {
+  const out: Array<{ base: string; tool: string; count: number }> = [];
+  tools.forEach((tool, i) => {
+    const base = stepText(tool, labels?.[i], known);
+    const last = out[out.length - 1];
+    if (last && last.base === base) last.count++;
+    else out.push({ base, tool, count: 1 });
+  });
+  return out.map(({ base, tool, count }) => ({ text: count > 1 ? `${base} (×${count})` : base, tool, count }));
 }
 
 /** "Completed 1 step" / "Completed 6 steps". */

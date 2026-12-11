@@ -49,8 +49,11 @@ export type VadConfig = {
   maxMs: number;
 };
 
+/** Normal conversational speech at a laptop mic (with auto gain) starts around 0.01 RMS. */
+export const MIN_ONSET_RMS = 0.005;
 export const DEFAULT_VAD: VadConfig = {
-  onsetRms: 0.018,
+  // Was 0.018: only a raised voice started recording, so a normally spoken "Veda" was missed.
+  onsetRms: 0.010,
   onsetHoldMs: 90,
   echoGuardMs: 450,
   silenceMs: 900,
@@ -71,7 +74,7 @@ export function readVadSensitivity(): number {
 export function vadConfigForSensitivity(mult = readVadSensitivity()): VadConfig {
   return {
     ...DEFAULT_VAD,
-    onsetRms: Math.max(0.008, DEFAULT_VAD.onsetRms / mult),
+    onsetRms: Math.max(MIN_ONSET_RMS, DEFAULT_VAD.onsetRms / mult),
     onsetHoldMs: Math.max(50, Math.round(DEFAULT_VAD.onsetHoldMs / Math.sqrt(mult))),
   };
 }

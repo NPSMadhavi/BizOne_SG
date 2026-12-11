@@ -3,6 +3,7 @@
  * an open dialog, and whether an editable form is showing. Sent to the server so a UI action is
  * reported as done only when the screen shows it. No page-specific code: plain DOM.
  */
+import { visiblePageActions } from "./veda-page-action";
 
 export type ScreenReport = {
   path: string;
@@ -17,6 +18,8 @@ export type ScreenReport = {
   metrics?: { label: string; value: string }[];
   /** Still loading when the report was sent (spinner, skeleton or data request still open). */
   loading?: boolean;
+  /** The Import / Export / Print / Email buttons the page or its open window shows. */
+  actions?: string[];
 };
 
 /**
@@ -154,6 +157,7 @@ export function describeScreen(): ScreenReport {
     fieldLabels: fields.slice(0, 8).map(labelFor).filter(Boolean),
     fieldErrors: visibleFieldErrors(root),
     ...(() => { const m = visibleMetrics(root); return m.length ? { metrics: m } : {}; })(),
+    ...(() => { const a = visiblePageActions(); return a.length ? { actions: a } : {}; })(),
   };
 }
 

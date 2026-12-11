@@ -558,11 +558,12 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "pageAction",
-      description: "Use the current page's own Export, Import or Print feature: 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. Presses the page's button (and the format, when a menu offers several). Import opens the page's import window; the person then picks the file themselves. With source 'sample' ('import sample employees', 'use the sample CSV') the page's built-in sample file is loaded into the import preview instead, with no file window (the Employees page has one); then press 'Import (N)' with clickUiControl to add the rows. If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
+      description: "Use the CURRENT page's own Export, Import or Print feature, on any page (lists, Item Master, Multi Price Level, Bank Reconciliation, Employees, Fixed Assets, Payroll, and the Import buttons on invoice / quotation / order / note forms): 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. \"Import\" or \"export\" without another page named means this page: check getScreenState's actions first and do not open another page. Presses the page's button (and the format, when a menu offers several). When the page has several Import buttons ('Import Customer PO', 'Import from PDF/Excel') give label, else the result lists them so you can ask which. confirm_import: when an import window already shows rows ready, presses its 'Import (N)' / 'Confirm Import' button and reports what the screen showed ('click Import', 'import them', 'confirm import'). Import opens the page's import window; the person then picks the file themselves. With source 'sample' ('import sample employees', 'use the sample CSV') the page's built-in sample file is loaded into the import preview instead, with no file window (the Employees page has one); then pageAction confirm_import adds the rows (ask first unless save access is on). If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["export", "import", "print"] },
+          action: { type: "string", enum: ["export", "import", "print", "confirm_import"] },
+          label: { type: "string", description: "Which button when the page has several, as the user named it, e.g. 'Import from PO', 'Customer PO', 'Excel / PDF'." },
           format: { type: "string", enum: ["excel", "csv", "pdf"], description: "For export: the file type asked for, if any." },
           source: { type: "string", enum: ["file", "sample"], description: "For import: \"sample\" loads the page's built-in sample file (when the user asks for sample / demo / test data); otherwise the person picks a file." },
           summary: { type: "string", description: "Optional one-line summary, e.g. 'Exporting stock items to Excel'" },
@@ -1049,7 +1050,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "sendDocumentEmail",
-      description: "Email a document PDF (invoice, quotation, PO, DO, credit note or debit note) to one or more addresses. Give the id, or the document number (e.g. CN2) if you do not know the id. This triggers a real browser-side PDF generate + SMTP send, then marks the document as sent. Recipients are required. After calling, tell the user you are sending the email now and they should see Sent / Sent To update shortly. Do NOT claim delivery succeeded unless the tool result includes triggered:true — and even then say you have started sending, not that the inbox already received it.",
+      description: "Email a document PDF (invoice, quotation, PO, DO, credit note or debit note) to one or more addresses. Give the id, or the document number (e.g. CN2) if you do not know the id. On a document's own page (/invoices/12) 'send email' / 'email this' means that document: docType and id may be left out and are taken from the page. This triggers a real browser-side PDF generate + SMTP send, then marks the document as sent. Recipients are required. After calling, tell the user you are sending the email now and they should see Sent / Sent To update shortly. Do NOT claim delivery succeeded unless the tool result includes triggered:true — and even then say you have started sending, not that the inbox already received it.",
       parameters: {
         type: "object",
         properties: {
@@ -1058,7 +1059,7 @@ export const AGENT_TOOLS = [
           docNumber: { type: "string", description: "Document number e.g. PO26 or INV-0042" },
           recipients: { type: "array", items: { type: "string" }, description: "Email addresses to send to" },
         },
-        required: ["docType", "recipients"],
+        required: ["recipients"],
       },
     },
   },
