@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, pool, accountsTable, journalEntriesTable, journalLinesTable, companiesTable, invoicesTable, vendorInvoicesTable, vendorsTable, settingsTable, invoicePaymentsTable, vendorPaymentsTable, customerDepositsTable, expensesTable, incomeRecordsTable } from "@workspace/db";
+import { db, pool, accountsTable, journalEntriesTable, journalLinesTable, companiesTable, invoicesTable, vendorInvoicesTable, vendorsTable, settingsTable, invoicePaymentsTable, vendorPaymentsTable, customerDepositsTable, expensesTable, incomeRecordsTable, customersTable } from "@workspace/db";
 import { eq, and, desc, sql, asc, inArray } from "drizzle-orm";
 import { logAudit } from "../lib/audit.js";
 import { DEFAULT_ACCOUNTS, ensureAccountsSeeded, ensureNamedAccount } from "../lib/accounts-seed.js";
@@ -1386,37 +1386,218 @@ router.get("/customer-statement", async (req, res): Promise<void> => {
     return;
   }
 
+  const stripHtml = (value: string) =>
+    value.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+
   const invRows = await db.select({
-    id: invoicesTable.id, invNumber: invoicesTable.invNumber,
-    issueDate: invoicesTable.issueDate, totalAmount: invoicesTable.totalAmount,
-    status: invoicesTable.status, paymentTerms: invoicesTable.paymentTerms,
+    id: invoicesTable.id,
+    invNumber: invoicesTable.invNumber,
+    issueDate: invoicesTable.issueDate,
+    totalAmount: invoicesTable.totalAmount,
+    status: invoicesTable.status,
+    paymentTerms: invoicesTable.paymentTerms,
+    notes: invoicesTable.notes,
+    customerNote: invoicesTable.customerNote,
+    items: invoicesTable.items,
+    customerAddress: invoicesTable.customerAddress,
+    customerContact: invoicesTable.customerContact,
   })
     .from(invoicesTable)
     .where(and(
       eq(invoicesTable.companyId, companyId),
       sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`,
       sql`LOWER(${invoicesTable.customerName}) = LOWER(${customer})`,
-      ...dateFilter,
+      sql`${invoicesTable.status} NOT IN ('draft', 'void')`,
     ))
     .orderBy(asc(invoicesTable.issueDate), asc(invoicesTable.id));
 
   const paidMap = await getPaidByInvoice(invRows.map(r => r.id));
 
-  const totalBilled = invRows.reduce((s, i) => s + parseFloat(i.totalAmount ?? "0"), 0);
-  const totalPaid = invRows.reduce((s, i) => s + (paidMap[i.id] ?? 0), 0);
+  const invIds = invRows.map(r => r.id);
+  const paymentRows = invIds.length === 0
+    ? []
+    : await db.select({
+        id: invoicePaymentsTable.id,
+        invoiceId: invoicePaymentsTable.invoiceId,
+        paymentDate: invoicePaymentsTable.paymentDate,
+        amount: invoicePaymentsTable.amount,
+        reference: invoicePaymentsTable.reference,
+        notes: invoicePaymentsTable.notes,
+      })
+        .from(invoicePaymentsTable)
+        .where(inArray(invoicePaymentsTable.invoiceId, invIds))
+        .orderBy(asc(invoicePaymentsTable.paymentDate), asc(invoicePaymentsTable.id));
+
+  const inPeriod = (iso: string | null | undefined) => {
+    if (!iso) return !fromDate && !toDate;
+    if (fromDate && iso < fromDate) return false;
+    if (toDate && iso > toDate) return false;
+    return true;
+  };
+  const beforePeriod = (iso: string | null | undefined) => {
+    if (!fromDate || !iso) return false;
+    return iso < fromDate;
+  };
+
+  let previousBalance = 0;
+  for (const inv of invRows) {
+    if (beforePeriod(inv.issueDate)) previousBalance += parseFloat(inv.totalAmount ?? "0");
+  }
+  for (const pay of paymentRows) {
+    if (beforePeriod(pay.paymentDate)) previousBalance -= parseFloat(pay.amount ?? "0");
+  }
+
+  const periodInvoices = invRows.filter(inv => inPeriod(inv.issueDate));
+  const periodPayments = paymentRows.filter(pay => inPeriod(pay.paymentDate));
+
+  const invoiceDesc = (inv: (typeof invRows)[number]) => {
+    const items = Array.isArray(inv.items) ? inv.items : [];
+    const firstItem = items.find((it: any) => it && (it.description || it.partNumber));
+    const raw =
+      (firstItem?.description && stripHtml(String(firstItem.description))) ||
+      (inv.customerNote && stripHtml(String(inv.customerNote))) ||
+      (inv.notes && stripHtml(String(inv.notes))) ||
+      "";
+    const detail = raw.slice(0, 90);
+    return detail
+      ? `Invoice No: ${inv.invNumber}, for ${detail}`
+      : `Invoice No: ${inv.invNumber}`;
+  };
+
+  type LedgerLine = {
+    date: string | null;
+    invoiceNumber: string;
+    description: string;
+    charges: number;
+    credits: number;
+    sortKey: string;
+    sortSeq: number;
+  };
+
+  const ledgerRaw: LedgerLine[] = [];
+  for (const inv of periodInvoices) {
+    const amount = +parseFloat(inv.totalAmount ?? "0").toFixed(2);
+    ledgerRaw.push({
+      date: inv.issueDate,
+      invoiceNumber: inv.invNumber || "",
+      description: invoiceDesc(inv),
+      charges: amount,
+      credits: 0,
+      sortKey: inv.issueDate || "9999-99-99",
+      sortSeq: inv.id,
+    });
+  }
+  for (const pay of periodPayments) {
+    const amount = +parseFloat(pay.amount ?? "0").toFixed(2);
+    ledgerRaw.push({
+      date: pay.paymentDate,
+      invoiceNumber: "",
+      description: pay.notes?.trim() || pay.reference?.trim() || "Payment Received",
+      charges: 0,
+      credits: amount,
+      sortKey: pay.paymentDate || "9999-99-99",
+      sortSeq: 1_000_000 + pay.id,
+    });
+  }
+  ledgerRaw.sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.sortSeq - b.sortSeq);
+
+  let running = +previousBalance.toFixed(2);
+  const lines = ledgerRaw.map(row => {
+    running = +(running + row.charges - row.credits).toFixed(2);
+    return {
+      date: row.date,
+      invoiceNumber: row.invoiceNumber,
+      description: row.description,
+      charges: row.charges,
+      credits: row.credits,
+      lineTotal: running,
+    };
+  });
+
+  const newCharges = +periodInvoices.reduce((s, i) => s + parseFloat(i.totalAmount ?? "0"), 0).toFixed(2);
+  const credits = +periodPayments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0).toFixed(2);
+  const totalBalanceDue = +(previousBalance + newCharges - credits).toFixed(2);
+  const accountCurrentBalance = Math.abs(totalBalanceDue);
+
+  const [custRow] = await db.select()
+    .from(customersTable)
+    .where(and(
+      eq(customersTable.companyId, companyId),
+      sql`COALESCE(${customersTable.isDeleted}, 0) = 0`,
+      sql`LOWER(${customersTable.name}) = LOWER(${customer})`,
+    ))
+    .limit(1);
+
+  const sampleInv = periodInvoices[0] || invRows[invRows.length - 1];
+  const addressSource = (custRow?.address || sampleInv?.customerAddress || "").trim();
+  const addressLines = addressSource
+    ? (addressSource.includes("\n")
+        ? addressSource.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+        : addressSource.split(",").map(s => s.trim()).filter(Boolean))
+    : [];
+  if (custRow?.postalCode && !addressLines.some(l => l.includes(custRow.postalCode!))) {
+    addressLines.push(
+      [custRow.country || "Singapore", custRow.postalCode].filter(Boolean).join(" - "),
+    );
+  }
+
+  const customerCode = custRow
+    ? `C${String(custRow.id).padStart(4, "0")}`
+    : customer.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "CUST";
+
+  const statementDateIso = toDate || new Date().toISOString().slice(0, 10);
+  const yymm = statementDateIso.replace(/-/g, "").slice(2, 8);
+  const statementNumber = `SOA${yymm}${String(custRow?.id || 0).padStart(3, "0")}`;
+
+  const unpaidInPeriod = periodInvoices.filter(inv => {
+    const bal = parseFloat(inv.totalAmount ?? "0") - (paidMap[inv.id] ?? 0);
+    return bal > 0.005;
+  });
+  const paymentDueDate = totalBalanceDue <= 0
+    ? "Immediate"
+    : (unpaidInPeriod[0]?.paymentTerms || sampleInv?.paymentTerms || custRow?.invoiceTerms || "Immediate");
+
+  const periodEntries = periodInvoices;
+  const totalBilled = +periodEntries.reduce((s, i) => s + parseFloat(i.totalAmount ?? "0"), 0).toFixed(2);
+  const totalPaid = +periodEntries.reduce((s, i) => s + (paidMap[i.id] ?? 0), 0).toFixed(2);
 
   res.json({
-    customer, customerNames, customerSummary: [],
-    entries: invRows.map(inv => ({
-      id: inv.id, invNumber: inv.invNumber, issueDate: inv.issueDate,
+    customer,
+    customerNames,
+    customerSummary: [],
+    entries: periodEntries.map(inv => ({
+      id: inv.id,
+      invNumber: inv.invNumber,
+      issueDate: inv.issueDate,
       amount: +parseFloat(inv.totalAmount ?? "0").toFixed(2),
       paidAmount: +(paidMap[inv.id] ?? 0).toFixed(2),
       balance: +Math.max(0, parseFloat(inv.totalAmount ?? "0") - (paidMap[inv.id] ?? 0)).toFixed(2),
-      status: inv.status, paymentTerms: inv.paymentTerms,
+      status: inv.status,
+      paymentTerms: inv.paymentTerms,
     })),
-    totalBilled: +totalBilled.toFixed(2),
-    totalPaid: +totalPaid.toFixed(2),
+    totalBilled,
+    totalPaid,
     balance: +Math.max(0, totalBilled - totalPaid).toFixed(2),
+    lines,
+    statement: {
+      statementNumber,
+      statementDate: statementDateIso,
+      customerId: customerCode,
+      billTo: {
+        contact: custRow?.contactPerson || sampleInv?.customerContact || "",
+        name: customer,
+        addressLines,
+      },
+      summary: {
+        previousBalance: +previousBalance.toFixed(2),
+        credits,
+        newCharges,
+        totalBalanceDue,
+        paymentDueDate,
+      },
+      accountCurrentBalance,
+      isCredit: totalBalanceDue < -0.005,
+    },
   });
 });
 

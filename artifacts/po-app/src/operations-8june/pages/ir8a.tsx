@@ -139,9 +139,10 @@ export default function Ir8aPage() {
   const { selectedCompany } = useAuth();
   const [, setLocation] = useLocation();
   const workingYear = useWorkingYearBounds();
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  // Year of Assessment = Financial / income year + 1 (e.g. FY 2026 → YA 2027)
+  const [year, setYear] = useState(String(new Date().getFullYear() + 1));
   useEffect(() => {
-    if (workingYear.active) setYear(String(workingYear.year));
+    if (workingYear.active) setYear(String(workingYear.year + 1));
   }, [workingYear.active, workingYear.year]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -177,6 +178,7 @@ export default function Ir8aPage() {
   });
 
   const assessmentYear = Number(year);
+  const incomeYear = assessmentYear > 0 ? assessmentYear - 1 : 0;
   const visibleEmployees = useMemo(
     () => employees.filter((employee) => recordVisibleInWorkingYear(employee.joinDate || employee.createdAt, workingYear)),
     [employees, workingYear],
@@ -186,9 +188,9 @@ export default function Ir8aPage() {
       const config = payrollConfigs.find(
         (item) => Number(item.employeeId) === Number(employee.id) && item.isActive !== false,
       ) || payrollConfigs.find((item) => Number(item.employeeId) === Number(employee.id));
-      return buildIr8aLine(employee, payrollRecords, config, assessmentYear, submittedIds.includes(employee.id));
+      return buildIr8aLine(employee, payrollRecords, config, incomeYear, submittedIds.includes(employee.id));
     }),
-    [visibleEmployees, payrollRecords, payrollConfigs, assessmentYear, submittedIds],
+    [visibleEmployees, payrollRecords, payrollConfigs, incomeYear, submittedIds],
   );
   const linesRef = useRef(lines);
   linesRef.current = lines;
@@ -270,19 +272,24 @@ export default function Ir8aPage() {
         titleClassName="!text-[32px] leading-tight !text-[#1E3A8A]"
         action={
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-[#64748B]">Year of Assessment</span>
-            <Select value={year} onValueChange={setYear}>
-              <SelectTrigger className="h-10 w-[120px] rounded-xl border-2 border-[#93C5FD] bg-[#EFF6FF] px-3 text-sm font-semibold text-[#1D4ED8] shadow-[0_2px_8px_rgba(43,123,232,0.18)] hover:bg-[#DBEAFE]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {[2024, 2025, 2026, 2027, 2028].map((value) => (
-                  <SelectItem key={value} value={String(value)}>
-                    {value}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="flex flex-col items-end gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-[#64748B]">Year of Assessment</span>
+                <Select value={year} onValueChange={setYear}>
+                  <SelectTrigger className="h-10 w-[120px] rounded-xl border-2 border-[#93C5FD] bg-[#EFF6FF] px-3 text-sm font-semibold text-[#1D4ED8] shadow-[0_2px_8px_rgba(43,123,232,0.18)] hover:bg-[#DBEAFE]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[2024, 2025, 2026, 2027, 2028, 2029].map((value) => (
+                      <SelectItem key={value} value={String(value)}>
+                        {value}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <span className="text-[12px] font-medium text-[#94A3B8]">Income year (FY) {incomeYear || "—"}</span>
+            </div>
           </div>
         }
       />
