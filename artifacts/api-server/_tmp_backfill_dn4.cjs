@@ -1,7 +1,7 @@
 const { Client } = require("pg");
 (async () => {
   const c = new Client({
-    connectionString: "postgresql://postgres:Madhu2002@localhost:5432/bizone_spsynet",
+    connectionString: process.env.DATABASE_URL,
   });
   await c.connect();
   await c.query("BEGIN");

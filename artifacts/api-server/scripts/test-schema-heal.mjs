@@ -40,9 +40,11 @@ function splitSql(sql) {
   return out;
 }
 
+// The postgres password comes from PGPASSWORD; it is never written in the code.
+if (!process.env.PGPASSWORD) throw new Error("Set PGPASSWORD (local postgres password) before running this script.");
 execSync(
   `"C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe" -h localhost -U postgres -d postgres -c "DROP DATABASE IF EXISTS bizone_schema_heal_test;" -c "CREATE DATABASE bizone_schema_heal_test;"`,
-  { env: { ...process.env, PGPASSWORD: "Madhu2002" }, stdio: "inherit" },
+  { env: process.env, stdio: "inherit" },
 );
 
 const stmts = splitSql(raw)
@@ -56,7 +58,7 @@ const stmts = splitSql(raw)
   .filter((t) => t && !/^DROP\s/i.test(t) && !/^\\/i.test(t));
 
 const client = new pg.Client({
-  connectionString: "postgresql://postgres:Madhu2002@localhost:5432/bizone_schema_heal_test",
+  connectionString: `postgresql://postgres:${encodeURIComponent(process.env.PGPASSWORD)}@localhost:5432/bizone_schema_heal_test`,
 });
 await client.connect();
 let ok = 0;
