@@ -4,6 +4,13 @@ import { parseSingaporePhoneDigits } from "@/lib/singapore-phone";
 import { normalizeCurrency } from "@/lib/currencies";
 import { checkFieldValue, recordFillProblem, fillProblemsSince, type FillProblem } from "@/lib/veda-field-value";
 import { dateValueForInput, fieldValueKept, isDateFormatHint, parseDateText } from "@/lib/veda-date-value";
+import { onPayrollScreen, routeMonthAndPeriod } from "@/lib/veda-payroll-fields";
+
+/** On Create Payroll a month goes to "Month *" and a period to "Payroll Period *", whatever key it came with. */
+function routeForScreen(fields: Record<string, unknown>): Record<string, unknown> {
+  const path = typeof window !== "undefined" ? window.location?.pathname || "" : "";
+  return onPayrollScreen(path) ? routeMonthAndPeriod(fields) : fields;
+}
 
 const PENDING_KEY = "__vedaPendingFormFill";
 
@@ -177,7 +184,7 @@ function coerceValue(key: string, value: unknown): unknown {
 
 function normalizeFields(fields: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [rawKey, rawVal] of Object.entries(fields)) {
+  for (const [rawKey, rawVal] of Object.entries(routeForScreen(fields))) {
     const key = FIELD_ALIASES[rawKey] || FIELD_ALIASES[rawKey.replace(/([A-Z])/g, "_$1").toLowerCase()] || rawKey;
     // Spoken lead-ins stripped, wrong kinds refused ("John" is never written into a date field).
     const check = checkFieldValue(key, rawVal);
@@ -1277,7 +1284,7 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
   const report: DomFillReport = { filled: [], missed: [] };
   if (typeof document === "undefined" || !fields || typeof fields !== "object") return report;
   const used = new Set<HTMLElement>();
-  for (const [rawKey, given] of Object.entries(fields)) {
+  for (const [rawKey, given] of Object.entries(routeForScreen(fields))) {
     // {value: "x"} is the value x; any other object cannot go in a field: say so, never skip silently.
     const rawVal = given && typeof given === "object" && !Array.isArray(given) && "value" in (given as object)
       ? (given as { value: unknown }).value

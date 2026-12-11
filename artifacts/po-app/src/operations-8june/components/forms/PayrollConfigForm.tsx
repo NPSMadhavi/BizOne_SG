@@ -1834,8 +1834,14 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                   <FormLabel className={formLabelClass}>Month *</FormLabel>
                   <Popover open={monthMenuOpen} onOpenChange={setMonthMenuOpen}>
                     <PopoverTrigger asChild>
+                      {/* A dropdown to the assistant too: "Month", with the months below as its options
+                          (never confused with Payroll Period: Monthly / Bi-weekly / Weekly). */}
                       <button
                         type="button"
+                        role="combobox"
+                        aria-label="Month"
+                        aria-required="true"
+                        data-placeholder={selectedPayrollMonth == null ? "" : undefined}
                         className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus:outline-none focus:border-[#2563EB] focus-visible:border-[#2563EB] focus-visible:ring-1 focus-visible:ring-[#2563EB] focus-visible:ring-offset-0 data-[state=open]:border-[#2563EB] data-[state=open]:ring-1 data-[state=open]:ring-[#2563EB]"
                       >
                         <span className={selectedPayrollMonth == null ? "text-muted-foreground" : "text-[#111827]"}>
@@ -1857,6 +1863,10 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
                             <button
                               key={`${month.year}-${month.month}`}
                               type="button"
+                              role="option"
+                              value={month.label}
+                              aria-selected={selected}
+                              aria-disabled={!month.enabled || locked}
                               disabled={!month.enabled || locked}
                               className={cn(
                                 "relative rounded-md border px-2 py-2 text-center text-xs text-[#111827]",

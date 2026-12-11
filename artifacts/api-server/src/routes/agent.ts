@@ -107,6 +107,7 @@ import { resolveEmailArgs } from "../lib/veda-email-target.js";
 import { stepLabelFor } from "../lib/veda-step-label.js";
 import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, honestReply, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
+import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
 import { bareNavigationTarget, instantReply, navigationTurnMessage, pageLabelForPath, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
@@ -2904,7 +2905,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         }
         // Saves that run without the approval question this turn: save access, or the message
         // itself says to save / create / post ("create organization Prem Sai and save it").
-        const turnApproves = turnPreApproval(owner, String(latestUserText));
+        // "no, save it" / "don't add, save it": the save itself is what was asked, so it runs unasked.
+        const turnApproves = turnPreApproval(owner, declinesOfferAndSaves(String(latestUserText)) ? "save it" : String(latestUserText));
         // "yes" to Veda's own "Shall I send INV13, QT13, PO30 and DO10 …?": that is the approval. If the
         // engine asks it again this turn, the yes answers it (every item at once) instead of the user.
         // The items that question named (kept in the session too, in case the chat history lost it).
@@ -3075,7 +3077,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             currentPath: String(currentPath || ""),
             pageActions: pageActionsNow,
           });
-          let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText)), requestId, pending);
+          // "Do you want to add a new earning?" → "no save it this one": the no answers the offer, the
+          // rest says to save. A fresh request that saves the open form, not a "no" to the waiting question.
+          const declineSave = !navTarget && !aboutLastAction && !formQuestion && declinesOfferAndSaves(String(latestUserText));
+          const firstMessage = declineSave
+            ? declineAndSaveMessage(String(latestUserText), questionBeforeLatestUser(messages))
+            : formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText));
+          let outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
             outcome = await drive(checkFormFirstMessage(String(latestUserText)), `${requestId}-form`, null);
@@ -3108,6 +3116,20 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           if (shouldSaveInsteadOfAsking(outcome, hasSaveAccess(owner))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] asked to save with save access on; saving");
             outcome = await drive(saveNowMessage(String(latestUserText)), `${requestId}-save`, null);
+          }
+          // "Mobile Allowance is required" / "Basic Salary is blank" while the live form shows it optional
+          // or filled: send the model back once with what the form really shows.
+          {
+            const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
+            const herePath = String(currentPath || "").split("?")[0];
+            const fresh = ack?.screen?.fields && Date.now() - ack.at < 5 * 60_000
+              && (ack.at >= turnStartedAt || !herePath || !ack.screen.path || ack.screen.path === herePath);
+            const claims = fresh && (outcome.kind === "answer" || outcome.status === "awaiting_input")
+              ? falseFieldClaims(outcome.text, ack!.screen!.fields) : [];
+            if (claims.length) {
+              req.log?.warn?.({ requestId, claims }, "[veda-brain] reply contradicts the live form; correcting");
+              outcome = await drive(fieldTruthMessage(String(latestUserText), claims), `${requestId}-truth`, null);
+            }
           }
           saveStopReason(req.session, stopReasonFor(String(latestUserText), String(outcome.status || ""), stepResults));
           const asking = outcome.kind === "ask";
