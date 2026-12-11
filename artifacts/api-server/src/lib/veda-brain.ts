@@ -175,7 +175,17 @@ export function activeBrainTurns(now = Date.now()): number {
  * start a new one; execute every tool the engine asks for; stop when the run
  * finishes or needs the user.
  */
-export async function driveBrainTurn(input: {
+export async function driveBrainTurn(input: DriveInput): Promise<BrainOutcome> {
+  try {
+    return await driveBrainTurnInner(input);
+  } catch (e) {
+    // Cancelled mid-call (the user talked over her or left): stop quietly, never fall back.
+    if (input.signal?.aborted && !(e instanceof BrainTurnSuperseded)) throw new BrainTurnSuperseded();
+    throw e;
+  }
+}
+
+type DriveInput = {
   owner: string;
   message: string;
   pending: PendingBrainRun | null;
@@ -191,9 +201,18 @@ export async function driveBrainTurn(input: {
   autoApprove?: (toolNames: string[]) => boolean;
   /** False once a newer turn took over: then no tool runs and the engine is asked for nothing more. */
   isCurrent?: () => boolean;
-}): Promise<BrainOutcome> {
-  const cont = input.continueRun ?? continueAgentRun;
+  /**
+   * Aborted when the browser cancels the request (barge-in) or leaves: the engine call in flight is
+   * closed at once (its model stops generating) and no further tool runs.
+   */
+  signal?: AbortSignal;
+};
+
+async function driveBrainTurnInner(input: DriveInput): Promise<BrainOutcome> {
+  const baseCont = input.continueRun ?? continueAgentRun;
+  const cont: ContinueFn = (runId, params) => baseCont(runId, { ...params, ...(input.signal ? { signal: input.signal } : {}) });
   const stillMine = () => {
+    if (input.signal?.aborted) throw new BrainTurnSuperseded();
     if (input.isCurrent && !input.isCurrent()) throw new BrainTurnSuperseded();
   };
   let view: AgentRunView;

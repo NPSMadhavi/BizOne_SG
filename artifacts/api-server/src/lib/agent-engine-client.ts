@@ -6,7 +6,7 @@ import { getVedaRuntimeConfig } from "./veda-config.js";
 
 export class AgentEngineError extends Error {
   status?: number;
-  code: "config" | "auth" | "rate_limit" | "timeout" | "empty" | "http" | "network";
+  code: "config" | "auth" | "rate_limit" | "timeout" | "empty" | "http" | "network" | "cancelled";
 
   constructor(
     message: string,
@@ -66,14 +66,21 @@ export class AgentRunConflict extends Error {
   }
 }
 
-async function enginePost(path: string, body: unknown, timeoutMs?: number): Promise<AgentRunView> {
+/**
+ * signal: the user's request was cancelled (they talked over her, or the browser left). The HTTP
+ * call to the engine is closed at once, so the engine can stop its model instead of generating on.
+ */
+async function enginePost(path: string, body: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<AgentRunView> {
   const baseUrl = (process.env.AGENT_ENGINE_URL || "").trim().replace(/\/$/, "");
   const apiKey = (process.env.AGENT_ENGINE_API_KEY || "").trim();
   if (!baseUrl || !apiKey) {
     throw new AgentEngineError("AGENT_ENGINE_URL or AGENT_ENGINE_API_KEY is not configured", "config");
   }
+  if (signal?.aborted) throw new AgentEngineError("Agent Engine request cancelled by the user", "cancelled");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs ?? defaultTimeoutMs());
+  const onCancel = () => controller.abort();
+  signal?.addEventListener("abort", onCancel, { once: true });
   try {
     let res: Response;
     try {
@@ -84,6 +91,7 @@ async function enginePost(path: string, body: unknown, timeoutMs?: number): Prom
         signal: controller.signal,
       });
     } catch (e: any) {
+      if (signal?.aborted) throw new AgentEngineError("Agent Engine request cancelled by the user", "cancelled");
       if (e?.name === "AbortError") throw new AgentEngineError("Agent Engine request timed out", "timeout");
       throw new AgentEngineError(`Agent Engine network error: ${String(e?.message || e).slice(0, 160)}`, "network");
     }
@@ -98,6 +106,7 @@ async function enginePost(path: string, body: unknown, timeoutMs?: number): Prom
     return view;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onCancel);
   }
 }
 
@@ -116,6 +125,7 @@ export function createAgentRun(params: {
   /** The company's own name for its assistant (Settings > AI Assistant). */
   agentName?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<AgentRunView> {
   return enginePost("/api/v2/agent/runs", {
     owner: params.owner,
@@ -128,7 +138,7 @@ export function createAgentRun(params: {
     ...(params.liveContext ? { live_context: params.liveContext } : {}),
     ...(params.tools ? { tools: params.tools } : {}),
     ...(params.agentName ? { agent_name: params.agentName.slice(0, 40) } : {}),
-  }, params.timeoutMs);
+  }, params.timeoutMs, params.signal);
 }
 
 export function continueAgentRun(runId: string, params: {
@@ -139,6 +149,7 @@ export function continueAgentRun(runId: string, params: {
   userInput?: string;
   requestId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<AgentRunView> {
   return enginePost(`/api/v2/agent/runs/${encodeURIComponent(runId)}/continue`, {
     owner: params.owner,
@@ -147,5 +158,5 @@ export function continueAgentRun(runId: string, params: {
     ...(params.approved !== undefined ? { approved: params.approved } : {}),
     ...(params.userInput !== undefined ? { user_input: params.userInput } : {}),
     request_id: params.requestId,
-  }, params.timeoutMs);
+  }, params.timeoutMs, params.signal);
 }

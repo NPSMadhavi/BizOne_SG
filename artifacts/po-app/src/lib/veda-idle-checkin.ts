@@ -1,7 +1,7 @@
 /**
- * What she does when the user has said nothing for a while in a conversation. The light check-in
- * ("Anything else I can help with?") is for when a task is finished. It used to fire 10 s after
- * she asked "Which employee should we use?" on Create Payroll, before the user had answered.
+ * What she does when the user has said nothing for a while in a conversation: keep listening
+ * quietly, then stand by. She never adds a check-in of her own ("Anything else I can help with?"
+ * came as a second bubble after her real reply), so only the agent's reply shows.
  * Pure, so each case is tested.
  */
 
@@ -18,18 +18,20 @@ export function awaitsAnswer(lastAssistant: string): boolean {
 /** Silent extra rounds of listening while a question or a form is still open (10 s each). */
 export const PATIENT_ROUNDS = 2;
 
-export type IdleDecision = "keep_listening" | "ask" | "standby";
+/** Silent rounds after a finished task before standing by (as long as the old check-in took). */
+export const DONE_ROUNDS = 1;
+
+export type IdleDecision = "keep_listening" | "standby";
 
 export function idleCheckIn(input: {
   lastAssistant: string;
   /** A form is open on screen (being filled in, not saved yet). */
   formOpen: boolean;
-  /** The check-in was already said in this conversation. */
-  prompted: boolean;
+  /** Unused: there is no spoken check-in any more (kept so older callers still compile). */
+  prompted?: boolean;
   /** Quiet rounds already waited through silently. */
   quietRounds: number;
 }): IdleDecision {
   const busy = awaitsAnswer(input.lastAssistant) || input.formOpen;
-  if (busy) return input.quietRounds < PATIENT_ROUNDS ? "keep_listening" : "standby";
-  return input.prompted ? "standby" : "ask";
+  return input.quietRounds < (busy ? PATIENT_ROUNDS : DONE_ROUNDS) ? "keep_listening" : "standby";
 }

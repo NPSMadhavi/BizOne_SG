@@ -118,12 +118,13 @@ assert.equal(idleCheckIn({ lastAssistant: asked, formOpen: false, prompted: fals
 assert.equal(idleCheckIn({ lastAssistant: asked, formOpen: true, prompted: false, quietRounds: PATIENT_ROUNDS }), "standby");
 // A form still open after a step (no question): no check-in either.
 assert.equal(idleCheckIn({ lastAssistant: "Filled in the basic salary.", formOpen: true, prompted: false, quietRounds: 0 }), "keep_listening");
-// Task finished: the one light check-in, then stand by.
-assert.equal(idleCheckIn({ lastAssistant: "Saved the payroll.", formOpen: false, prompted: false, quietRounds: 0 }), "ask");
-assert.equal(idleCheckIn({ lastAssistant: "Saved the payroll.", formOpen: false, prompted: true, quietRounds: 0 }), "standby");
+// Task finished: one quiet round, then stand by. Never a spoken check-in.
+assert.equal(idleCheckIn({ lastAssistant: "Saved the payroll.", formOpen: false, quietRounds: 0 }), "keep_listening");
+assert.equal(idleCheckIn({ lastAssistant: "Saved the payroll.", formOpen: false, quietRounds: 1 }), "standby");
 
-assert.match(panel, /const idle = idleCheckIn\(\{ lastAssistant: lastReply, formOpen: formOpenNow, prompted: idlePrompted, quietRounds \}\);/);
+assert.match(panel, /const idle = idleCheckIn\(\{ lastAssistant: lastReply, formOpen: formOpenNow, quietRounds \}\);/);
 assert.match(panel, /if \(idle === "keep_listening"\) \{\s*quietRounds\+\+;\s*continue;/);
-assert.match(panel, /if \(idle === "ask"\) \{[\s\S]{0,400}const ask = "Anything else I can help with\?";/);
+// No "Anything else I can help with?" bubble anywhere in the panel.
+assert.ok(!panel.includes("Anything else I can help with"), "the panel never adds the check-in bubble");
 
 console.log("veda-payroll-earnings-idle: ok");

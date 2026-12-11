@@ -22,6 +22,8 @@ export type PanelTurn = {
 /** The history text for a cut-off reply: its words so far, then the marker. */
 export function interruptedContent(content: string | undefined): string {
   const said = String(content || "").trim();
+  // Once: a reply already carrying the marker keeps it as it is.
+  if (said.includes(INTERRUPTED_TURN_MARKER)) return said;
   return !said || said === "…" || said === "..." ? INTERRUPTED_TURN_MARKER : `${said} ${INTERRUPTED_TURN_MARKER}`;
 }
 

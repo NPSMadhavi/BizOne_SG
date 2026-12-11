@@ -44,13 +44,18 @@ export const IDLE_THINKING_MS = 6000;
 export const HUNG_TURN_MS = 120_000;
 /** SPEAKING with no audio playing for this long is stuck. */
 export const STALE_SPEAKING_MS = 3000;
-/** The "talk over her" listener with nothing playing for this long is stuck. */
+/**
+ * The "talk over her" listener with nothing playing and no turn running for this long is stuck.
+ * While a turn runs it is the listener for "Thinking…" (a slower model such as gpt-oss:20b thinks
+ * well past 8 s): releasing it then let the background recogniser take the mic, and talking over
+ * her stopped working.
+ */
 export const STALE_BARGE_MS = 8000;
 
 export function standbyRepair(s: StandbyState): StandbyRepair {
   if (s.micHeld) return "none";
   if (s.phase === "SPEAKING" && !s.speechBusy && s.phaseForMs >= STALE_SPEAKING_MS) return "release_speaking";
-  if (s.bargeListenerActive && !s.speechBusy && s.bargeForMs >= STALE_BARGE_MS) return "release_barge";
+  if (s.bargeListenerActive && !s.speechBusy && !s.turnBusy && s.bargeForMs >= STALE_BARGE_MS) return "release_barge";
   if (s.phase === "THINKING") {
     if (!s.turnBusy && s.phaseForMs >= IDLE_THINKING_MS) return "release_thinking";
     if (s.phaseForMs >= HUNG_TURN_MS) return "release_thinking";

@@ -144,6 +144,7 @@ import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { joinReplyChunk } from "@/lib/veda-reply-join";
 import { wakeWhileActive } from "@/lib/veda-standby-repair";
 import { idleCheckIn } from "@/lib/veda-idle-checkin";
+import { settledConvState, settleMessage } from "@/lib/veda-status-settle";
 import {
   isGuidedCreatePath,
   sanitizeGuidedAnswer,
@@ -3001,6 +3002,22 @@ export function AgentPanel() {
   const inFlightRef = useRef(false);
   /** When the running turn started (a hung one is noticed when her name is called). */
   const inFlightSinceRef = useRef(0);
+  // Watchdog: the working bubble ("✓ Opened …" + spinner, or "Thinking…") with no turn in flight and
+  // nothing playing settles within 3 s, whatever left it on.
+  useEffect(() => {
+    if (convState !== "processing" || thinking) return;
+    const timer = window.setTimeout(() => {
+      const settled = settledConvState({
+        convState: convStateRef.current, turnBusy: inFlightRef.current,
+        speaking: isSpeakingRef.current || _isSpeakingTts, convActive: convActiveRef.current,
+      });
+      if (settled) {
+        voiceTimelineMark("status_settled", { to: settled });
+        setConvState(settled);
+      }
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [convState, thinking]);
   /** Which conversation loop is current: an older loop's cleanup must not end a newer one. */
   const loopGenRef = useRef(0);
   /** Last time the conversation loop moved (started, listened, finished a turn). */
@@ -3387,7 +3404,6 @@ export function AgentPanel() {
 
       // No command for 10 s → Veda asks once; 10 s more of silence → she says so and shuts down
       // (back to waiting for "Veda"). Any command resets this.
-      let idlePrompted = false;
       // Quiet rounds waited through without a word while her question or a form is still open.
       let quietRounds = 0;
       // "Open the." cut off before its object: held and joined with what the user says next.
@@ -3437,20 +3453,10 @@ export function AgentPanel() {
             const lastReply = [...messagesRef.current].reverse().find((m) => m.role === "assistant" && m.content)?.content || "";
             let formOpenNow = false;
             try { formOpenNow = describeScreen().formOpen; } catch { /* no screen */ }
-            const idle = idleCheckIn({ lastAssistant: lastReply, formOpen: formOpenNow, prompted: idlePrompted, quietRounds });
+            const idle = idleCheckIn({ lastAssistant: lastReply, formOpen: formOpenNow, quietRounds });
             voiceTimelineMark("idle_decision", { idle, quietRounds, formOpen: formOpenNow });
             if (idle === "keep_listening") {
               quietRounds++;
-              continue;
-            }
-            if (idle === "ask") {
-              // Once per conversation, a light check-in (not after every task, which sounded robotic).
-              idlePrompted = true;
-              voiceTimelineMark("idle_prompt");
-              const ask = "Anything else I can help with?";
-              setMessages(p => [...p, { id: `idle-${Date.now()}`, role: "assistant", content: ask, complete: true }]);
-              setConvState("speaking");
-              await speakInterruptible(ask);
               continue;
             }
             // Still quiet: stand by without a word. She keeps listening for her name (the loop
@@ -3761,10 +3767,15 @@ export function AgentPanel() {
           setConvText((prev) => (prev && prev !== "" ? prev : "Listening…"));
         }
         if (phase === "THINKING") setConvState("processing");
-        // Voice finished outside a conversation: never leave "Speaking…" up.
+        // Voice finished outside a conversation: never leave "Speaking…" up, nor the working
+        // spinner once nothing is running (THINKING → IDLE left "processing" on for good).
         if (phase === "IDLE" || phase === "LISTENING") {
           setConvState((s) => (s === "speaking" && !isSpeakingRef.current && !_isSpeakingTts
-            ? (convActiveRef.current ? "listening" : "idle") : s));
+            ? (convActiveRef.current ? "listening" : "idle")
+            : settledConvState({
+              convState: s, turnBusy: inFlightRef.current,
+              speaking: isSpeakingRef.current || _isSpeakingTts, convActive: convActiveRef.current,
+            }) || s));
         }
       },
       onWake: (followOn) => {
@@ -4425,6 +4436,13 @@ export function AgentPanel() {
       isSpeakingRef.current = false; setThinking(false); abortRef.current = null;
       // Turn complete: nothing left playing → never leave "Speaking…" up or the mic closed.
       releaseSpeakingUi("turn_complete");
+      // Ended (answered, failed or cut off): its step line and the working bubble stop spinning.
+      setMessages(p => p.map(m => settleMessage(m, aid)));
+      const settled = settledConvState({
+        convState: convStateRef.current, turnBusy: false,
+        speaking: isSpeakingNow() || _isSpeakingTts, convActive: convActiveRef.current,
+      });
+      if (settled) setConvState(settled);
     }
   }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
   runTurnRef.current = runTurn;

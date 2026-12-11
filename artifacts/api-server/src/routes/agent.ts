@@ -105,10 +105,10 @@ import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
 import { resolveEmailArgs } from "../lib/veda-email-target.js";
 import { stepLabelFor } from "../lib/veda-step-label.js";
-import { dedupeReplySentences, emptyReplyText, honestReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, honestReply, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
-import { instantReply, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
+import { bareNavigationTarget, instantReply, navigationTurnMessage, pageLabelForPath, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -2568,7 +2568,15 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   res.on("close", () => clearInterval(keepAlive));
   // The browser cancelled this turn (the user talked over her) or left: run nothing more for it.
   let clientGone = false;
-  res.on("close", () => { if (!res.writableEnded) clientGone = true; });
+  // Aborted when the browser cancels this request (the user talked over her) or leaves: the engine
+  // or gateway call in flight is closed at once, so the model on the GPU server stops generating and
+  // the next turn is not left waiting behind it.
+  const turnAbort = new AbortController();
+  res.on("close", () => {
+    if (res.writableEnded) return;
+    clientGone = true;
+    turnAbort.abort();
+  });
 
   // Page or record the answer is about; the panel opens it in voice mode and offers a button in typed chat.
   let show: ShowTarget | null = null;
@@ -2642,7 +2650,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const safeArgs = (tc: GatewayToolCall) => {
     try { return JSON.parse(tc.function.arguments || "{}"); } catch { return {}; }
   };
+  // "open payroll": the page name when the whole message is a plain move to a page, else "".
+  const navTarget = bareNavigationTarget(question, [assistantName, ...(assistantConfig.aliases || [])]);
+  // "why did you open …": a question about her last action. Answered from the conversation; no
+  // tool that acts runs, and the honesty check does not turn "I opened…" into "I didn't do that".
+  const aboutLastAction = !navTarget && asksAboutLastAction(question);
+  const previousRequest = (() => {
+    const users = messages.filter((m: any) => m?.role === "user");
+    return users.length > 1 ? String(users[users.length - 2]?.content ?? "") : "";
+  })();
+  const blockedOnQuestion = (name: string) => aboutLastAction && !READ_ONLY_TOOL_NAMES.has(name) && !isMemoryTool(name);
+  // The page a navigateTo opened this turn (for "Opening <page>." instead of an instruction).
+  let navigatedPath = "";
+  const openedPageLabel = () => (navigatedPath ? pageLabelForPath(navigatedPath, pageCatalog) : null);
   const noteTool = (name: string, args: any, result: any) => {
+    if (name === "navigateTo" && toolSucceeded(result)) navigatedPath = String(result?.path || args?.path || "");
     const target = showForTool(name, args, result);
     if (target === "moved") screenMoved = true;
     else if (target) show = target;
@@ -2859,7 +2881,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     if (ok && !READ_ONLY_TOOL_NAMES.has(name) && !isMemoryTool(name)) fallbackChanged.screen = true;
     if (ok && !isReadOnlyTool(name) && !isMemoryTool(name)) fallbackChanged.stored = true;
   };
-  const fallbackReply = (text: string) => honestReply(text, fallbackChanged, brainMessage("notChanged"));
+  const fallbackReply = (text: string) => (aboutLastAction
+    ? (String(text || "").trim() || lastActionFallback(previousRequest))
+    : honestReply(text, fallbackChanged, brainMessage("notChanged")));
   let emittedText = false;
   let spokenForMemory = "";
   const toolsForMemory: string[] = [];
@@ -2897,7 +2921,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // stopped it (kept below at the end of that turn), not from a fresh look at the screen.
         const stopped = isWhyQuestion(String(latestUserText)) ? lastStopReason(req.session) : null;
         // "Open" / "select it" just after a file window opened: only the user can pick there.
-        const fileWindowReply = isFileWindowFollowUp(owner, String(latestUserText)) ? FILE_WINDOW_HINT : "";
+        // A new "open <page>": the upload / file window of the last turn is over.
+        if (navTarget) clearFileWindow(owner);
+        const fileWindowReply = !navTarget && isFileWindowFollowUp(owner, String(latestUserText)) ? FILE_WINDOW_HINT : "";
         if (stopped || fileWindowReply) {
           const reply = fileWindowReply || explainStop(stopped!);
           emittedText = true;
@@ -2908,7 +2934,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           res.end();
           return;
         }
-        const pending = takePendingBrainRun(req.session, owner);
+        // A plain "open <page>" is a request of its own: the question Veda was waiting on (which
+        // module for test data?) is dropped, never answered with it.
+        const pendingRun = takePendingBrainRun(req.session, owner);
+        const pending = navTarget || aboutLastAction ? null : pendingRun;
+        if (navTarget && req.session) delete (req.session as any).vedaPendingBatch;
         // One turn at a time per user: a newer message (or the browser leaving) stops this one from
         // running tools or asking the engine for more. Two at once on one model slow both badly.
         // Scoped to this browser session (agent session id), so the same user on another computer
@@ -2935,6 +2965,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             pending: turnPending,
             requestId: turnRequestId,
             isCurrent,
+            signal: turnAbort.signal,
             autoApprove: (names) => names.every((n) => turnApproves(n) || coveredByYes(yesTo, n)),
             start: () => createAgentRun({
               owner,
@@ -2973,6 +3004,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               history: engineHistoryFromMessages(messages, 12),
               sessionId,
               requestId: turnRequestId,
+              signal: turnAbort.signal,
               liveContext: {
                 companyName: String(req.body?.companyName || screenContext?.companyName || ""),
                 userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
@@ -2986,6 +3018,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               agentName: assistantName,
             }),
             execute: async (call) => {
+              if (blockedOnQuestion(call.name)) {
+                stepResults.push({ tool: call.name, ok: false, error: ABOUT_LAST_ACTION_BLOCKED, denied: false });
+                return { ok: false, content: { error: ABOUT_LAST_ACTION_BLOCKED } };
+              }
               const args: Record<string, any> = { ...call.arguments };
               // The user approved this exact call, or said "don't ask, just save" (save access):
               // tools that wait for an explicit confirmation can proceed.
@@ -3031,7 +3067,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           const formQuestion = asksAboutLiveForm(String(latestUserText));
           // "upto u" after "which module do you want to import into?", or on a half-filled form:
           // the choice is the assistant's, so say what to do instead of letting it ask again.
-          const delegated = formQuestion ? "" : delegatedTurnMessage({
+          const delegated = formQuestion ? "" : navTarget ? navigationTurnMessage(String(latestUserText), navTarget)
+            : aboutLastAction ? aboutLastActionMessage(String(latestUserText)) : delegatedTurnMessage({
             userText: String(latestUserText),
             formOpen: Boolean(formContext?.openForm),
             lastAssistant: questionBeforeLatestUser(messages),
@@ -3047,7 +3084,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           // Send the model back once to act (a fresh request id; the engine dedupes by it).
           // "Sending INV11 now" after only opening it: the send never ran. Same: send it back once to act
           // (a send still asks the user through the engine's approval question).
-          if (outcome.kind === "answer" && ((!changedData && promisesAction(outcome.text))
+          if (outcome.kind === "answer" && !aboutLastAction && ((!changedData && promisesAction(outcome.text))
             || (!changedStoredData && claimsDataChange(outcome.text)))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
@@ -3087,7 +3124,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             }
           }
           // "I've updated / saved / renamed…" with no change tool behind it this turn is not true.
-          const notChanged = brainMessage("notChanged");
+          // A question about the last action: the reply recounts that turn (nothing acts in this one).
+          const notChanged = aboutLastAction ? "" : brainMessage("notChanged");
+          if (aboutLastAction && !text.trim()) text = lastActionFallback(previousRequest);
+          // The question Veda was waiting on before it stays open.
+          if (aboutLastAction && pendingRun && !asking) savePendingBrainRun(req.session, pendingRun);
           if (text && notChanged && !changedData && promisesAction(text)) {
             req.log?.warn?.({ requestId, text: text.slice(0, 160) }, "[veda-brain] action still only promised");
             text = notChanged;
@@ -3099,6 +3140,15 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           if (text && notChanged && !changedStoredData && claimsDataChange(text)) {
             req.log?.warn?.({ requestId, tools: toolsForMemory, text: text.slice(0, 160) }, "[veda-brain] data change claimed without a tool that changes data");
             text = notChanged;
+          }
+          // "open payroll": say what was done, never "Open the Create Payroll form…" or an old question.
+          if (navTarget) {
+            const navText = navigationReply(text, { target: navTarget, openedLabel: openedPageLabel() });
+            if (navText !== text) {
+              req.log?.warn?.({ requestId, text: text.slice(0, 160) }, "[veda-brain] navigation reply replaced");
+              takePendingBrainRun(req.session, owner);
+              text = navText;
+            }
           }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
           text = dedupeReplySentences(text);
@@ -3146,6 +3196,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const reply = await vedaChat(parts.message, {
           systemPrompt: clipSystemPrompt(parts.systemPrompt, gwCfg.systemPromptClipChars),
           timeoutMs: gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs,
+          signal: turnAbort.signal,
         });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
@@ -3155,7 +3206,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         }
         if (toolCalls.length === 0) {
           // The closing words, minus any sentence already said with a tool call this turn.
-          const said = replyNotYetSaid(fallbackReply(spoken), saidThisTurn);
+          const said = replyNotYetSaid(navigationReply(fallbackReply(spoken), { target: navTarget, openedLabel: openedPageLabel() }), saidThisTurn);
           const last = said || (!emittedText ? emptyReplyText(fallbackSteps) : "");
           if (last) {
             emittedText = true;
@@ -3183,6 +3234,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           let toolResult: any;
           // Cancelled mid-turn: never change a form or data for a request the user has replaced.
           if (clientGone) return { tc, toolResult: { ok: false, error: "Cancelled: the user interrupted this request." } };
+          if (blockedOnQuestion(tc.function.name)) return { tc, toolResult: { ok: false, error: ABOUT_LAST_ACTION_BLOCKED } };
           try {
             const args = JSON.parse(tc.function.arguments || "{}");
             toolResult = await runTool(tc.function.name, args);

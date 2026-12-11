@@ -52,10 +52,22 @@ function interpolateContract(template: string, name: string): string {
  * The editable source is config/veda/operating-contract.md; a compact fallback keeps the
  * assistant usable if the file is missing. Abstract verbs map onto existing BizOne tools.
  */
+/**
+ * Fixed turn rules every model gets (gpt-oss, qwen, the engine and the gateway alike), so a plain
+ * "open payroll" and a talked-over turn are handled the same whichever model runs. Fixed text, so
+ * the model server keeps its cache of the system prompt.
+ */
+export const VEDA_TURN_RULES = [
+  "- A plain \"open <page>\" / \"go to <page>\" (\"open payroll\", \"open employees\") is a request of its own: call navigateTo for that page now. Earlier requests and questions (test data, \"which module?\", an earlier form) do not carry over to it. Reply with what you did, such as \"Opening Payroll Processing.\"; never tell the user to open, click or go to something themselves.",
+  "- A sidebar section name (\"Business Entities\", \"Fixed Assets\", \"Payroll\") means a page IN that section: open its first page and name the others (Business Entities: Vendors, Customers, Address Book). Never open a page from another section whose name only sounds alike (Business Entities is never Asset Disposal).",
+  "- \"Why did you open …?\" / \"what did you do?\" is a question about your last turn, not a command: answer what was asked and what you did, say plainly if it was the wrong page and name the right one. Do not act in that turn.",
+  "- \"[Interrupted by user before completing action]\" in the history marks a turn the user talked over before it finished; nothing in it is done unless a tool result shows it. If the new message builds on that request (adds a value, says \"save it\", \"and also…\"), finish the unfinished request first, then do the new one. If it cancels or switches (\"stop\", \"never mind\", \"open payroll instead\"), drop the unfinished request and do only the new message. Never mention the interruption or apologise for it.",
+].join("\n");
+
 export function vedaOperatingContractBlock(assistantName = vedaAgentName()): string {
   const name = String(assistantName || vedaAgentName()).replace(/[^\p{L}\p{N} '\-]/gu, "").slice(0, 40) || vedaAgentName();
   const configured = readVedaTextConfig("operating-contract.md");
-  return interpolateContract(configured || DEFAULT_OPERATING_CONTRACT, name);
+  return `${interpolateContract(configured || DEFAULT_OPERATING_CONTRACT, name)}\n${VEDA_TURN_RULES}`;
 }
 
 export type VedaAgentPromptContext = {

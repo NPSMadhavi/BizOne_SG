@@ -175,7 +175,7 @@ function clipGatewayMessage(text: string): string {
 /** Simple chat completion against the Veda gateway. Returns plain text. */
 export async function vedaChat(
   message: string,
-  opts?: { timeoutMs?: number; systemPrompt?: string; think?: boolean; retries?: number },
+  opts?: { timeoutMs?: number; systemPrompt?: string; think?: boolean; retries?: number; signal?: AbortSignal },
 ): Promise<string> {
   const base = gatewayBase();
   if (!base) {
@@ -187,6 +187,9 @@ export async function vedaChat(
   const cfg = vedaGatewayConfig();
   const timeoutMs = opts?.timeoutMs ?? cfg.chatTimeoutMs;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // The user cancelled (barge-in, browser left): close the model request now so it stops generating.
+  if (opts?.signal?.aborted) controller.abort();
+  opts?.signal?.addEventListener("abort", () => controller.abort(), { once: true });
   const model = await ensureGatewayModel();
   const root = base.replace(/\/v1$/i, "");
   const rawMessage = clipGatewayMessage(message);
