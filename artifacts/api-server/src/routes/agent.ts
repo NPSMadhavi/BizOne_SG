@@ -8,6 +8,7 @@ import {
 } from "@workspace/db";
 import { eq, and, ilike, or, desc, SQL, ne, sql } from "drizzle-orm";
 import { guardModelText, unavailable } from "../lib/veda-metric-answer.js";
+import { NO_FIELDS_ERROR, normalizeFillFields } from "../lib/veda-fill-args.js";
 import { showForTool, type ShowTarget } from "../lib/veda-show.js";
 import {
   executeCountRecords,
@@ -862,13 +863,9 @@ async function executeTool(
     }
 
     case "fillCurrentForm": {
-      const fields = { ...(args.fields && typeof args.fields === "object" ? args.fields : {}) } as Record<string, unknown>;
-      if (Object.keys(fields).length === 0 && args && typeof args === "object") {
-        for (const [k, v] of Object.entries(args)) {
-          if (k === "fields" || k === "summary" || v === undefined) continue;
-          fields[k] = v;
-        }
-      }
+      // Any shape the model sent (object, JSON text, list of key/value, flat): see veda-fill-args.
+      const fields = normalizeFillFields(args);
+      if (Object.keys(fields).length === 0) return { error: NO_FIELDS_ERROR, filled: false };
       for (const [k, v] of Object.entries(fields)) {
         if (typeof v === "string") {
           fields[k] = v.replace(/\s*\[(?:GUIDED|CONVERSATIONAL)[^\]]*\][\s\S]*$/i, "").trim();

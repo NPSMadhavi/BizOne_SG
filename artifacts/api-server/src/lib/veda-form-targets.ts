@@ -27,7 +27,9 @@ export const OPEN_FORMS: readonly OpenFormTarget[] = [
   { entity: "employee", path: "/employees/new", label: "New Employee" },
   { entity: "asset", path: "/assets/new", label: "New Asset" },
   { entity: "license", path: "/licenses/new", label: "New License" },
-  { entity: "project", path: "/projects/new", label: "New Project" },
+  // Sidebar "Projects" is Organizations & Sites: a new project is a New Organization there.
+  { entity: "project", path: "/projects/organizations-sites?vedaNew=1", label: "New Organization (Projects)" },
+  { entity: "organization", path: "/projects/organizations-sites?vedaNew=1", label: "New Organization (Projects)" },
   { entity: "stock_item", path: "/stock/new", label: "New Stock Item" },
   { entity: "expense", path: "/accounting/expenses/new", label: "New Expense" },
   { entity: "income", path: "/accounting/income/new", label: "New Income" },

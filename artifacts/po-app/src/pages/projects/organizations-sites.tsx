@@ -85,6 +85,17 @@ export default function OrganizationsSitesPage() {
   const [orgSearch, setOrgSearch] = useState("");
 
   const [orgModal, setOrgModal] = useState<{ open: boolean; editing: Org | null }>({ open: false, editing: null });
+  // "Create a new project" (sidebar Projects = this page): the assistant opens it with ?vedaNew=1,
+  // which opens the New Organization dialog, as the customers page does.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("vedaNew") !== "1") return;
+    setOrgModal({ open: true, editing: null });
+    params.delete("vedaNew");
+    const qs = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }, []);
   const [chooseCustomerOpen, setChooseCustomerOpen] = useState(false);
   const [siteModal, setSiteModal] = useState<{ open: boolean; editing: Site | null }>({ open: false, editing: null });
   const [levelModal, setLevelModal] = useState<{ open: boolean; editing: Level | null }>({ open: false, editing: null });

@@ -45,7 +45,7 @@ export const NAV_ROUTES: NavRouteEntry[] = [
   // (vouchers) at /projects stays reachable by its own name. Vouchers first, so "back" from
   // /projects/new returns to that list.
   { key: "project_vouchers", label: "Project Vouchers", path: "/projects", newPath: "/projects/new", aliases: ["project vouchers", "project voucher", "projects list", "project list", "project expenses", "project expense", "projects vouchers"], module: "projects", exactOnly: true },
-  { key: "projects", label: "Projects", path: "/projects/organizations-sites", newPath: "/projects/new", aliases: ["project", "projects", "organizations and sites", "organisations and sites", "organizations sites", "projects organizations"], module: "projects" },
+  { key: "projects", label: "Projects", path: "/projects/organizations-sites", newPath: "/projects/organizations-sites?vedaNew=1", aliases: ["project", "projects", "organization", "organisation", "new organization", "organizations and sites", "organisations and sites", "organizations sites", "projects organizations"], module: "projects" },
   { key: "point_of_sale", label: "Point of Sale", path: "/point-of-sale", aliases: ["point of sale", "pos"], module: "point_of_sale" },
   { key: "pos_reports", label: "POS Reports", path: "/point-of-sale/reports", aliases: ["pos report", "pos reports"], module: "pos_reports" },
   { key: "bill_of_materials", label: "Bill of Materials", path: "/bill-of-materials", aliases: ["bill of materials", "bom"], module: "bill_of_materials" },

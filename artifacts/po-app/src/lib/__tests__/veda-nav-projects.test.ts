@@ -29,9 +29,10 @@ for (const r of NAV_ROUTES) {
   }
 }
 
-// "New project" still opens the new-project form; back from it returns to the voucher list.
+// "New project" is a New Organization on the Projects (Organizations & Sites) page, in one step.
 const created = resolveNav("create new project");
-assert.equal(created.type === "route" && created.isNew && created.entry.newPath, "/projects/new");
+assert.equal(created.type === "route" && created.isNew && created.entry.newPath, "/projects/organizations-sites?vedaNew=1");
+// The old project form's own route still goes back to its list.
 assert.equal(getParentListRoute("/projects/new"), "/projects");
 assert.equal(getParentListRoute("/projects/12"), "/projects");
 console.log("veda-nav-projects tests passed");

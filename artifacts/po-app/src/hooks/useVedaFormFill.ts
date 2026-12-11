@@ -1277,8 +1277,17 @@ async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<D
   const report: DomFillReport = { filled: [], missed: [] };
   if (typeof document === "undefined" || !fields || typeof fields !== "object") return report;
   const used = new Set<HTMLElement>();
-  for (const [rawKey, rawVal] of Object.entries(fields)) {
-    if (rawVal === undefined || rawVal === null || typeof rawVal === "object") continue;
+  for (const [rawKey, given] of Object.entries(fields)) {
+    // {value: "x"} is the value x; any other object cannot go in a field: say so, never skip silently.
+    const rawVal = given && typeof given === "object" && !Array.isArray(given) && "value" in (given as object)
+      ? (given as { value: unknown }).value
+      : given;
+    if (rawVal === undefined || rawVal === null) continue;
+    if (typeof rawVal === "object") {
+      report.missed.push(rawKey);
+      (report.problems ||= []).push({ field: rawKey, reason: "wrong_type", value: JSON.stringify(rawVal).slice(0, 80) });
+      continue;
+    }
     // Re-scan each time: choosing a dropdown value can reveal or hide dependent fields.
     const controls = getVisibleFormInputs(getActiveFormRoot());
     const match = findControlForKey(rawKey, controls, used);

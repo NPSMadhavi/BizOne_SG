@@ -140,7 +140,12 @@ let ringSource: MediaStreamAudioSourceNode | null = null;
 let ringCtx: AudioContext | null = null;
 let ringStream: MediaStream | null = null;
 let ringRate = 16000;
-const RING_SECONDS = 4;
+/**
+ * Seconds of microphone audio kept. The voice check runs only once the words are transcribed
+ * (end-of-speech pause, upload, transcription): with 4 s kept, most of it was the silence after
+ * the command, and a short "yes" or "save" was refused as "didn't catch enough of your voice".
+ */
+const RING_SECONDS = 8;
 
 /** Keep the last few seconds of microphone audio while voice listening is on. */
 export function startVoiceRing(): void {
@@ -189,9 +194,34 @@ export function stopVoiceRing(): void {
   ringSamples = 0;
 }
 
+/**
+ * Only the speech in a clip (16 kHz): 50 ms blocks louder than a quarter of the speaker's level,
+ * with a little padding, the last `maxSeconds` of them. The silence after a command (and the
+ * pauses in it) is left out, so even a short command reaches the voice check as voice.
+ * Too little speech in it: the whole clip, unchanged (the server then decides).
+ */
+export function voicedPart(clip: Float32Array, rate = 16000, maxSeconds = 4, minSeconds = 0.6): Float32Array {
+  const block = Math.max(1, Math.floor(rate * 0.05));
+  const n = Math.floor(clip.length / block);
+  if (n === 0) return clip;
+  const levels = Array.from({ length: n }, (_, i) => sampleRms(clip.subarray(i * block, (i + 1) * block)));
+  const top = [...levels].sort((a, b) => b - a).slice(0, Math.max(1, Math.floor(n * 0.2)));
+  const loud = top.reduce((a, b) => a + b, 0) / top.length;
+  const threshold = Math.max(0.003, loud * 0.25);
+  const keep = levels.map((l) => l >= threshold);
+  // Pad each spoken stretch by 3 blocks (150 ms) so word edges are not cut.
+  const padded = keep.map((_, i) => keep.slice(Math.max(0, i - 3), i + 4).some(Boolean));
+  const chosen: number[] = [];
+  for (let i = n - 1; i >= 0 && chosen.length * block < rate * maxSeconds; i--) if (padded[i]) chosen.unshift(i);
+  if (chosen.length * block < rate * minSeconds) return clip;
+  const out = new Float32Array(chosen.length * block);
+  chosen.forEach((b, j) => out.set(clip.subarray(b * block, (b + 1) * block), j * block));
+  return out;
+}
+
 export function recentWavBase64(seconds = 2.4): string | null {
   if (ringSamples < ringRate * 0.8) return null;
-  const need = Math.min(ringSamples, Math.floor(ringRate * seconds));
+  const need = Math.min(ringSamples, Math.floor(ringRate * Math.max(seconds, RING_SECONDS)));
   const samples = new Float32Array(need);
   let filled = 0;
   for (let i = ringChunks.length - 1; i >= 0 && filled < need; i--) {
@@ -200,10 +230,11 @@ export function recentWavBase64(seconds = 2.4): string | null {
     samples.set(chunk.subarray(chunk.length - take), need - filled - take);
     filled += take;
   }
-  const clip = toRate16k(samples, ringRate);
+  const all = toRate16k(samples, ringRate);
   // Softer than the enrolment check: a quietly spoken command must still be checked.
-  if (speechLevel(clip) < 0.004) return null;
-  return encodeWavBase64(clip, 16000);
+  if (speechLevel(all) < 0.004) return null;
+  // The speech in the whole buffer (up to `seconds` of it), not the last seconds of silence.
+  return encodeWavBase64(voicedPart(all, 16000, Math.max(seconds, 1.5)), 16000);
 }
 
 export async function captureVerifyClip(): Promise<string | null> {
