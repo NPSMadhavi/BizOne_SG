@@ -46,7 +46,7 @@ import {
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
 import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
-import { OPEN_FORMS, OPEN_FORM_KEYS, findOpenForm } from "../lib/veda-form-targets.js";
+import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
 import { sanitizeScreen, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
@@ -103,8 +103,9 @@ import {
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
-import { emptyReplyText, honestReply, type TurnStep } from "../lib/veda-turn-reply.js";
-import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes } from "../lib/veda-confirm-loop.js";
+import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
+import { dedupeReplySentences, emptyReplyText, honestReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
 import { instantReply, parseInstantCommand, type InstantCommand, type InstantDocType } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
@@ -200,15 +201,24 @@ async function executeTool(
     return { error: TIMESHEETS_UNAVAILABLE, denied: true, reason: "timesheets_local_only" };
   }
 
+  // A New form by address (?vedaNew=1, /new) is a create too: not for "open / show / find X".
+  if (name === "navigateTo" && /[?&]vedaNew=1\b|\/new(?:[/?#]|$)/.test(String(args?.path || ""))
+    && turn?.userText && !mayOpenNewForm(turn.userText())) {
+    return { ok: false, error: NOT_ASKED_TO_CREATE, notRun: true };
+  }
+
   // "Open X" while the user is already on X: nothing to open. Say so, as a person would,
   // instead of reloading the page and announcing it again.
   if (name === "navigateTo" && currentPath && !args?.__checkedSamePage) {
     const result = await executeTool(name, { ...(args || {}), __checkedSamePage: true }, companyId, userId, auth, currentPath);
     if (result?._navigate && !result.prefill && samePagePath(result.path, currentPath)) {
+      // Already here, and asked to create what this page makes: open its New form now (one step).
+      const form = createFormOnPage(currentPath, turn?.userText?.() || "");
+      if (form) return executeTool("openForm", { entity: form.entity }, companyId, userId, auth, currentPath, turn);
       return {
         alreadyThere: true,
         path: result.path,
-        note: "The user is already on this page, so nothing was opened. Tell them briefly that they are already here and ask what they want to do on it.",
+        note: "The user is already on this page, so nothing was opened. If they asked for more than opening it (create, fill, save, find…), carry on with that now in this turn without asking. Only if they just asked to open it: tell them briefly they are already here and ask what they want to do on it.",
       };
     }
     return result;
@@ -1117,6 +1127,10 @@ async function executeTool(
       if (!hit) {
         // Not one of the enum keys: give the model the valid keys so it can correct the call.
         return { ok: false, error: "unknown_form", unknownEntity: true, valid_entities: OPEN_FORM_KEYS };
+      }
+      // Only a New form the user asked for ("open Prem organization" is not "create").
+      if (turn?.userText && !mayOpenNewForm(turn.userText())) {
+        return { ok: false, error: NOT_ASKED_TO_CREATE, notRun: true };
       }
       // Same mode rewrite + RBAC gate as navigateTo: manpower companies use
       // /manpower/... document routes, and opening a /new form needs "create".
@@ -2599,7 +2613,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       path: String(currentPath || ""),
     });
   };
-  const sendAnswer = (content:string, tools: string[] = []) => {
+  const sendAnswer = (said:string, tools: string[] = []) => {
+    const content = dedupeReplySentences(said);
     if (content && content !== unavailable) rememberFast(content, tools);
     for (const name of tools) {
       res.write(`data: ${JSON.stringify({ type: "tool_call", name })}\n\n`);
@@ -2999,7 +3014,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           });
           // "Have I filled all the necessary details?": only the live form can answer that.
           const formQuestion = asksAboutLiveForm(String(latestUserText));
-          let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : String(latestUserText), requestId, pending);
+          // "upto u" after "which module do you want to import into?", or on a half-filled form:
+          // the choice is the assistant's, so say what to do instead of letting it ask again.
+          const delegated = formQuestion ? "" : delegatedTurnMessage({
+            userText: String(latestUserText),
+            formOpen: Boolean(formContext?.openForm),
+            lastAssistant: questionBeforeLatestUser(messages),
+          });
+          let outcome = await drive(formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText)), requestId, pending);
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
             outcome = await drive(checkFormFirstMessage(String(latestUserText)), `${requestId}-form`, null);
@@ -3062,6 +3084,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             text = notChanged;
           }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
+          text = dedupeReplySentences(text);
           if (text) {
             emittedText = true;
             res.write(`data: ${JSON.stringify({ type: "text", content: text, requestId, sessionId, turnId, status: outcome.status })}\n\n`);
@@ -3098,6 +3121,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         }
       }
       const gwCfg = vedaGatewayConfig();
+      const saidThisTurn: string[] = [];
       for (let iteration = 0; iteration < gwCfg.maxToolIterations; iteration++) {
         if (clientGone) { req.log?.info?.({ iteration }, "[veda] turn cancelled by the client; stopping"); break; }
         const parts = splitGatewayPrompt(chatMessages);
@@ -3113,7 +3137,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           console.info("[VEDA-TRACE]", { toolCalls: toolCalls.map(t => t.function.name), spoken });
         }
         if (toolCalls.length === 0) {
-          const said = fallbackReply(spoken);
+          // The closing words, minus any sentence already said with a tool call this turn.
+          const said = replyNotYetSaid(fallbackReply(spoken), saidThisTurn);
           const last = said || (!emittedText ? emptyReplyText(fallbackSteps) : "");
           if (last) {
             emittedText = true;
@@ -3128,10 +3153,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           content: spoken || null,
           tool_calls: toolCalls,
         });
-        if (spoken) {
+        const fresh = spoken ? replyNotYetSaid(spoken, saidThisTurn) : "";
+        if (fresh) {
           emittedText = true;
-          spokenForMemory = spoken;
-          res.write(`data: ${JSON.stringify({ type: "text", content: spoken })}\n\n`);
+          spokenForMemory = fresh;
+          saidThisTurn.push(fresh);
+          res.write(`data: ${JSON.stringify({ type: "text", content: fresh })}\n\n`);
         }
 
         const allReadOnly = toolCalls.length > 1 && toolCalls.every((tc) => READ_ONLY_TOOL_NAMES.has(tc.function.name));

@@ -38,6 +38,32 @@ export async function runOrganizationTool(
   args = args || {};
 
   switch (name) {
+    case "openOrganization": {
+      const id = idArg(args, "id");
+      const wanted = organizationNameFromSpeech(given(args, "name") || "");
+      if (!id && !wanted) return { error: "Say which organization to open (its name)." };
+      const { rows } = await query(
+        `SELECT id, name FROM asset_organizations WHERE company_id = $1 ORDER BY name ASC LIMIT 500`,
+        [companyId],
+      );
+      const hit = id ? rows.find((r: any) => Number(r.id) === id) : pickOrganization(rows, wanted);
+      if (!hit || Array.isArray(hit)) {
+        if (Array.isArray(hit)) return { ambiguous: true, matches: hit.map((r: any) => r.name), note: "Several organizations match: ask the user which one." };
+        return {
+          notFound: true,
+          error: `I couldn't find an organization named ${wanted || id}.`,
+          note: "Tell the user exactly that and ask whether they want to create one. Do not open a New Organization form unless they say yes.",
+        };
+      }
+      return {
+        _navigate: true,
+        path: `/projects/organizations-sites?vedaOrg=${hit.id}`,
+        prefill: null,
+        reason: `Opening ${hit.name}`,
+        organization: { id: hit.id, name: hit.name },
+      };
+    }
+
     case "findOrganizations": {
       const q = given(args, "query") || "";
       const params: unknown[] = [companyId];
@@ -160,4 +186,46 @@ export async function runOrganizationTool(
     default:
       return { error: `Unknown organization tool: ${name}` };
   }
+}
+
+const ORG_WORD = /^(?:org|orgs|organi[sz]ations?|organi[sz]ation|orgaization|orgnization|organzation|oraganization|organisaton)$/i;
+const FILLER = /^(?:open|show|the|a|an|go|to|named|called|please|uh|um|record|page|company|project|projects)$/i;
+
+/** "open prem orgaization" -> "prem": the name without the word organization (as misheard) or fillers. */
+export function organizationNameFromSpeech(raw: string): string {
+  return String(raw || "").replace(/[.,!?"']/g, " ").split(/\s+/)
+    .filter((w) => w && !ORG_WORD.test(w) && !FILLER.test(w) && !(w.length >= 7 && /^or[a-z]*a[a-z]*n/i.test(w) && /i[sz]?at|zat|tion|aiz/i.test(w)))
+    .join(" ").trim();
+}
+
+function closeness(a: string, b: string): number {
+  a = a.toLowerCase(); b = b.toLowerCase();
+  if (!a || !b) return 0;
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    // Two letters swapped ("premeir") is one slip, not two.
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return 1 - d[a.length][b.length] / Math.max(a.length, b.length);
+}
+
+/**
+ * The organization a spoken name means: exact name, then a name that contains it ("Prem" ->
+ * "Prem Industries"), then a close spelling (speech errors). Several equally good: the list.
+ */
+export function pickOrganization<T extends { name: string }>(rows: T[], wanted: string): T | T[] | null {
+  const w = wanted.trim().toLowerCase();
+  if (!w) return null;
+  const exact = rows.filter((r) => r.name.trim().toLowerCase() === w);
+  if (exact.length) return exact.length === 1 ? exact[0] : exact;
+  const word = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
+  const contains = rows.filter((r) => word.test(r.name));
+  if (contains.length) return contains.length === 1 ? contains[0] : contains;
+  const scored = rows.map((r) => ({ r, s: Math.max(closeness(r.name, w), ...r.name.split(/\s+/).map((part) => closeness(part, w))) }))
+    .filter((x) => x.s >= 0.75).sort((a, b) => b.s - a.s);
+  if (!scored.length) return null;
+  const top = scored.filter((x) => x.s === scored[0].s).map((x) => x.r);
+  return top.length === 1 ? top[0] : top;
 }

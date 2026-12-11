@@ -33,7 +33,7 @@ const guidance = readFileSync(new URL("../../config/veda/engine-guidance.md", im
 const prompt = readFileSync(new URL("../../config/veda/agent-system-prompt.md", import.meta.url), "utf8");
 assert.ok(!/Never invent values\./.test(guidance), "no bare 'Never invent values.' left");
 assert.match(guidance, /except for dummy, sample or test data/);
-assert.match(guidance, /fill EVERY visible field in ONE fillCurrentForm call/);
+assert.match(guidance, /fill EVERY required field and every field a choice made required [^\n]*in ONE fillCurrentForm call/);
 assert.match(prompt, /dummy, sample or test data, make up realistic values/);
 
 console.log("veda-fill-args: all passed");

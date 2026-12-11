@@ -122,7 +122,7 @@ import { historyForServer } from "@/lib/veda-turn-history";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
-import { NAV_ROUTES, findNavByKey, getParentListRoute } from "@/lib/veda-nav";
+import { NAV_ROUTES, findNavByKey, getParentListRoute, navPathAccess } from "@/lib/veda-nav";
 import { CATALOG_PAGES, matchesAppRoute, pageCatalogForServer, speakableLabel, moduleForPath, visibleSidebarPaths } from "@/lib/veda-page-catalog";
 import {
   collectVisibleScreenContext,
@@ -139,8 +139,9 @@ import {
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, voiceMatchOn } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, voiceMatchOn, standbyMessage } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
+import { joinReplyChunk } from "@/lib/veda-reply-join";
 import { assertSpeakerForVoice, lastSpeakerRejectCode, takeSpeakerCheckId } from "@/lib/speaker-gate";
 import { ignoredVoiceNotice } from "@/lib/voice-match-gate";
 import { startVoiceRing, stopVoiceRing } from "@/lib/voice-sample";
@@ -350,17 +351,7 @@ function resolveAccessiblePath(path: string, hasModuleAccess: (m: any) => boolea
 }
 
 
-function checkPathAccess(path: string, hasModuleAccess: (m: any) => boolean): { allowed: boolean; label?: string } {
-  const clean = path.split("?")[0].replace(/\/new$/, "");
-  const entry = NAV_ROUTES.find(r => r.path === clean || r.newPath === path.split("?")[0]);
-  if (clean === "/accounting/income-expenses") {
-    return { allowed: ["accounting_pl", "accounting_income", "accounting_expenses"].some(hasModuleAccess), label: "Income & Expenses Reports" };
-  }
-  if (entry?.module && !hasModuleAccess(entry.module)) {
-    return { allowed: false, label: entry.label };
-  }
-  return { allowed: true };
-}
+const checkPathAccess = navPathAccess;
 
 
 
@@ -1808,7 +1799,7 @@ async function interpretBargeIn(heard: string): Promise<{ interrupted: true; sto
   }
   // Personal / restricted voice access: a command said over her goes through the same speaker
   // check as the wake listener; an unknown voice only gets her to stop talking.
-  if (voiceMatchOn() && !(await assertSpeakerForVoice())) {
+  if (!(await assertSpeakerForVoice())) {
     window.dispatchEvent(new CustomEvent("veda:voice-ignored", { detail: { code: lastSpeakerRejectCode() } }));
     voiceTimelineMark("transcript_dropped", { reason: "speaker_not_verified", via: "barge_in" });
     return { interrupted: true };
@@ -3475,7 +3466,7 @@ export function AgentPanel() {
             voiceTimelineMark("idle_standby");
             setMessages(p => [...p, {
               id: `idle-standby-${Date.now()}`, role: "assistant", complete: true,
-              content: `Standing by. Say "${getAssistantName()}" when you need me.`,
+              content: standbyMessage(),
             }]);
             break;
           }
@@ -4309,9 +4300,11 @@ export function AgentPanel() {
         chunk => {
           // Interrupted or replaced: late chunks of this run are dropped.
           if (!turnLive()) return;
-          full += chunk;
+          const joined = joinReplyChunk(full, chunk);
+          if (!joined.added) return;
+          full = joined.full;
           setMessages(p => p.map(m => m.id === aid ? { ...m, content: full } : m));
-          speaker?.push(chunk);
+          speaker?.push(joined.added);
         },
         tool => {
           // Tool events may reflect already-committed ERP work — keep badges even after barge-in.
@@ -4518,7 +4511,7 @@ export function AgentPanel() {
           continue;
         }
         // Voice Match: the mic button takes only the enrolled voice too.
-        if (voiceMatchOn() && !(await assertSpeakerForVoice())) {
+        if (!(await assertSpeakerForVoice())) {
           noteIgnoredVoiceRef.current(lastSpeakerRejectCode());
           continue;
         }

@@ -39,6 +39,25 @@ export type VedaSpeakerContext = {
 /** A check older than this does not describe the current turn. */
 export const SPEAKER_CHECK_TTL_MS = 30_000;
 
+/**
+ * After the user's voice passed a real check, a clip too short or quiet to check ("yes", "save
+ * it") is taken on trust for this long since the last passed command (sliding: each one renews
+ * it). A voice that is checked and does NOT match is still refused; only "could not tell" passes.
+ */
+export const SPEAKER_TRUST_MS = 10 * 60_000;
+
+/** May a "could not check" result pass on the strength of this session's recent verification? */
+export function trustsRecentVerification(code: unknown, verifiedAt: unknown, now: number = Date.now()): boolean {
+  if (code !== "NO_CLIP") return false;
+  const at = Number(verifiedAt);
+  return Number.isFinite(at) && at > 0 && now - at >= 0 && now - at <= SPEAKER_TRUST_MS;
+}
+
+/** The passed check recorded for a trusted short command (same shape as a real one). */
+export function trustedSpeakerCheck(userId: number, now: number = Date.now()): SpeakerCheck {
+  return { checkId: newSpeakerCheckId(), at: now, outcome: "recognized", speakerId: null, speakerUserId: userId, allow: true };
+}
+
 export function newSpeakerCheckId(): string {
   return `spk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -121,4 +140,14 @@ export function voiceTurnAllowed(
   if (!c || c.checkId !== input.requestedCheckId) return false;
   if (!(now - c.at >= 0 && now - c.at <= SPEAKER_CHECK_TTL_MS)) return false;
   return c.allow === true;
+}
+
+/**
+ * The verify route's answer. A refused voice is an answer, not an HTTP error: always 200 with
+ * allow and code in the body (a 403 here showed in the browser console as a failed request on
+ * every "say it again"). 401/400 stay for a missing login or company.
+ */
+export function verifyHttpAnswer(result: { allow?: unknown; code?: unknown; [k: string]: unknown }): { status: number; body: Record<string, unknown> } {
+  const { check: _check, ...body } = result as Record<string, unknown>;
+  return { status: 200, body: { ...body, allow: result.allow === true, code: String(result.code || (result.allow ? "SPEAKER_VERIFIED" : "UNAUTHORIZED_SPEAKER")) } };
 }

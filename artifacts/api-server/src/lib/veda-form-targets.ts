@@ -43,3 +43,44 @@ export function findOpenForm(entity: unknown): OpenFormTarget | null {
   const key = String(entity ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return OPEN_FORMS.find((f) => f.entity === key) ?? null;
 }
+
+const pageOf = (p: string) => (String(p || "").split("?")[0].replace(/\/new$/, "").replace(/\/+$/, "") || "/").toLowerCase();
+const CREATE = /\b(?:create|add|new|make|register|set\s+up|enter)\b/i;
+
+/** Words that name a form's record: its key ("purchase_order" -> "purchase order") and its label's. */
+function formWords(f: OpenFormTarget): string[] {
+  const words = new Set<string>([f.entity.replace(/_/g, " ")]);
+  for (const w of f.label.replace(/[()]/g, " ").split(/\s+/)) if (w.length >= 4 && !/^new$/i.test(w)) words.add(w.toLowerCase());
+  return [...words];
+}
+
+/**
+ * On a page and asked to create the record that page makes ("create a new organization, add
+ * some dummy data and save it" on Projects): its New form, so the request goes on instead of
+ * stopping at "you're already on this page, what would you like to do?". The words must name
+ * the record ("new organization" on the customers page opens nothing).
+ */
+export function createFormOnPage(pagePath: string, userText: string): OpenFormTarget | null {
+  const text = String(userText || "").toLowerCase();
+  if (!CREATE.test(text)) return null;
+  const here = pageOf(pagePath);
+  return OPEN_FORMS.find((f) => pageOf(f.path) === here
+    && formWords(f).some((w) => new RegExp(`\\b${w.replace(/s$/, "")}s?\\b`, "i").test(text))) ?? null;
+}
+
+const OPEN_EXISTING = /\b(?:open|show|view|go\s+to|find|see|display|look\s+at|pull\s+up)\b/i;
+
+/**
+ * May openForm make a NEW record now? Not when the user asked to open, show or find something
+ * and said nothing about creating ("open prem orgaization" opened a New Organization and filled
+ * it with "Sample Org"). Any other wording ("raise an invoice", "yes" to an offer) is left to
+ * the model. Only this turn's words count: an earlier "create a new organization" does not.
+ */
+export function mayOpenNewForm(userText: string): boolean {
+  const said = String(userText || "");
+  if (CREATE.test(said)) return true;
+  return !OPEN_EXISTING.test(said);
+}
+
+export const NOT_ASKED_TO_CREATE =
+  "The user did not ask to create a new record, so no New form was opened. To open an existing one, find it by name (openOrganization for organizations, searchRecords/openRecord for others). If it does not exist, say so and ask whether to create it.";

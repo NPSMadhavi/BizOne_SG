@@ -1,5 +1,5 @@
-import { getAssistantIdentity, voiceMatchOn } from "@/lib/assistant-identity";
-import { recentWavBase64 } from "@/lib/voice-sample";
+import { assistantIdentityLoaded, getAssistantIdentity, voiceMatchOn } from "@/lib/assistant-identity";
+import { recentWavBase64, startVoiceRing } from "@/lib/voice-sample";
 import { decideVoiceGate } from "@/lib/voice-match-gate";
 
 /**
@@ -29,8 +29,9 @@ export function lastSpeakerRejectCode(): string | null {
 async function runCheck(signal?: AbortSignal): Promise<{ ok: boolean; checkId: string | null } | null> {
   // What was just said, from the rolling microphone buffer. Recording a fresh clip here would
   // capture the silence after the user stopped talking, which never matches anyone.
-  const wavBase64 = recentWavBase64(4);
-  if (!wavBase64) return null;
+  // Too little audio to check (a one-word "yes"): still asked, without a clip. The server lets it
+  // through only if this session's voice passed a real check in the last few minutes.
+  const wavBase64 = recentWavBase64(4) || "";
   const res = await fetch("/api/ai-assistant/verify", {
     method: "POST",
     credentials: "include",
@@ -41,8 +42,22 @@ async function runCheck(signal?: AbortSignal): Promise<{ ok: boolean; checkId: s
   const data = await res.json().catch(() => ({}));
   const checkId = typeof data?.checkId === "string" ? data.checkId : null;
   if (checkId) lastCheck = { id: checkId, at: Date.now() };
-  lastRejectCode = res.ok ? null : String(data?.code || (res.status === 403 ? "UNAUTHORIZED_SPEAKER" : "SPEAKER_SERVICE_UNAVAILABLE"));
-  return { ok: res.ok, checkId };
+  const answer = readVerifyAnswer(res.status, data);
+  lastRejectCode = answer.ok ? null : answer.code;
+  return { ok: answer.ok, checkId };
+}
+
+/**
+ * The server's answer: 200 with allow/code in the body (a refusal is not an HTTP error). An older
+ * server answered a refusal with 403; a login or server problem is any other non-2xx.
+ */
+export function readVerifyAnswer(status: number, data: any): { ok: boolean; code: string | null } {
+  if (status >= 200 && status < 300) {
+    const ok = data?.allow !== false;
+    return { ok, code: ok ? null : String(data?.code || "UNAUTHORIZED_SPEAKER") };
+  }
+  if (status === 403) return { ok: false, code: String(data?.code || "UNAUTHORIZED_SPEAKER") };
+  return { ok: false, code: "SPEAKER_SERVICE_UNAVAILABLE" };
 }
 
 /**
@@ -50,11 +65,37 @@ async function runCheck(signal?: AbortSignal): Promise<{ ok: boolean; checkId: s
  * checked, no waiting). Users with one: only their own voice, checked by the server against their
  * voiceprint (strict also blocks when it can't check). Typed chat never comes here.
  */
-export function assertSpeakerForVoice(): Promise<boolean> {
+/** Longest wait for the user's voice settings right after the page loads. */
+export const IDENTITY_WAIT_MS = 3000;
+
+/**
+ * Wait (briefly) until the voice settings have loaded. Before that "Voice Match on?" is unknown:
+ * a command said right after the page loaded went out unchecked and the server then ignored it.
+ */
+export async function waitForVoiceSettings(
+  loaded: () => boolean = assistantIdentityLoaded,
+  maxMs = IDENTITY_WAIT_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<boolean> {
+  for (let waited = 0; !loaded(); waited += 100) {
+    if (waited >= maxMs) return false;
+    await sleep(100);
+  }
+  return true;
+}
+
+export async function assertSpeakerForVoice(): Promise<boolean> {
+  await waitForVoiceSettings();
+  return assertSpeakerNow();
+}
+
+function assertSpeakerNow(): Promise<boolean> {
   if (!voiceMatchOn()) {
     lastRejectCode = null;
     return Promise.resolve(true);
   }
+  // Settings loaded after listening started: the microphone buffer may not be running yet.
+  startVoiceRing();
   const strictness = getAssistantIdentity().voiceMatchStrictness === "strict" ? "strict" : "standard";
   if (inflight) return inflight;
   inflight = (async () => {

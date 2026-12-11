@@ -30,3 +30,54 @@ export function honestReply(text: string, changed: { screen: boolean; stored: bo
   if (!changed.stored && claimsDataChange(text)) return notChanged;
   return text;
 }
+
+/** One sentence: ends at . ! or ? (also "printing.The", where the space went missing). */
+const SENTENCE_END = /(?<=[.!?])\s*(?=[A-Z"'(])/;
+const sameWords = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * A reply never says the same sentence twice ("The invoice is now printing.The invoice is now
+ * printing."). Within each line a repeated sentence is dropped and a missing space after a full stop
+ * is put back; a line that repeats the line before it (a whole sentence of 4+ words) is dropped.
+ * Lists and tables keep their lines: only a line ending like a sentence counts.
+ */
+export function dedupeReplySentences(text: string): string {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return raw;
+  const out: string[] = [];
+  let prevLine = "";
+  for (const line of raw.split("\n")) {
+    const lead = line.match(/^\s*(?:[-*•]\s+|\d+[.)]\s+)?/)?.[0] ?? "";
+    const body = line.slice(lead.length);
+    const parts = body.split(SENTENCE_END).filter((p) => p.trim());
+    let cleaned = line;
+    if (parts.length > 1) {
+      const seen = new Set<string>();
+      const kept: string[] = [];
+      for (const p of parts) {
+        const key = sameWords(p);
+        if (key.length >= 3 && seen.has(key)) continue;
+        seen.add(key);
+        kept.push(p.trim());
+      }
+      cleaned = lead + kept.join(" ");
+    }
+    const key = sameWords(cleaned);
+    if (key && key === prevLine && /[.!?]$/.test(key) && key.split(" ").length >= 4) continue;
+    out.push(cleaned);
+    prevLine = key;
+  }
+  return out.join("\n");
+}
+
+/** The final reply of the fallback loop, unless it only repeats what was already said this turn. */
+export function replyNotYetSaid(reply: string, alreadySaid: string[]): string {
+  const said = new Set(alreadySaid.map(sameWords).filter(Boolean));
+  const text = dedupeReplySentences(reply);
+  if (said.has(sameWords(text))) return "";
+  const parts = text.split(SENTENCE_END).filter((p) => p.trim());
+  const saidSentences = new Set(alreadySaid.flatMap((s) => dedupeReplySentences(s).split(SENTENCE_END)).map(sameWords));
+  const fresh = parts.filter((p) => !saidSentences.has(sameWords(p)) || sameWords(p).length < 3);
+  if (!text.includes("\n") && fresh.length && fresh.length < parts.length) return fresh.map((p) => p.trim()).join(" ");
+  return fresh.length ? text : "";
+}

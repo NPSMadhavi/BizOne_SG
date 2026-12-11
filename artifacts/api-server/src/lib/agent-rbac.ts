@@ -151,6 +151,9 @@ const PATH_PREFIXES: { prefix: string; module: string }[] = [
   { prefix: "/point-of-sale", module: "point_of_sale" },
   { prefix: "/bill-of-materials", module: "bill_of_materials" },
   { prefix: "/multi-price-level", module: "multi_price_level" },
+  // Projects > Organizations & Sites: open to everyone who can sign in, like its sidebar link, its
+  // route and its /api/organizations endpoints. Must come before "/projects" (first match wins).
+  { prefix: "/projects/organizations-sites", module: "dashboard" },
   { prefix: "/projects", module: "projects" },
   { prefix: "/assets", module: "assets" },
   { prefix: "/licenses", module: "licenses" },
@@ -213,6 +216,8 @@ const STATIC_TOOL_ACCESS: Record<string, { module: string; action: string }> = {
   voidInvoice: { module: "invoices", action: "edit" },
   knockOffInvoice: { module: "invoices", action: "edit" },
   // Projects > Organizations & Sites
+  // Opening the page and selecting a row: open to all, like the page (Projects > Organizations & Sites).
+  openOrganization: { module: "dashboard", action: "view" },
   findOrganizations: { module: "projects", action: "view" },
   listOrganizationSites: { module: "projects", action: "view" },
   listSiteLevels: { module: "projects", action: "view" },

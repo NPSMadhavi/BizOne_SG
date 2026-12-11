@@ -10,7 +10,7 @@ assert.ok(OPEN_FORM_KEYS.includes("project") && OPEN_FORM_KEYS.includes("organiz
 
 // The page opens its dialog from that flag, and the guidance tells the model it is one step.
 const page = readFileSync(new URL("../../../po-app/src/pages/projects/organizations-sites.tsx", import.meta.url), "utf8");
-assert.match(page, /params\.get\("vedaNew"\) !== "1"[\s\S]{0,80}setOrgModal\(\{ open: true, editing: null \}\)/);
+assert.match(page, /params\.get\("vedaNew"\) === "1"\) \{\s*setOrgModal\(\{ open: true, editing: null \}\)/);
 const guidance = readFileSync(new URL("../../config/veda/engine-guidance.md", import.meta.url), "utf8");
 assert.match(guidance, /openForm project in ONE step/);
 assert.match(guidance, /never say there is no Projects page/);

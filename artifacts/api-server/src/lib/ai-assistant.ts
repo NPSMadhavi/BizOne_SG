@@ -609,7 +609,10 @@ export async function getUserVoiceMatch(companyId: number, userId: number): Prom
     );
     pending = Number(s.rows[0]?.n || 0) >= 3;
   }
-  return { enrolled: learnt || pending, pending, strictness: row?.match_strictness === "strict" ? "strict" : "standard" };
+  // Enrolled = a voiceprint exists. Samples saved but not learnt yet (pending) do not switch Voice
+  // Match on: until the voiceprint is made, voice works as before enrolling, instead of every
+  // command being refused as "still being set up" (for ever, when learning kept failing).
+  return { enrolled: learnt, pending, strictness: row?.match_strictness === "strict" ? "strict" : "standard" };
 }
 
 export async function setUserVoiceMatchStrictness(companyId: number, userId: number, strictness: unknown): Promise<VoiceMatchStrictness> {
@@ -689,13 +692,12 @@ async function verifyEnrolledSpeaker(
 
 export async function verifySpeaker(opts: { companyId: number; userId: number; wavBase64: string }) {
   const mine = await getUserVoiceMatch(opts.companyId, opts.userId).catch(() => ({ enrolled: false, pending: false, strictness: "standard" as const }));
-  if (mine.pending) {
-    // Saved but not learnt yet: learn it now in the background; until then no voice matches.
+  if (mine.pending && !mine.enrolled) {
+    // Saved but not learnt yet: learn it now in the background. Meanwhile the voice is not checked
+    // (as before enrolling): it is never refused for a setup step the user cannot finish.
     void enrollStoredVoices(opts.companyId).catch(() => undefined);
-    const decision = { allow: false, code: "VOICE_NOT_LEARNT", error: "Your voice is still being set up. Typing works meanwhile." };
-    await audit(opts.companyId, opts.userId, "verify_reject", decision.code);
-    const check: SpeakerCheck = { checkId: newSpeakerCheckId(), at: Date.now(), outcome: "unknown", speakerId: null, speakerUserId: null, allow: false };
-    return { ...decision, status: IGNORED_VOICE_MESSAGE, speaker: check.outcome, verified: false, checkId: check.checkId, check };
+    const check: SpeakerCheck = { checkId: newSpeakerCheckId(), at: Date.now(), outcome: "unknown", speakerId: null, speakerUserId: null, allow: true };
+    return { allow: true, code: "VOICE_NOT_LEARNT_YET", error: "", status: "Voice check skipped", speaker: check.outcome, verified: false, checkId: check.checkId, check };
   }
   if (mine.enrolled) return verifyEnrolledSpeaker(opts, mine.strictness);
   const config = await getCompanyAssistant(opts.companyId);

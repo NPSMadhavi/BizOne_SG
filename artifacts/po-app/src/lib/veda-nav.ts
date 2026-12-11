@@ -45,7 +45,9 @@ export const NAV_ROUTES: NavRouteEntry[] = [
   // (vouchers) at /projects stays reachable by its own name. Vouchers first, so "back" from
   // /projects/new returns to that list.
   { key: "project_vouchers", label: "Project Vouchers", path: "/projects", newPath: "/projects/new", aliases: ["project vouchers", "project voucher", "projects list", "project list", "project expenses", "project expense", "projects vouchers"], module: "projects", exactOnly: true },
-  { key: "projects", label: "Projects", path: "/projects/organizations-sites", newPath: "/projects/organizations-sites?vedaNew=1", aliases: ["project", "projects", "organization", "organisation", "new organization", "organizations and sites", "organisations and sites", "organizations sites", "projects organizations"], module: "projects" },
+  // No module: the sidebar shows Projects to everyone and the router does not gate this page, so the
+  // assistant must not refuse it either ("You don't have access to Projects" for an Admin).
+  { key: "projects", label: "Projects", path: "/projects/organizations-sites", newPath: "/projects/organizations-sites?vedaNew=1", aliases: ["project", "projects", "organization", "organisation", "new organization", "organizations and sites", "organisations and sites", "organizations sites", "projects organizations"] },
   { key: "point_of_sale", label: "Point of Sale", path: "/point-of-sale", aliases: ["point of sale", "pos"], module: "point_of_sale" },
   { key: "pos_reports", label: "POS Reports", path: "/point-of-sale/reports", aliases: ["pos report", "pos reports"], module: "pos_reports" },
   { key: "bill_of_materials", label: "Bill of Materials", path: "/bill-of-materials", aliases: ["bill of materials", "bom"], module: "bill_of_materials" },
@@ -465,4 +467,20 @@ export function getParentListRoute(currentPath: string): string | null {
     return matched ? matched.path : clean;
   }
   return null;
+}
+
+/**
+ * May the assistant open this page for the user? Only a page the app itself gates by a module is
+ * refused; everything else opens (Projects > Organizations & Sites is open to all, like its link).
+ */
+export function navPathAccess(path: string, hasModuleAccess: (m: any) => boolean): { allowed: boolean; label?: string } {
+  const clean = path.split("?")[0].replace(/\/new$/, "");
+  const entry = NAV_ROUTES.find(r => r.path === clean || r.newPath === path.split("?")[0]);
+  if (clean === "/accounting/income-expenses") {
+    return { allowed: ["accounting_pl", "accounting_income", "accounting_expenses"].some(hasModuleAccess), label: "Income & Expenses Reports" };
+  }
+  if (entry?.module && !hasModuleAccess(entry.module)) {
+    return { allowed: false, label: entry.label };
+  }
+  return { allowed: true };
 }

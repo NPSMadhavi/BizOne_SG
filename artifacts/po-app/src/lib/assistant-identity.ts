@@ -57,8 +57,14 @@ export function getAssistantIdentity(): AssistantIdentity {
   return current;
 }
 
+/**
+ * The assistant's name for words said or written outside React (banners, wake words, errors): the
+ * same name the header shows. Before the settings load that is the remembered name, never a stray
+ * built-in "Veda" while the header already says "Shekar".
+ */
 export function getAssistantName(): string {
-  return current.agentName || "Veda";
+  if (identityLoaded) return current.agentName || DEFAULT_ASSISTANT.agentName;
+  return rememberedAgentName() || current.agentName || DEFAULT_ASSISTANT.agentName;
 }
 
 // The company's chosen speaking voice, kept in the browser: after a page reload the first words
@@ -139,7 +145,10 @@ export function displayAssistantName(contextName?: string): string {
 export function setAssistantIdentity(next: Partial<AssistantIdentity> | null | undefined): AssistantIdentity {
   // The built-in defaults (before the company's settings load) are not a choice: keep the memory.
   const fromServer = Boolean(next) && next !== DEFAULT_ASSISTANT;
-  const name = sanitizeName(next?.agentName) || "Veda";
+  // An update without a name (a voices-only answer) keeps the name already chosen.
+  const name = sanitizeName(next?.agentName)
+    || (fromServer && identityLoaded ? current.agentName : "")
+    || DEFAULT_ASSISTANT.agentName;
   current = {
     agentName: name,
     wakeWord: sanitizeName(next?.wakeWord).slice(0, 60),
@@ -390,4 +399,9 @@ export function stripAssistantWake(raw: string, identity: AssistantIdentity = cu
 /** Voice Match is on for this user: their voice is learnt, so other voices are ignored. */
 export function voiceMatchOn(): boolean {
   return Boolean(current.myVoiceEnrolled);
+}
+
+/** The line shown when the assistant stands by: the same name as the panel header. */
+export function standbyMessage(): string {
+  return `Standing by. Say "${displayAssistantName()}" when you need me.`;
 }

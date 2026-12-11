@@ -200,7 +200,7 @@ export function stopVoiceRing(): void {
  * pauses in it) is left out, so even a short command reaches the voice check as voice.
  * Too little speech in it: the whole clip, unchanged (the server then decides).
  */
-export function voicedPart(clip: Float32Array, rate = 16000, maxSeconds = 4, minSeconds = 0.6): Float32Array {
+export function voicedPart(clip: Float32Array, rate = 16000, maxSeconds = 4, minSeconds = 0.4): Float32Array {
   const block = Math.max(1, Math.floor(rate * 0.05));
   const n = Math.floor(clip.length / block);
   if (n === 0) return clip;
@@ -220,7 +220,7 @@ export function voicedPart(clip: Float32Array, rate = 16000, maxSeconds = 4, min
 }
 
 export function recentWavBase64(seconds = 2.4): string | null {
-  if (ringSamples < ringRate * 0.8) return null;
+  if (ringSamples < ringRate * 0.5) return null;
   const need = Math.min(ringSamples, Math.floor(ringRate * Math.max(seconds, RING_SECONDS)));
   const samples = new Float32Array(need);
   let filled = 0;
@@ -232,7 +232,7 @@ export function recentWavBase64(seconds = 2.4): string | null {
   }
   const all = toRate16k(samples, ringRate);
   // Softer than the enrolment check: a quietly spoken command must still be checked.
-  if (speechLevel(all) < 0.004) return null;
+  if (speechLevel(all) < 0.003) return null;
   // The speech in the whole buffer (up to `seconds` of it), not the last seconds of silence.
   return encodeWavBase64(voicedPart(all, 16000, Math.max(seconds, 1.5)), 16000);
 }

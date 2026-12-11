@@ -1,3 +1,4 @@
+import { trustedSpeakerCheck, trustsRecentVerification, verifyHttpAnswer } from "../lib/veda-speaker-context.js";
 import { Router } from "express";
 import { logAudit } from "../lib/audit.js";
 import {
@@ -250,16 +251,26 @@ router.post("/ai-assistant/verify", async (req: any, res): Promise<void> => {
   const ids = sessionIds(req, res);
   if (!ids) return;
   if (limited(res, `verify:${ids.companyId}:${ids.userId}`, 40, 60_000)) return;
-  const result = await verifySpeaker({
-    companyId: ids.companyId,
-    userId: ids.userId,
-    wavBase64: String(req.body?.wavBase64 || ""),
-  });
+  const wavBase64 = String(req.body?.wavBase64 || "");
+  const verifiedAt = req.session?.vedaSpeakerVerifiedAt;
+  const now = Date.now();
+  // No clip at all (a one-word reply): only a session whose voice passed recently gets through.
+  let result: any = !wavBase64
+    ? { allow: false, code: "NO_CLIP", error: "Didn't catch enough of your voice to check it. Please say it again.", check: null }
+    : await verifySpeaker({ companyId: ids.companyId, userId: ids.userId, wavBase64 });
+  if (trustsRecentVerification(result.code, verifiedAt, now)) {
+    const check = trustedSpeakerCheck(ids.userId, now);
+    result = { allow: true, code: "SPEAKER_RECENTLY_VERIFIED", error: "", status: "Speaker Verified", verified: true, checkId: check.checkId, check };
+  }
+  // A passed command (checked or trusted) renews the session's trust; a refusal leaves it as it is.
+  if (req.session && (result.code === "SPEAKER_VERIFIED" || result.code === "SPEAKER_RECENTLY_VERIFIED")) {
+    req.session.vedaSpeakerVerifiedAt = now;
+  }
   // Kept server-side for the next chat turn (see lib/veda-speaker-context.ts); the browser
   // only gets the id back, never a way to claim an identity.
-  if (req.session) req.session.vedaSpeakerCheck = result.check;
-  const { check: _check, ...body } = result;
-  res.status(result.allow ? 200 : 403).json(body);
+  if (req.session && result.check) req.session.vedaSpeakerCheck = result.check;
+  const answer = verifyHttpAnswer(result);
+  res.status(answer.status).json(answer.body);
 });
 
 export default router;

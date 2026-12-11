@@ -36,3 +36,18 @@ assert.equal(created.type === "route" && created.isNew && created.entry.newPath,
 assert.equal(getParentListRoute("/projects/new"), "/projects");
 assert.equal(getParentListRoute("/projects/12"), "/projects");
 console.log("veda-nav-projects tests passed");
+
+// "Open projects" for an Admin whose company's business modules leave out "projects" (the browser's
+// hasModuleAccess then says no even for an Admin, while the sidebar still shows Projects): it opens
+// instead of "You don't have access to Projects."
+{
+  const { navPathAccess, findNavByKey: byKey } = await import("../veda-nav.ts");
+  const noProjects = (m: string) => m !== "projects";
+  assert.equal(byKey("projects")?.module, undefined);
+  assert.deepEqual(navPathAccess("/projects/organizations-sites", noProjects), { allowed: true });
+  assert.deepEqual(navPathAccess("/projects/organizations-sites?vedaNew=1", noProjects), { allowed: true });
+  // Pages the app does gate are still refused without their module.
+  assert.equal(navPathAccess("/projects", noProjects).allowed, false);
+  assert.equal(navPathAccess("/projects", () => true).allowed, true);
+  console.log("veda-nav-projects: Projects opens without the projects module");
+}

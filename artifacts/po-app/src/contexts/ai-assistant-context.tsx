@@ -28,7 +28,7 @@ export function AiAssistantProvider({ children }: { children: ReactNode }) {
     setAssistantScope(userId, companyId);
     setAssistantIdentity(DEFAULT_ASSISTANT);
     setIdentity(startupIdentity());
-    if (!companyId || !user) return;
+    if (!companyId || userId == null) return;
     let cancelled = false;
     void fetch("/api/ai-assistant", { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
@@ -42,7 +42,8 @@ export function AiAssistantProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [companyId, user, userId]);
+    // userId, not the user object: a refreshed session object must not reset the name to the defaults.
+  }, [companyId, userId]);
 
   useEffect(() => {
     const onConfig = (event: Event) => {

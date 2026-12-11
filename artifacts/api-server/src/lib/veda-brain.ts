@@ -12,6 +12,7 @@
  *
  * Off unless VEDA_BRAIN=engine and AGENT_ENGINE_URL / AGENT_ENGINE_API_KEY are set.
  */
+import { isNewRequestWhilePending } from "./veda-confirm-loop.js";
 import {
   AgentEngineError,
   AgentRunConflict,
@@ -196,7 +197,11 @@ export async function driveBrainTurn(input: {
     if (input.isCurrent && !input.isCurrent()) throw new BrainTurnSuperseded();
   };
   let view: AgentRunView;
-  if (input.pending) {
+  // The user moved on instead of answering the waiting question: start their new request; the old
+  // question is dropped (it was asked again twice while "open a form…" was ignored).
+  if (input.pending && isNewRequestWhilePending(input.pending.status, input.message)) {
+    view = await input.start();
+  } else if (input.pending) {
     try {
       view = await cont(input.pending.runId, {
         owner: input.owner, pendingId: input.pending.pendingId,

@@ -28,10 +28,17 @@ const join = (...parts: Float32Array[]) => {
   assert.ok(sec <= 4.01 && sec >= 3.9, `capped at 4 s of speech (${sec.toFixed(2)} s)`);
 }
 
-// Too little speech to pick out: the clip is passed on unchanged (the server decides).
+// Too little speech to pick out (under 0.4 s with padding): passed on unchanged (the server decides).
 {
-  const clip = join(hiss(3), tone(0.1), hiss(1));
+  const clip = join(hiss(3), tone(0.04), hiss(1));
   assert.equal(voicedPart(clip, RATE), clip);
+}
+
+// A quick "yes" (about 0.3 s) is now enough to be picked out (the minimum was 0.6 s).
+{
+  const clip = join(hiss(3), tone(0.3), hiss(2));
+  const sec = voicedPart(clip, RATE).length / RATE;
+  assert.ok(sec >= 0.3 && sec <= 0.7, `short yes kept as speech (${sec.toFixed(2)} s)`);
 }
 
 // Silence only: unchanged too (the caller already refuses a silent buffer).

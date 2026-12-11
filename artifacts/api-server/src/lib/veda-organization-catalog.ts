@@ -4,6 +4,20 @@ export const ORGANIZATION_TOOLS = [
   {
     type: "function",
     function: {
+      name: "openOrganization",
+      description: "Open an EXISTING organization on Projects > Organizations & Sites by its name (\"open Prem organization\", \"show the Acme organization\"): finds it and selects it on the page, showing its sites. Use this for open/show/go to an organization, never openForm (that makes a NEW one). If none matches, it says so: then tell the user and ask whether to create one.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "The organization's name as the user said it, e.g. \"Prem\"." },
+          id: { type: "number", description: "Optional: the id from findOrganizations." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "findOrganizations",
       description: "READ-ONLY: Find organizations on the Projects > Organizations & Sites page by name, code or contact (empty query lists all). Returns id, name, code, linked customer, contacts, notes and site count.",
       parameters: {

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useSearch } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Building2, MapPin, Layers, Plus, Pencil, Trash2, ChevronLeft, ChevronRight,
@@ -85,17 +86,31 @@ export default function OrganizationsSitesPage() {
   const [orgSearch, setOrgSearch] = useState("");
 
   const [orgModal, setOrgModal] = useState<{ open: boolean; editing: Org | null }>({ open: false, editing: null });
-  // "Create a new project" (sidebar Projects = this page): the assistant opens it with ?vedaNew=1,
-  // which opens the New Organization dialog, as the customers page does.
+  // The assistant drives this page by its address (also when the page is already open):
+  // ?vedaNew=1 opens the New Organization dialog ("create a new project"); ?vedaOrg=<id> opens
+  // that existing organization ("open Prem organization"), as a click on its row does.
+  const search = useSearch();
+  const [pendingOrgId, setPendingOrgId] = useState<number | null>(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("vedaNew") !== "1") return;
-    setOrgModal({ open: true, editing: null });
-    params.delete("vedaNew");
+    const params = new URLSearchParams(search);
+    let changed = false;
+    if (params.get("vedaNew") === "1") {
+      setOrgModal({ open: true, editing: null });
+      params.delete("vedaNew");
+      changed = true;
+    }
+    const orgId = Number(params.get("vedaOrg"));
+    if (Number.isInteger(orgId) && orgId > 0) {
+      setOrgModal({ open: false, editing: null });
+      setPendingOrgId(orgId);
+      params.delete("vedaOrg");
+      changed = true;
+    }
+    if (!changed) return;
     const qs = params.toString();
     window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-  }, []);
+  }, [search]);
   const [chooseCustomerOpen, setChooseCustomerOpen] = useState(false);
   const [siteModal, setSiteModal] = useState<{ open: boolean; editing: Site | null }>({ open: false, editing: null });
   const [levelModal, setLevelModal] = useState<{ open: boolean; editing: Level | null }>({ open: false, editing: null });
@@ -117,6 +132,14 @@ export default function OrganizationsSitesPage() {
     queryFn: () => apiFetch("/api/organizations"),
     enabled: !!selectedCompany,
   });
+  // Select the organization the assistant asked for once the list has it.
+  useEffect(() => {
+    if (pendingOrgId == null) return;
+    const org = orgs.find((o) => o.id === pendingOrgId);
+    if (!org) return;
+    setSelectedOrg(org);
+    setPendingOrgId(null);
+  }, [pendingOrgId, orgs]);
 
   const { data: sites = [], isLoading: sitesLoading } = useQuery<Site[]>({
     queryKey: ["/api/organizations", selectedOrg?.id, "sites"],
