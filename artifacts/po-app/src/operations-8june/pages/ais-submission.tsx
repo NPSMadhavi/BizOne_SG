@@ -75,7 +75,7 @@ export default function AisSubmissionPage() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const search = useSearch();
-  const [year, setYear] = useState(() => parseYearFromSearch(search) || "2026");
+  const [year, setYear] = useState(() => parseYearFromSearch(search) || String(new Date().getFullYear() + 1));
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [submittedIds, setSubmittedIds] = useState<number[]>([]);
@@ -95,10 +95,11 @@ export default function AisSubmissionPage() {
   });
 
   const assessmentYear = year ? Number(year) : null;
-  const hasYear = assessmentYear != null && Number.isFinite(assessmentYear);
+  const incomeYear = assessmentYear != null && Number.isFinite(assessmentYear) ? assessmentYear - 1 : null;
+  const hasYear = incomeYear != null && Number.isFinite(incomeYear);
 
   const lines = useMemo(() => {
-    if (!hasYear || assessmentYear == null) return [];
+    if (!hasYear || incomeYear == null) return [];
     return employees.map((employee) => {
       const config =
         payrollConfigs.find(
@@ -108,11 +109,11 @@ export default function AisSubmissionPage() {
         employee,
         payrollRecords,
         config,
-        assessmentYear,
+        incomeYear,
         submittedIds.includes(employee.id),
       );
     });
-  }, [employees, payrollRecords, payrollConfigs, assessmentYear, hasYear, submittedIds]);
+  }, [employees, payrollRecords, payrollConfigs, incomeYear, hasYear, submittedIds]);
 
   const departments = useMemo(() => {
     const values = new Set<string>();
@@ -435,7 +436,7 @@ export default function AisSubmissionPage() {
                   <SelectValue placeholder="Select year" />
                 </SelectTrigger>
                 <SelectContent>
-                  {[2024, 2025, 2026, 2027, 2028].map((y) => (
+                  {[2024, 2025, 2026, 2027, 2028, 2029].map((y) => (
                     <SelectItem key={y} value={String(y)}>{y}</SelectItem>
                   ))}
                 </SelectContent>

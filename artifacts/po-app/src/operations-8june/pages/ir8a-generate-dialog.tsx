@@ -18,7 +18,7 @@ export type Ir8aAttentionRow = {
   issue: string;
 };
 
-const YEARS = [2024, 2025, 2026, 2027, 2028];
+const YEARS = [2024, 2025, 2026, 2027, 2028, 2029];
 
 function GenerateStepper() {
   const steps = [

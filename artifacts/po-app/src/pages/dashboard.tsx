@@ -116,40 +116,51 @@ function niceChartMax(rawMax: number) {
 
 type ChartSeriesFocus = "both" | "income" | "expense";
 
-/** Rounded-top vertical bar path for a professional grouped bar chart. */
-function roundedBarPath(x: number, y: number, w: number, h: number, r: number) {
-  const radius = Math.max(0, Math.min(r, w / 2, h));
-  if (h <= 0 || w <= 0) return "";
-  if (radius <= 0.5) {
-    return `M ${x} ${y + h} L ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} Z`;
-  }
-  return [
-    `M ${x} ${y + h}`,
-    `L ${x} ${y + radius}`,
-    `Q ${x} ${y} ${x + radius} ${y}`,
-    `L ${x + w - radius} ${y}`,
-    `Q ${x + w} ${y} ${x + w} ${y + radius}`,
-    `L ${x + w} ${y + h}`,
-    "Z",
-  ].join(" ");
+function tipMoney(v: number) {
+  return `$${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(v || 0))}`;
 }
 
-function BarChart({
+function monthShortLabel(d: Date) {
+  return d.toLocaleDateString("en-US", { month: "short" });
+}
+
+/** Build a smooth Catmull-Rom → cubic Bezier path through points. */
+function smoothLinePath(points: Array<{ x: number; y: number }>) {
+  if (points.length === 0) return "";
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i - 1] || points[i];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2] || p2;
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+  }
+  return d;
+}
+
+function AreaChart({
   incomeValues,
   expenseValues,
   labels,
+  tipLabels,
   focus = "both",
 }: {
   incomeValues: number[];
   expenseValues: number[];
   labels: string[];
+  tipLabels?: string[];
   focus?: ChartSeriesFocus;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const padL = 48;
-  const padR = 18;
-  const padT = 22;
-  const padB = 38;
+  const padL = 44;
+  const padR = 20;
+  const padT = 36;
+  const padB = 36;
   const width = 640;
   const height = 292;
   const plotW = width - padL - padR;
@@ -158,59 +169,49 @@ function BarChart({
   const n = Math.max(incomeValues.length, expenseValues.length, labels.length, 1);
   const incomeDimmed = focus === "expense";
   const expenseDimmed = focus === "income";
+  const showIncome = focus !== "expense";
+  const showExpense = focus !== "income";
   const rawMax = Math.max(...incomeValues, ...expenseValues, 0);
   const maxVal = niceChartMax(rawMax);
   const ticks = [0, 1, 2, 3, 4].map((i) => (maxVal * (4 - i)) / 4);
 
-  const groupGap = Math.min(28, Math.max(10, plotW / (n * 4)));
-  const groupW = (plotW - groupGap * (n + 1)) / n;
-  const barGap = Math.max(4, Math.min(10, groupW * 0.12));
-  const barW = Math.max(8, Math.min(34, (groupW - barGap) / 2));
-  const showSingle =
-    focus === "income" ? "income" : focus === "expense" ? "expense" : "both";
-
-  const groups = Array.from({ length: n }, (_, i) => {
-    const groupX = padL + groupGap + i * (groupW + groupGap);
+  const points = Array.from({ length: n }, (_, i) => {
+    const x = n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
     const income = Math.max(0, incomeValues[i] ?? 0);
     const expense = Math.max(0, expenseValues[i] ?? 0);
-    const incomeH = (income / maxVal) * plotH;
-    const expenseH = (expense / maxVal) * plotH;
-    const pairW =
-      showSingle === "both" ? barW * 2 + barGap : barW;
-    const startX = groupX + Math.max(0, (groupW - pairW) / 2);
-    const incomeX = showSingle === "expense" ? startX : startX;
-    const expenseX =
-      showSingle === "income"
-        ? startX
-        : showSingle === "expense"
-          ? startX
-          : startX + barW + barGap;
     return {
       i,
       label: labels[i] ?? "",
+      tipLabel: tipLabels?.[i] || labels[i] || "",
       income,
       expense,
-      incomeX,
-      expenseX,
-      incomeY: baselineY - incomeH,
-      expenseY: baselineY - expenseH,
-      incomeH,
-      expenseH,
-      centerX: groupX + groupW / 2,
+      x,
+      incomeY: baselineY - (income / maxVal) * plotH,
+      expenseY: baselineY - (expense / maxVal) * plotH,
     };
   });
 
+  const incomePts = points.map((p) => ({ x: p.x, y: p.incomeY }));
+  const expensePts = points.map((p) => ({ x: p.x, y: p.expenseY }));
+  const incomeLine = smoothLinePath(incomePts);
+  const expenseLine = smoothLinePath(expensePts);
+  const incomeArea =
+    incomeLine
+      ? `${incomeLine} L ${points[points.length - 1].x} ${baselineY} L ${points[0].x} ${baselineY} Z`
+      : "";
+  const expenseArea =
+    expenseLine
+      ? `${expenseLine} L ${points[points.length - 1].x} ${baselineY} L ${points[0].x} ${baselineY} Z`
+      : "";
+
   const tipW = 168;
-  const tipH = 92;
-  const active = hoverIdx != null ? groups[hoverIdx] : null;
+  const tipH = 108;
+  const active = hoverIdx != null ? points[hoverIdx] : null;
   const tipX = active
-    ? Math.min(Math.max(active.centerX - tipW / 2, padL), width - padR - tipW)
+    ? Math.min(Math.max(active.x - tipW / 2, padL), width - padR - tipW)
     : padL;
   const tipY = active
-    ? Math.max(
-        padT,
-        Math.min(active.incomeY, active.expenseY) - tipH - 12,
-      )
+    ? Math.max(padT + 4, Math.min(active.incomeY, active.expenseY) - tipH - 14)
     : padT;
   const netAtPoint = active ? active.income - active.expense : 0;
 
@@ -223,11 +224,11 @@ function BarChart({
     }
     let best = 0;
     let bestDist = Infinity;
-    for (const g of groups) {
-      const d = Math.abs(g.centerX - x);
+    for (const p of points) {
+      const d = Math.abs(p.x - x);
       if (d < bestDist) {
         bestDist = d;
-        best = g.i;
+        best = p.i;
       }
     }
     setHoverIdx(best);
@@ -239,161 +240,156 @@ function BarChart({
       className="h-full min-h-[280px] w-full cursor-crosshair"
       preserveAspectRatio="xMidYMid meet"
       role="img"
-      aria-label="Income vs expense bar chart"
+      aria-label="Income vs expense area chart"
       onMouseMove={onMove}
       onMouseLeave={() => setHoverIdx(null)}
     >
       <defs>
-        <linearGradient id="dashIncomeBar" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#5BA3F5" />
-          <stop offset="45%" stopColor="#2B7BE8" />
-          <stop offset="100%" stopColor="#1D5FC4" />
+        <linearGradient id="dashIncomeArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.45" />
+          <stop offset="55%" stopColor="#93C5FD" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#DBEAFE" stopOpacity="0.02" />
         </linearGradient>
-        <linearGradient id="dashExpenseBar" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#4A67B8" />
-          <stop offset="50%" stopColor="#1E3A8A" />
-          <stop offset="100%" stopColor="#152A63" />
+        <linearGradient id="dashExpenseArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1E3A8A" stopOpacity="0.42" />
+          <stop offset="55%" stopColor="#274690" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#1E3A8A" stopOpacity="0.02" />
         </linearGradient>
-        <linearGradient id="dashPlotWash" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#F4F8FD" />
-          <stop offset="100%" stopColor="#EEF3FB" />
-        </linearGradient>
-        <filter id="dashBarSoft" x="-30%" y="-20%" width="160%" height="150%">
-          <feDropShadow dx="0" dy="4" stdDeviation="3.5" floodColor="#1E3A8A" floodOpacity="0.18" />
-        </filter>
         <filter id="dashTipSoft" x="-20%" y="-20%" width="140%" height="140%">
-          <feDropShadow dx="0" dy="6" stdDeviation="5" floodColor="#0B1630" floodOpacity="0.28" />
+          <feDropShadow dx="0" dy="8" stdDeviation="6" floodColor="#0B1630" floodOpacity="0.22" />
         </filter>
-        <pattern id="dashPlotDots" width="12" height="12" patternUnits="userSpaceOnUse">
-          <circle cx="1.2" cy="1.2" r="0.9" fill="#D5E0F2" opacity="0.55" />
-        </pattern>
       </defs>
-
-      <rect x={padL} y={padT} width={plotW} height={plotH} fill="url(#dashPlotWash)" rx="14" />
-      <rect x={padL} y={padT} width={plotW} height={plotH} fill="url(#dashPlotDots)" rx="14" opacity="0.55" />
 
       {ticks.map((tick, i) => {
         const y = padT + (i / 4) * plotH;
         return (
           <g key={`tick-${i}`}>
             <line
-              x1={padL + 6}
+              x1={padL}
               y1={y}
-              x2={width - padR - 6}
+              x2={width - padR}
               y2={y}
-              stroke={i === 4 ? "#C5D2E8" : "#DCE5F4"}
-              strokeWidth={i === 4 ? 1.4 : 1}
-              strokeDasharray={i === 4 ? undefined : "2 6"}
+              stroke="#E2E8F0"
+              strokeWidth={1}
+              strokeDasharray={i === 4 ? undefined : "3 5"}
             />
             <text
-              x={padL - 10}
+              x={padL - 8}
               y={y + 3.5}
               textAnchor="end"
-              fill="#7B8BA5"
+              fill="#94A3B8"
               fontSize="10.5"
               fontFamily="ui-sans-serif, system-ui, sans-serif"
               fontWeight="500"
             >
-              {formatAxisTick(tick)}
+              ${formatAxisTick(tick)}
             </text>
           </g>
         );
       })}
 
-      {groups.map((g) => {
-        const activeGroup = hoverIdx === g.i;
-        const incomePath = roundedBarPath(g.incomeX, g.incomeY, barW, g.incomeH, 8);
-        const expensePath = roundedBarPath(g.expenseX, g.expenseY, barW, g.expenseH, 8);
-        return (
-          <g key={`group-${g.i}`}>
-            {activeGroup ? (
-              <rect
-                x={g.centerX - groupW / 2 - 2}
-                y={padT + 4}
-                width={groupW + 4}
-                height={plotH - 4}
-                rx="10"
-                fill="#2B7BE8"
-                opacity="0.05"
-              />
-            ) : null}
+      {showExpense && expenseArea ? (
+        <path d={expenseArea} fill="url(#dashExpenseArea)" opacity={expenseDimmed ? 0.2 : 1} />
+      ) : null}
+      {showIncome && incomeArea ? (
+        <path d={incomeArea} fill="url(#dashIncomeArea)" opacity={incomeDimmed ? 0.2 : 1} />
+      ) : null}
 
-            {showSingle !== "income" && expensePath ? (
-              <path
-                d={expensePath}
-                fill="url(#dashExpenseBar)"
-                opacity={expenseDimmed ? 0.22 : activeGroup ? 1 : 0.92}
-                filter={activeGroup && !expenseDimmed ? "url(#dashBarSoft)" : undefined}
-              />
-            ) : null}
-            {showSingle !== "expense" && incomePath ? (
-              <path
-                d={incomePath}
-                fill="url(#dashIncomeBar)"
-                opacity={incomeDimmed ? 0.22 : activeGroup ? 1 : 0.95}
-                filter={activeGroup && !incomeDimmed ? "url(#dashBarSoft)" : undefined}
-              />
-            ) : null}
+      {showExpense && expenseLine ? (
+        <path
+          d={expenseLine}
+          fill="none"
+          stroke="#1E3A8A"
+          strokeWidth={2.6}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          opacity={expenseDimmed ? 0.25 : 1}
+        />
+      ) : null}
+      {showIncome && incomeLine ? (
+        <path
+          d={incomeLine}
+          fill="none"
+          stroke="#60A5FA"
+          strokeWidth={2.6}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          opacity={incomeDimmed ? 0.25 : 1}
+        />
+      ) : null}
 
-            <text
-              x={g.centerX}
-              y={height - 10}
-              fill={activeGroup ? "#1E3A8A" : "#7B8BA5"}
-              fontSize="10.5"
-              fontFamily="ui-sans-serif, system-ui, sans-serif"
-              fontWeight={activeGroup ? "700" : "500"}
-              textAnchor="middle"
-            >
-              {g.label}
-            </text>
-          </g>
-        );
-      })}
+      {points.map((p) => (
+        <g key={`x-${p.i}`}>
+          <rect x={p.x - 2.5} y={baselineY + 4} width="5" height="5" rx="1" fill="#CBD5E1" />
+          <text
+            x={p.x}
+            y={height - 8}
+            fill={hoverIdx === p.i ? "#1E3A8A" : "#94A3B8"}
+            fontSize="10.5"
+            fontFamily="ui-sans-serif, system-ui, sans-serif"
+            fontWeight={hoverIdx === p.i ? "700" : "500"}
+            textAnchor="middle"
+          >
+            {p.label}
+          </text>
+        </g>
+      ))}
 
       {/* Legend */}
-      <g transform={`translate(${padL + 10}, ${padT + 10})`}>
-        <rect width="148" height="24" rx="12" fill="#FFFFFF" opacity="0.94" />
-        <circle cx="14" cy="12" r="3.6" fill="#2B7BE8" />
-        <text x="22" y="15.5" fill="#4A5A78" fontSize="10" fontWeight="600">
-          Income
-        </text>
-        <circle cx="78" cy="12" r="3.6" fill="#1E3A8A" />
-        <text x="86" y="15.5" fill="#4A5A78" fontSize="10" fontWeight="600">
-          Expense
-        </text>
+      <g transform={`translate(${padL}, 8)`}>
+        <rect width="148" height="22" rx="11" fill="#FFFFFF" stroke="#E8EEF5" />
+        <circle cx="14" cy="11" r="3.5" fill="#60A5FA" />
+        <text x="22" y="14.5" fill="#64748B" fontSize="10" fontWeight="600">Income</text>
+        <circle cx="78" cy="11" r="3.5" fill="#1E3A8A" />
+        <text x="86" y="14.5" fill="#64748B" fontSize="10" fontWeight="600">Expense</text>
       </g>
 
       {active ? (
-        <g pointerEvents="none" filter="url(#dashTipSoft)">
-          <rect x={tipX} y={tipY} width={tipW} height={tipH} rx="14" fill="#0B1630" opacity="0.96" />
-          <rect x={tipX} y={tipY} width="4" height={tipH} rx="2" fill="#2B7BE8" />
-          <text x={tipX + 16} y={tipY + 20} fill="#94A3B8" fontSize="10" fontWeight="600">
-            {active.label}
-          </text>
-          <circle cx={tipX + 20} cy={tipY + 38} r="3.5" fill="#2B7BE8" />
-          <text x={tipX + 30} y={tipY + 41} fill="#CBD5E1" fontSize="10">
-            Income
-          </text>
-          <text x={tipX + tipW - 14} y={tipY + 41} fill="#FFFFFF" fontSize="11" fontWeight="700" textAnchor="end">
-            {money(active.income)}
-          </text>
-          <circle cx={tipX + 20} cy={tipY + 56} r="3.5" fill="#1E3A8A" />
-          <text x={tipX + 30} y={tipY + 59} fill="#CBD5E1" fontSize="10">
-            Expense
-          </text>
-          <text x={tipX + tipW - 14} y={tipY + 59} fill="#FFFFFF" fontSize="11" fontWeight="700" textAnchor="end">
-            {money(active.expense)}
-          </text>
-          <text
-            x={tipX + 16}
-            y={tipY + 80}
-            fill={netAtPoint >= 0 ? "#86EFAC" : "#FCA5A5"}
-            fontSize="10"
-            fontWeight="700"
-          >
-            Net {netAtPoint >= 0 ? "+" : "−"}
-            {money(Math.abs(netAtPoint))}
-          </text>
+        <g pointerEvents="none">
+          <line
+            x1={active.x}
+            y1={padT}
+            x2={active.x}
+            y2={baselineY}
+            stroke="#94A3B8"
+            strokeWidth={1.2}
+            strokeDasharray="3 4"
+          />
+          {showExpense ? (
+            <circle cx={active.x} cy={active.expenseY} r="5" fill="#FFFFFF" stroke="#1E3A8A" strokeWidth="2.5" />
+          ) : null}
+          {showIncome ? (
+            <circle cx={active.x} cy={active.incomeY} r="5" fill="#FFFFFF" stroke="#60A5FA" strokeWidth="2.5" />
+          ) : null}
+
+          <g filter="url(#dashTipSoft)">
+            <rect x={tipX} y={tipY} width={tipW} height={tipH} rx="14" fill="#FFFFFF" stroke="#E8EEF5" />
+            <text x={tipX + 14} y={tipY + 22} fill="#0F172A" fontSize="12" fontWeight="700">
+              {active.tipLabel}
+            </text>
+            <circle cx={tipX + 18} cy={tipY + 42} r="3.5" fill="#60A5FA" />
+            <text x={tipX + 28} y={tipY + 45} fill="#64748B" fontSize="11">Income</text>
+            <text x={tipX + tipW - 14} y={tipY + 45} fill="#0F172A" fontSize="12" fontWeight="700" textAnchor="end">
+              {tipMoney(active.income)}
+            </text>
+            <circle cx={tipX + 18} cy={tipY + 64} r="3.5" fill="#1E3A8A" />
+            <text x={tipX + 28} y={tipY + 67} fill="#64748B" fontSize="11">Expense</text>
+            <text x={tipX + tipW - 14} y={tipY + 67} fill="#0F172A" fontSize="12" fontWeight="700" textAnchor="end">
+              {tipMoney(active.expense)}
+            </text>
+            <circle cx={tipX + 18} cy={tipY + 86} r="3.5" fill="#94A3B8" />
+            <text x={tipX + 28} y={tipY + 89} fill="#64748B" fontSize="11">Net</text>
+            <text
+              x={tipX + tipW - 14}
+              y={tipY + 89}
+              fill={netAtPoint >= 0 ? "#16A34A" : "#DC2626"}
+              fontSize="12"
+              fontWeight="700"
+              textAnchor="end"
+            >
+              {tipMoney(netAtPoint)}
+            </text>
+          </g>
         </g>
       ) : null}
     </svg>
@@ -668,24 +664,77 @@ export default function Dashboard() {
     const payable = monthVendorInvoices
       .reduce((s, vi) => s + vendorOutstanding(vi), 0);
 
-    // Chart series: prefer Income & Expenses monthly series when available
+    // Chart series: prefer Income & Expenses monthly series; pad every calendar month in range
     const ieSeries = Array.isArray(ieDash?.monthlySeries) ? ieDash.monthlySeries : [];
-    let weeks: Array<{ inc: number; exp: number; start: Date; end: Date; label?: string }>;
-    if (useIeTotals && ieSeries.length > 0) {
-      weeks = ieSeries.map((row) => {
+    const ieByMonth = new Map(ieSeries.map((row) => [String(row.month), row]));
+    const monthBuckets: Array<{ key: string; start: Date; end: Date }> = [];
+    {
+      const cursor = new Date(rangeFrom.getFullYear(), rangeFrom.getMonth(), 1);
+      const last = new Date(rangeTo.getFullYear(), rangeTo.getMonth(), 1);
+      while (cursor <= last && monthBuckets.length < 24) {
+        const y = cursor.getFullYear();
+        const m = cursor.getMonth();
+        monthBuckets.push({
+          key: `${y}-${String(m + 1).padStart(2, "0")}`,
+          start: new Date(y, m, 1),
+          end: new Date(y, m + 1, 0),
+        });
+        cursor.setMonth(cursor.getMonth() + 1);
+      }
+    }
+
+    let weeks: Array<{ inc: number; exp: number; start: Date; end: Date; label?: string; tipLabel?: string }>;
+    if (useIeTotals && (ieSeries.length > 0 || monthBuckets.length > 0)) {
+      const buckets = monthBuckets.length > 0 ? monthBuckets : ieSeries.map((row) => {
         const [y, m] = String(row.month || "").split("-").map(Number);
-        const start = new Date(y || rangeFrom.getFullYear(), (m || 1) - 1, 1);
-        const end = new Date(y || rangeFrom.getFullYear(), m || 1, 0);
         return {
-          inc: Number(row.income) || 0,
-          exp: Number(row.expense) || 0,
-          start,
-          end,
-          label: start.toLocaleDateString("en-GB", { month: "short", year: "2-digit" }),
+          key: String(row.month),
+          start: new Date(y || rangeFrom.getFullYear(), (m || 1) - 1, 1),
+          end: new Date(y || rangeFrom.getFullYear(), m || 1, 0),
+        };
+      });
+      weeks = buckets.map((b) => {
+        const row = ieByMonth.get(b.key);
+        return {
+          inc: Number(row?.income) || 0,
+          exp: Number(row?.expense) || 0,
+          start: b.start,
+          end: b.end,
+          label: monthShortLabel(b.start),
+          tipLabel: b.start.toLocaleDateString("en-US", { month: "long" }),
+        };
+      });
+    } else if (monthBuckets.length >= 2) {
+      weeks = monthBuckets.map((b) => {
+        const inc =
+          invList
+            .filter((i) => inRange(i.issueDate || i.createdAt, b.start, b.end))
+            .filter((i) => i.status !== "void" && i.status !== "cancelled" && i.status !== "draft")
+            .reduce((s, i) => s + (parseFloat(i.totalAmount) || 0), 0)
+          + incomeList
+            .filter((r) => inRange(r.incomeDate || r.createdAt, b.start, b.end))
+            .filter((r) => String(r.status || "").toLowerCase() !== "void")
+            .reduce((s, r) => s + incomeRecordAmount(r), 0);
+        const exp =
+          expList
+            .filter((e) => inRange(e.expenseDate || e.createdAt, b.start, b.end))
+            .filter((e) => String(e.status || "").toLowerCase() !== "void")
+            .reduce((s, e) => s + expenseRecordAmount(e), 0)
+          + viList
+            .filter((vi) => inRange(vi.piDate || vi.createdAt, b.start, b.end))
+            .filter((vi) => vi.status !== "void" && vi.status !== "cancelled" && vi.status !== "draft")
+            .reduce((s, vi) => s + (parseFloat(String(vi.totalAmount)) || 0), 0);
+        return {
+          inc,
+          exp,
+          start: b.start,
+          end: b.end,
+          label: monthShortLabel(b.start),
+          tipLabel: b.start.toLocaleDateString("en-US", { month: "long" }),
         };
       });
     } else {
-      // Split selected range into 5 buckets for the overview chart
+      // Short ranges: split into up to 5 buckets
       const spanMs = Math.max(rangeTo.getTime() - rangeFrom.getTime(), 24 * 60 * 60 * 1000);
       const bucketCount = 5;
       const bucketMs = spanMs / bucketCount;
@@ -710,7 +759,14 @@ export default function Dashboard() {
             .filter((vi) => inRange(vi.piDate || vi.createdAt, start, end))
             .filter((vi) => vi.status !== "void" && vi.status !== "cancelled" && vi.status !== "draft")
             .reduce((s, vi) => s + (parseFloat(String(vi.totalAmount)) || 0), 0);
-        return { inc, exp, start, end };
+        return {
+          inc,
+          exp,
+          start,
+          end,
+          label: start.toLocaleDateString("en-GB", { day: "2-digit", month: "short" }),
+          tipLabel: start.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+        };
       });
     }
 
@@ -743,13 +799,19 @@ export default function Dashboard() {
 
     const chartLabels = weeks.map((w, i) =>
       w.label
-        || (i === weeks.length - 1 ? rangeTo : w.start).toLocaleDateString("en-GB", {
-          day: "2-digit",
+        || (i === weeks.length - 1 ? rangeTo : w.start).toLocaleDateString("en-US", {
           month: "short",
         }),
     );
+    const chartTipLabels = weeks.map((w, i) =>
+      w.tipLabel
+        || chartLabels[i]
+        || "",
+    );
     const incomeValues = weeks.map((w) => w.inc);
     const expenseValues = weeks.map((w) => w.exp);
+    // Chart point Net = income − expense (same rule as card Net Profit).
+    // Series sums should match card totals when IE monthly series drives both.
 
     const overdueCount = monthInvoices.filter((i) => {
       if (["paid", "void", "cancelled", "draft"].includes(String(i.status))) return false;
@@ -858,7 +920,8 @@ export default function Dashboard() {
       donutSegments,
       incomeValues,
       expenseValues,
-      chartLabels: chartLabels.slice(0, Math.max(5, chartLabels.length)),
+      chartLabels,
+      chartTipLabels,
       overdueCount,
       overdueAmount: overdueReceivable,
       draftCount,
@@ -1239,7 +1302,7 @@ export default function Dashboard() {
                 Income vs Expense Overview
               </h2>
               <p className="mt-1 text-[12px] text-[#7B8BA5]">
-                Period totals with trend — select a series to focus the chart
+                Hover the chart for details • Click a tile to focus a series
               </p>
             </div>
             <DropdownMenu>
@@ -1375,10 +1438,11 @@ export default function Dashboard() {
           })()}
 
           <div className="relative mt-auto min-h-[280px] flex-1 rounded-2xl border border-[#E6EDF8] bg-[#FBFCFE] px-1 pt-1 pb-0">
-            <BarChart
+            <AreaChart
               incomeValues={metrics.incomeValues}
               expenseValues={metrics.expenseValues}
               labels={metrics.chartLabels}
+              tipLabels={metrics.chartTipLabels}
               focus={chartFocus}
             />
           </div>

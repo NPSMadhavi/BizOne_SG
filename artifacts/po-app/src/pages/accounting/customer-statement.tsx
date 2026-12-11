@@ -43,6 +43,29 @@ interface CustomerSummaryRow {
   balance: number;
   invoices: number;
 }
+interface StmtLine {
+  date: string | null;
+  invoiceNumber: string;
+  description: string;
+  charges: number;
+  credits: number;
+  lineTotal: number;
+}
+interface StmtMeta {
+  statementNumber: string;
+  statementDate: string;
+  customerId: string;
+  billTo: { contact?: string; name: string; addressLines: string[] };
+  summary: {
+    previousBalance: number;
+    credits: number;
+    newCharges: number;
+    totalBalanceDue: number;
+    paymentDueDate: string;
+  };
+  accountCurrentBalance: number;
+  isCredit?: boolean;
+}
 interface StmtData {
   customer: string;
   customerNames: string[];
@@ -51,6 +74,8 @@ interface StmtData {
   totalBilled: number;
   totalPaid: number;
   balance: number;
+  lines?: StmtLine[];
+  statement?: StmtMeta;
 }
 
 function fmtAmt(n: number) {
@@ -61,6 +86,25 @@ function fmtDate(d: string | null) {
   return new Date(d + "T00:00:00").toLocaleDateString("en-SG", { day: "2-digit", month: "short", year: "numeric" });
 }
 
+function readStmtQuery() {
+  if (typeof window === "undefined") return { customer: "", from: "", to: "" };
+  const q = new URLSearchParams(window.location.search);
+  return {
+    customer: q.get("customer") || "",
+    from: q.get("from") || "",
+    to: q.get("to") || "",
+  };
+}
+
+function buildStmtReturnPath(customer: string, from: string, to: string) {
+  const p = new URLSearchParams();
+  if (customer) p.set("customer", customer);
+  if (from) p.set("from", from);
+  if (to) p.set("to", to);
+  const qs = p.toString();
+  return qs ? `/accounting/customer-statement?${qs}` : "/accounting/customer-statement";
+}
+
 export default function CustomerStatementPage() {
   const { selectedCompany } = useAuth();
   const [, navigate] = useLocation();
@@ -68,11 +112,12 @@ export default function CustomerStatementPage() {
   const today       = new Date().toISOString().split("T")[0];
   const currentYear = new Date().getFullYear();
   const defaultFrom = `${currentYear}-01-01`;
+  const initialQ = readStmtQuery();
 
-  const [customer, setCustomer] = useState("");
-  const [search, setSearch]     = useState("");
-  const [from, setFrom]         = useState(defaultFrom);
-  const [to, setTo]             = useState(today);
+  const [customer, setCustomer] = useState(initialQ.customer);
+  const [search, setSearch]     = useState(initialQ.customer);
+  const [from, setFrom]         = useState(initialQ.from || defaultFrom);
+  const [to, setTo]             = useState(initialQ.to || today);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
 
@@ -94,8 +139,21 @@ export default function CustomerStatementPage() {
     n.toLowerCase().includes(search.toLowerCase()) && n !== customer
   );
 
-  function selectCustomer(name: string) { setCustomer(name); setSearch(name); setShowSuggestions(false); }
-  function clearCustomer()              { setCustomer(""); setSearch(""); }
+  function syncUrl(nextCustomer: string, nextFrom = from, nextTo = to) {
+    navigate(buildStmtReturnPath(nextCustomer, nextFrom, nextTo), { replace: true });
+  }
+
+  function selectCustomer(name: string) {
+    setCustomer(name);
+    setSearch(name);
+    setShowSuggestions(false);
+    syncUrl(name);
+  }
+  function clearCustomer() {
+    setCustomer("");
+    setSearch("");
+    syncUrl("");
+  }
 
   async function handleDownloadPDF() {
     if (!data || !customer) return;
@@ -103,7 +161,8 @@ export default function CustomerStatementPage() {
     try {
       await generateCustomerStatement_PDF(
         selectedCompany as any, customer, from || null, to || null,
-        data.entries, { totalBilled: data.totalBilled, totalPaid: data.totalPaid, balance: data.balance }
+        data.entries, { totalBilled: data.totalBilled, totalPaid: data.totalPaid, balance: data.balance },
+        { lines: data.lines, statement: data.statement },
       );
     } finally {
       setPdfLoading(false);
@@ -114,13 +173,14 @@ export default function CustomerStatementPage() {
   const grandBilled  = summary.reduce((s, r) => s + r.billed,  0);
   const grandPaid    = summary.reduce((s, r) => s + r.paid,    0);
   const grandBalance = summary.reduce((s, r) => s + r.balance, 0);
+  const canDownloadPdf = !!customer && !!data && ((data.lines?.length ?? 0) > 0 || data.entries.length > 0);
 
   return (
     <div className="space-y-5 pb-20 animate-in fade-in duration-300">
 
       <div className="flex flex-wrap items-start justify-between gap-4">
         <h1 className={acctPageTitleClass}>Customer Statement</h1>
-        {customer && data && data.entries.length > 0 && (
+        {canDownloadPdf && (
           <div className="flex items-center gap-2">
             <Button variant="outline" className="h-10 rounded-xl border-[#E5E7EB] text-[#334155]" onClick={handleDownloadPDF} disabled={pdfLoading}>
               {pdfLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
@@ -135,8 +195,8 @@ export default function CustomerStatementPage() {
               generatePdf={async () => {
                 const content = await generateCustomerStatement_PDF(
                   selectedCompany as any, customer, from || null, to || null,
-                  data.entries, { totalBilled: data.totalBilled, totalPaid: data.totalPaid, balance: data.balance },
-                  { returnBase64: true },
+                  data!.entries, { totalBilled: data!.totalBilled, totalPaid: data!.totalPaid, balance: data!.balance },
+                  { returnBase64: true, lines: data!.lines, statement: data!.statement },
                 );
                 if (typeof content !== "string" || !content) throw new Error("Could not generate Customer Statement PDF.");
                 return content;
@@ -154,7 +214,7 @@ export default function CustomerStatementPage() {
               <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
               <Input
                 value={search}
-                onChange={e => { setSearch(e.target.value); setShowSuggestions(true); if (!e.target.value) setCustomer(""); }}
+                onChange={e => { setSearch(e.target.value); setShowSuggestions(true); if (!e.target.value) { setCustomer(""); syncUrl(""); } }}
                 onFocus={() => setShowSuggestions(true)}
                 onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
                 placeholder="Search customers… or leave blank to see all"
@@ -181,11 +241,32 @@ export default function CustomerStatementPage() {
           <div className="flex flex-wrap items-end gap-2.5">
             <div className="space-y-1">
               <Label className={acctFilterLabelClass}>From</Label>
-              <Input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} className={cn(acctInputClass, "w-40")} />
+              <Input
+                type="date"
+                value={from}
+                max={to}
+                onChange={e => {
+                  const v = e.target.value;
+                  setFrom(v);
+                  syncUrl(customer, v, to);
+                }}
+                className={cn(acctInputClass, "w-40")}
+              />
             </div>
             <div className="space-y-1">
               <Label className={acctFilterLabelClass}>To</Label>
-              <Input type="date" value={to} min={from} max={today} onChange={e => setTo(e.target.value)} className={cn(acctInputClass, "w-40")} />
+              <Input
+                type="date"
+                value={to}
+                min={from}
+                max={today}
+                onChange={e => {
+                  const v = e.target.value;
+                  setTo(v);
+                  syncUrl(customer, from, v);
+                }}
+                className={cn(acctInputClass, "w-40")}
+              />
             </div>
           </div>
         </div>
@@ -253,74 +334,79 @@ export default function CustomerStatementPage() {
 
       {/* ── Single customer detail ── */}
       {data && customer && (
-        <>
-          <button onClick={clearCustomer} className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-gray-700 transition-colors">
+        <div className="space-y-4">
+          <button onClick={clearCustomer} className="flex items-center gap-1.5 text-xs text-[#64748B] hover:text-[#0F172A] transition-colors">
             <X className="h-3.5 w-3.5" />
             Back to all customers
           </button>
 
-          {/* Summary strip */}
           <div className="overflow-hidden rounded-xl border border-[#E4E4E4] bg-white shadow-sm">
-            <div className="grid grid-cols-3 divide-x divide-gray-100">
-              <div className="px-5 py-4 bg-gray-900 text-white rounded-l-lg">
-                <p className="text-xs text-gray-400 mb-1">Total Billed</p>
-                <p className="text-xl font-bold font-mono tabular-nums">S$&nbsp;{fmtAmt(data.totalBilled)}</p>
+            <div className="grid grid-cols-3 divide-x divide-[#E8EDF5]">
+              <div className="px-5 py-4">
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Total Billed</p>
+                <p className="text-[18px] font-semibold tabular-nums text-[#475569]">S$&nbsp;{fmtAmt(data.totalBilled)}</p>
               </div>
               <div className="px-5 py-4">
-                <p className="text-xs text-gray-400 mb-1">Total Paid</p>
-                <p className="text-sm font-semibold font-mono tabular-nums text-gray-600">S$&nbsp;{fmtAmt(data.totalPaid)}</p>
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Total Paid</p>
+                <p className="text-[18px] font-semibold tabular-nums text-[#475569]">S$&nbsp;{fmtAmt(data.totalPaid)}</p>
               </div>
               <div className="px-5 py-4">
-                <p className="text-xs text-gray-400 mb-1">Balance Due</p>
-                <p className={cn("text-sm font-semibold font-mono tabular-nums", data.balance > 0 ? "text-gray-900" : "text-gray-300")}>
+                <p className="mb-1 text-[14px] font-semibold text-[#64748B]">Balance Due</p>
+                <p className={cn("text-[18px] font-semibold tabular-nums", data.balance > 0 ? "text-[#111827]" : "text-[#CBD5E1]")}>
                   S$&nbsp;{fmtAmt(data.balance)}
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Invoice table */}
-          <div className="overflow-hidden rounded-xl border border-[#E4E4E4] bg-white shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm border-collapse">
+          <ManagementTableCard>
+            <ManagementTableContainer>
+              <table className="w-full border-collapse">
                 <thead>
                   <tr className="border-0">
                     <th className={acctThClass({ first: true })}>Date</th>
-                    <th className={acctThClass({ first: true })}>Invoice No.</th>
-                    <th className={acctThClass({ first: true })}>Terms</th>
+                    <th className={acctThClass()}>Invoice No.</th>
+                    <th className={acctThClass()}>Terms</th>
                     <th className={acctThClass()}>Status</th>
-                    <th className={acctThClass({ align: "right", last: true })}>Total</th>
-                    <th className={acctThClass({ align: "right", last: true })}>Paid</th>
+                    <th className={acctThClass({ align: "right" })}>Total</th>
+                    <th className={acctThClass({ align: "right" })}>Paid</th>
                     <th className={acctThClass({ align: "right", last: true })}>Balance</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.entries.length === 0 && (
-                    <tr><td colSpan={7} className="text-center py-16 text-sm text-gray-400">No invoices found for <span className="font-medium">{customer}</span> in this period.</td></tr>
+                    <tr>
+                      <td colSpan={7} className="px-5 py-16 text-center text-sm text-[#6B7280]">
+                        No invoices found for <span className="font-medium">{customer}</span> in this period.
+                      </td>
+                    </tr>
                   )}
                   {data.entries.map(e => (
                     <tr
                       key={e.id}
                       className={cn(acctTrClass, "cursor-pointer")}
-                      onClick={() => navigate(`/invoices/${e.id}`)}
+                      onClick={() => {
+                        const returnTo = encodeURIComponent(buildStmtReturnPath(customer, from, to));
+                        navigate(`/invoices/${e.id}?returnTo=${returnTo}`);
+                      }}
                     >
-                      <td className="px-4 py-3 text-sm text-gray-500">{fmtDate(e.issueDate)}</td>
-                      <td className="px-4 py-3 font-mono text-sm font-semibold text-gray-800">{e.invNumber}</td>
-                      <td className="px-4 py-3 text-sm text-gray-500">{e.paymentTerms || "—"}</td>
-                      <td className="px-4 py-3">
+                      <td className={acctTdClass}>{fmtDate(e.issueDate)}</td>
+                      <td className={acctTdStrongClass}>{e.invNumber}</td>
+                      <td className={acctTdClass}>{e.paymentTerms || "—"}</td>
+                      <td className={acctTdClass}>
                         <span className={cn(
-                          "inline-block px-2 py-0.5 rounded text-xs font-semibold",
-                          e.status === "paid"    ? "bg-gray-100 text-gray-500" :
+                          "inline-block rounded px-2 py-0.5 text-xs font-semibold",
+                          e.status === "paid"    ? "bg-[#F1F5F9] text-[#64748B]" :
                           e.status === "partial" ? "bg-blue-50 text-blue-700 border border-blue-100" :
                           e.status === "active"  ? "bg-amber-50 text-amber-700 border border-amber-100" :
-                                                   "bg-gray-50 text-gray-400"
+                                                   "bg-[#F1F5F9] text-[#64748B]"
                         )}>
                           {e.status === "paid" ? "Paid" : e.status === "partial" ? "Partial" : e.status === "active" ? "Outstanding" : e.status}
                         </span>
                       </td>
-                      <td className="text-right px-4 py-3 font-mono text-sm tabular-nums text-gray-800">S$ {fmtAmt(e.amount)}</td>
-                      <td className="text-right px-4 py-3 font-mono text-sm tabular-nums text-gray-500">S$ {fmtAmt(e.paidAmount)}</td>
-                      <td className={cn("text-right px-4 py-3 font-mono text-sm tabular-nums font-semibold", e.balance > 0.005 ? "text-gray-900" : "text-gray-300")}>
+                      <td className={acctTdRightClass}>S$ {fmtAmt(e.amount)}</td>
+                      <td className={acctTdRightClass}>S$ {fmtAmt(e.paidAmount)}</td>
+                      <td className={cn(acctTdRightClass, "font-semibold")}>
                         S$ {fmtAmt(e.balance)}
                       </td>
                     </tr>
@@ -328,18 +414,18 @@ export default function CustomerStatementPage() {
                 </tbody>
                 {data.entries.length > 0 && (
                   <tfoot>
-                    <tr className="bg-gray-900 text-white">
-                      <td colSpan={6} className="px-4 py-3 text-xs font-bold uppercase tracking-widest text-gray-300">Outstanding Balance</td>
-                      <td className={cn("text-right px-4 py-3 font-mono text-base font-bold tabular-nums", data.balance > 0 ? "text-white" : "text-gray-500")}>
+                    <tr className="border-t border-[#E8EDF5] bg-[#F8FAFC]">
+                      <td colSpan={6} className={acctTdStrongClass}>Outstanding Balance</td>
+                      <td className={cn(acctTdRightClass, "font-bold")}>
                         S$ {fmtAmt(data.balance)}
                       </td>
                     </tr>
                   </tfoot>
                 )}
               </table>
-            </div>
-          </div>
-        </>
+            </ManagementTableContainer>
+          </ManagementTableCard>
+        </div>
       )}
     </div>
   );
