@@ -1839,7 +1839,9 @@ export default function EmployeeForm({
                   )}
                 />
                 <FormField control={form.control} name="demobilizationDate" render={({ field }) => (
-                    <FormItem>
+                    // Not for the assistant: setting it starts demobilization (confirm, admin password,
+                    // signed letter) and disables the employee. Only the user sets it.
+                    <FormItem data-veda-ignore="" data-veda-field="demobilizationDate">
                       <FormLabel className={formLabelClass}>Date of Demobilization</FormLabel>
                       <FormControl>
                         <SimpleDatePicker

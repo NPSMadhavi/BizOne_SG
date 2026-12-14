@@ -68,7 +68,30 @@ const TOOL_VERBS: Array<[RegExp, RegExp]> = [
 export function coveredByYes(question: string, toolName: string): boolean {
   if (!question || /delete|remove|forget/i.test(toolName)) return false;
   const entry = TOOL_VERBS.find(([tool]) => tool.test(toolName));
-  return Boolean(entry && entry[1].test(question));
+  if (entry && entry[1].test(question)) return true;
+  // "Could you confirm the date of birth as 30 December 1989?" / "Shall I go ahead?" → "yes": the
+  // yes is the last word on the open form. Filling it and saving it run now; asking "Shall I go
+  // ahead and submit current form?" after that yes was a second question for the same thing.
+  // Never a send, post, void, payment or a new record by another tool.
+  return FORM_TOOL.test(toolName) && (confirmsValue(question) || bareGoAhead(question));
+}
+
+/** Tools that act on the open form only. */
+const FORM_TOOL = /^(?:fillCurrentForm|submitCurrentForm)$/;
+
+/** The question checks a value before going on ("confirm X as Y", "is that correct", "should I use Y"). */
+export function confirmsValue(question: string): boolean {
+  const q = String(question || "").replace(/[’`]/g, "'");
+  return /\bconfirm\b[^?]*\b(?:as|is|to be|=)\b[^?]*\?/i.test(q)
+    || /\b(?:is|are) (?:that|this|it|these|those)(?: all)? (?:correct|right|ok(?:ay)?)\b[^?]*\?/i.test(q)
+    || /\b(?:should|shall) I (?:use|set|put|enter|go with)\b[^?]*\?/i.test(q);
+}
+
+/** "Shall I go ahead?" / "Shall I proceed?" with no other action named. */
+function bareGoAhead(question: string): boolean {
+  const q = String(question || "").replace(/[’`]/g, "'");
+  return /\b(?:shall|should|can|may) I (?:go ahead|proceed|continue)\s*\?/i.test(q)
+    && !/\b(?:send|e-?mail|mail|post|void|pay|delete|remove|knock)\b/i.test(q);
 }
 
 /** Sent back to the model when it asks the same question again after the user's yes. */

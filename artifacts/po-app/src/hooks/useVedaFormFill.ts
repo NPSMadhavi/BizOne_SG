@@ -261,9 +261,11 @@ function applyFields(form: UseFormReturn<any>, fields: Record<string, unknown>) 
   const knownByNorm = new Map<string, string>();
   for (const k of Object.keys(currentValues)) knownByNorm.set(normalizeFieldKey(k), k);
   const unmatched: Record<string, unknown> = {};
+  const blocked = protectedFieldKeys();
 
   Object.entries(normalized).forEach(([key, value]) => {
     if (key === "items" || key === "item" || key === "lineItem" || key === "lineItems") return;
+    if (blocked.has(normalizeFieldKey(key))) return;
     const target = Object.prototype.hasOwnProperty.call(currentValues, key) ? key : knownByNorm.get(normalizeFieldKey(key));
     const isLineItemKey = Array.isArray(currentValues.items) && LINE_ITEM_KEYS.has(key);
     if (!target) {
@@ -789,9 +791,27 @@ function fieldValueFromDom(el: HTMLElement): string | null {
   return v == null ? null : String(v);
 }
 
-/** Auto-generated ids (radix-:r3:, :r1:) are useless as field names for the model. */
-function isGeneratedId(id: string): boolean {
-  return !id || id.includes(":") || /^radix-/i.test(id);
+/**
+ * Auto-generated ids are useless as field names for the model: radix-:r3:, :r1: (React 18),
+ * «r2i» (React 19.1) and _r_2i_ (React 19.2). «r2i» was sent as a field name ("Gender (r2i)").
+ */
+export function isGeneratedId(id: string): boolean {
+  return !id || id.includes(":") || /^radix-/i.test(id) || /[«»]/.test(id) || /^_r_[0-9a-z]+_$/i.test(id);
+}
+
+/**
+ * Fields the assistant must never set, marked by the page with data-veda-ignore and
+ * data-veda-field="<form key>": they start a flow of their own (Date of Demobilization asks to
+ * confirm, for the admin password and a signed letter, then disables the employee).
+ */
+export function protectedFieldKeys(root: ParentNode | null = typeof document === "undefined" ? null : document): Set<string> {
+  const out = new Set<string>();
+  if (!root) return out;
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-veda-ignore][data-veda-field]"))) {
+    const k = normalizeFieldKey(el.getAttribute("data-veda-field") || "");
+    if (k) out.add(k);
+  }
+  return out;
 }
 
 function controlFieldName(el: HTMLElement, label: string, idx: number): string {
