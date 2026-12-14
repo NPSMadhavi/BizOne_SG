@@ -6,26 +6,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  asksBulkDummyFill, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets,
-  continuesBulkFill, dropAnythingElse, pageName, saveBulkFillState,
-  BULK_STEP_NO_QUESTIONS, resumesBulkFill, unfinishedBulkFill, unfinishedBulkFillLine,
+  BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary,
+  bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFill, unfinishedBulkFillLine,
 } from "./veda-bulk-fill.js";
 import { saveAccessIntent, turnPreApproval } from "./veda-save-access.js";
+import { AGENT_TOOLS } from "./veda-catalog.js";
 
 const FIRST = "i am assign a task fill all data in all pages add some dummy data dont ask shall isave you can save i am givining perimission for sav";
 const NEXT = "do same for remainig pages dont say again after created i will check all pages";
 
-// ── The two messages are a run over every page; the second carries on ──
-assert.equal(asksBulkDummyFill(FIRST), true);
-assert.equal(continuesBulkFill(FIRST), false, "the first asks for all pages, from the start");
-assert.equal(asksBulkDummyFill(NEXT), true);
-assert.equal(continuesBulkFill(NEXT), true, "remaining pages continue the run");
-for (const yes of ["add test data to every form", "fill dummy data in all modules", "do the same for the remaining pages", "fill the rest of the pages with sample data"]) {
-  assert.equal(asksBulkDummyFill(yes), true, yes);
-}
-for (const no of ["fill this form with dummy data", "open payroll", "show all pages", "which pages have data?", "save it", "add a customer"]) {
-  assert.equal(asksBulkDummyFill(no), false, no);
-}
+// ── The model decides: a tool it calls from what the user means, not a keyword list ──
+const tool = AGENT_TOOLS.find((t: any) => t.function.name === BULK_FILL_TOOL) as any;
+assert.ok(tool, "fillAllPagesWithDummyData is offered to the model");
+assert.deepEqual(tool.function.parameters.required, ["resume"]);
+assert.match(tool.function.description, /all pages, all modules or every form/);
+assert.match(tool.function.description, /resume=true/);
+assert.ok(BULK_STEP_TOOLS.has("submitCurrentForm") && !BULK_STEP_TOOLS.has("sendDocumentEmail"), "the job approves page saves only");
 
 // ── Permission: "you can save" / "givining perimission" turn save access on; saves run unasked ──
 assert.equal(saveAccessIntent(FIRST), "on");
@@ -70,14 +66,10 @@ assert.match(unfinishedBulkFillLine(owner), /saved 4 of 24 \(not saved: Asset\)/
 assert.equal(unfinishedBulkFill(owner, Date.now() + 25 * 60 * 60_000), null, "a day-old run is not continued");
 assert.equal(unfinishedBulkFillLine("nobody"), "", "no run: no context line");
 
-// ── Chat of 2026-12-11: stray speech stopped the run, then "What about remaining pages?" got "I can't" ──
-assert.equal(resumesBulkFill("What about remaining pages?", true), true);
-assert.equal(resumesBulkFill("what about the remaining pages", true), true);
-assert.equal(resumesBulkFill("continue the task", true), true);
-assert.equal(resumesBulkFill("What about remaining pages?", false), false, "nothing unfinished: the model answers");
-assert.equal(resumesBulkFill("masala dosa", true), false);
-assert.equal(resumesBulkFill("open payroll", true), false);
-assert.match(BULK_STEP_NO_QUESTIONS, /Do not ask/);
+// ── Chat of 2026-12-11: "What about remaining pages?" got "I can't". The model is told about the run ──
+assert.match(unfinishedBulkFillLine(owner), /fillAllPagesWithDummyData with resume=true/);
+assert.match(unfinishedBulkFillLine(owner), /never say it cannot/);
+assert.match(BULK_STEP_NO_QUESTIONS, /I said not to ask/);
 
 // ── One short summary at the end ──
 assert.equal(bulkFillSummary(state, 24), "Dummy data saved on 4 of 24 pages. Not saved: Asset (Category is required).");
@@ -95,7 +87,12 @@ assert.equal(dropAnythingElse("Nothing else is needed on the form."), "Nothing e
 
 // ── Wired into the chat turn ──
 const route = readFileSync(new URL("../routes/agent.ts", import.meta.url), "utf8");
-assert.match(route, /const bulkFill = !navTarget && !aboutLastAction && !formQuestion\s+&& \(asksBulkDummyFill\(String\(latestUserText\)\) \|\| bulkResume\)/);
+assert.doesNotMatch(route, /asksBulkDummyFill|continuesBulkFill|resumesBulkFill/, "no keyword trigger");
+assert.match(route, /if \(call\.name === BULK_FILL_TOOL\) \{/, "the model's tool call starts the job");
+assert.match(route, /const bulkFill = bulk\.request !== null;/);
+assert.match(route, /const approves = \(name: string\) => name === BULK_FILL_TOOL \? asksToSaveNow\(String\(latestUserText\)\)/,
+  "the job runs unasked only when this message says to save, not on save access left on");
+assert.match(route, /bulkFillState\(owner, bulk\.request\.resume\)/, "resume comes from the model's call");
 assert.match(route, /last\.kind === "ask" && isCurrent\(\)/, "a step that asks is answered with dummy data, not left for the user");
 assert.match(route, /unfinishedBulkFillLine\(owner\)/, "the model is told about an unfinished run");
 assert.match(route, /for \(const f of todo\)/);

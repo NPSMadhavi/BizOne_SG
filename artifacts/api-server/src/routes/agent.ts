@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { sanitizePageCatalog, extraPagePromptLines, sanitizeScreenControls, screenControlsPromptLine } from "../lib/veda-page-catalog.js";
+import { sanitizePageCatalog, extraPagePromptLines, sanitizeScreenControls, screenControlsPromptLine, sidebarPromptLine } from "../lib/veda-page-catalog.js";
 import express from "express";
 import {
   db, invoicesTable, quotationsTable, customersTable, stockItemsTable,
@@ -46,7 +46,7 @@ import {
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
 import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
-import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
+import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createBlockedByOpenForm, createBlockedMessage, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
 import { sanitizeMenu, sanitizeScreen, sanitizeSections, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
@@ -92,7 +92,7 @@ import { VedaOrchestrator } from "../lib/veda-orchestrator.js";
 import { recordUiAck, awaitUiAck, latestUiAck } from "../lib/veda-ui-ack.js";
 import { normalizeDateArgs } from "../lib/veda-date-args.js";
 import { asksAboutLiveForm, checkFormFirstMessage, readLiveScreen } from "../lib/veda-form-question.js";
-import { hasSaveAccess, shouldSaveInsteadOfAsking, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
+import { asksToSaveNow, hasSaveAccess, shouldSaveInsteadOfAsking, saveAccessIntent, saveNowMessage, setSaveAccess, turnPreApproval } from "../lib/veda-save-access.js";
 import { interruptedContextLine } from "../lib/veda-interrupt.js";
 import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target.js";
 import { explainStop, isWhyQuestion, lastStopReason, saveStopReason, stopReasonFor, type StepResult } from "../lib/veda-stop-reason.js";
@@ -109,9 +109,9 @@ import { stepLabelFor } from "../lib/veda-step-label.js";
 import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, honestReply, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
-import { asksBulkDummyFill, BULK_STEP_NO_QUESTIONS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, continuesBulkFill, dropAnythingElse, pageName, resumesBulkFill, saveBulkFillState, unfinishedBulkFill, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
+import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
-import { bareNavigationTarget, navigationTurnMessage, pageLabelForPath } from "../lib/veda-instant-command.js";
+import { bareNavigationTarget, navigateNowMessage, navigationTurnMessage, pageLabelForPath } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -918,6 +918,11 @@ async function executeTool(
 
     case "downloadCurrentDocument": {
       return { _formAction: true, action: "download", summary: args.summary };
+    }
+
+    case "fillAllPagesWithDummyData": {
+      // The chat turn runs this job itself (Agent Engine path); without the engine it cannot.
+      return { ok: false, error: "Filling every page needs the Agent Engine. Fill one form at a time instead." };
     }
 
     case "setSaveAccess": {
@@ -2824,10 +2829,17 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         // Saves that run without the approval question this turn: save access, or the message
         // itself says to save / create / post ("create organization Prem Sai and save it").
         // "no, save it" / "don't add, save it": the save itself is what was asked, so it runs unasked.
-        // "fill dummy data on all pages": every page's save is part of the request.
         const turnApproves = turnPreApproval(owner,
-          declinesOfferAndSaves(String(latestUserText)) || asksBulkDummyFill(String(latestUserText))
-            || resumesBulkFill(String(latestUserText), Boolean(unfinishedBulkFill(owner))) ? "save it" : String(latestUserText));
+          declinesOfferAndSaves(String(latestUserText)) ? "save it" : String(latestUserText));
+        // "Dummy data on every page": the model calls fillAllPagesWithDummyData when that is what the
+        // user means. Once it ran (the user approved it, or save access is on), each page's open, fill
+        // and save is part of that one approved job.
+        const bulk = { request: null as null | { resume: boolean }, approved: false };
+        // The job itself (two dozen records) runs unasked only when this message says to save; save
+        // access left on from earlier does not start it (the model once called it on "why did you
+        // create duplicates?"): then the user is asked once.
+        const approves = (name: string) => name === BULK_FILL_TOOL ? asksToSaveNow(String(latestUserText))
+          : turnApproves(name) || (bulk.approved && BULK_STEP_TOOLS.has(name));
         // "yes" to Veda's own "Shall I send INV13, QT13, PO30 and DO10 …?": that is the approval. If the
         // engine asks it again this turn, the yes answers it (every item at once) instead of the user.
         // The items that question named (kept in the session too, in case the chat history lost it).
@@ -2889,7 +2901,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             requestId: turnRequestId,
             isCurrent,
             signal: turnAbort.signal,
-            autoApprove: (names) => names.every((n) => turnApproves(n) || coveredByYes(yesTo, n)),
+            autoApprove: (names) => names.every((n) => approves(n) || coveredByYes(yesTo, n)),
             start: () => createAgentRun({
               owner,
               message: turnMessage,
@@ -2917,7 +2929,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
-                  formCtxLine, screenControlsPromptLine(screenControls), memoryBlock, interruptedLine,
+                  formCtxLine, screenControlsPromptLine(screenControls), sidebarPromptLine(pageCatalog), memoryBlock, interruptedLine,
                   unfinishedBulkFillLine(owner),
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
@@ -2937,7 +2949,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 today,
               },
               // BizOne tools this user may use, plus long-term memory (brain path only).
-              tools: brainTools(turnTools.tools, { preApproved: turnApproves }),
+              tools: brainTools(turnTools.tools, { preApproved: approves }),
               // The company's own name for its assistant (Settings > AI Assistant).
               agentName: assistantName,
             }),
@@ -2946,10 +2958,26 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 stepResults.push({ tool: call.name, ok: false, error: ABOUT_LAST_ACTION_BLOCKED, denied: false });
                 return { ok: false, content: { error: ABOUT_LAST_ACTION_BLOCKED } };
               }
+              if (call.name === BULK_FILL_TOOL) {
+                // The app walks the pages after this run (below); the engine only runs this call once
+                // the user approved it or save access is on.
+                bulk.request = { resume: call.arguments?.resume === true };
+                bulk.approved = true;
+                stepResults.push({ tool: call.name, ok: true, denied: false });
+                return { ok: true, content: { ok: true, started: true, note: "The app now opens, fills and saves every page one after another and reports the result itself. Reply only that you are starting; ask nothing." } };
+              }
+              // createVendor with the vendor form open on screen (and not left this turn): a second record.
+              const formOnScreen = !navigatedPath && (formContext?.fields?.length || 0) >= 3 ? formContext?.openForm : null;
+              const sameForm = createBlockedByOpenForm(call.name, formOnScreen);
+              if (sameForm) {
+                const error = createBlockedMessage(sameForm, call.name);
+                stepResults.push({ tool: call.name, ok: false, error, denied: false });
+                return { ok: false, content: { error } };
+              }
               const args: Record<string, any> = { ...call.arguments };
               // The user approved this exact call, or said "don't ask, just save" (save access):
               // tools that wait for an explicit confirmation can proceed.
-              const approved = call.approved || turnApproves(call.name);
+              const approved = call.approved || approves(call.name);
               if (approved) { args.confirmed = true; args.userConfirmed = true; }
               const tc: GatewayToolCall = {
                 id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(args) },
@@ -3005,16 +3033,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           const firstMessage = declineSave
             ? declineAndSaveMessage(String(latestUserText), questionBeforeLatestUser(messages))
             : formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText));
-          // "Fill dummy data in all pages" / "do the same for the remaining pages": one page after
-          // another (open, fill, save), progress kept in the session, one summary at the end.
-          const bulkResume = resumesBulkFill(String(latestUserText), Boolean(unfinishedBulkFill(owner)));
-          const bulkFill = !navTarget && !aboutLastAction && !formQuestion
-            && (asksBulkDummyFill(String(latestUserText)) || bulkResume);
-          let outcome: Awaited<ReturnType<typeof drive>>;
-          if (bulkFill) {
+          let outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
+          // The model chose fillAllPagesWithDummyData: one page after another (open, fill, save),
+          // progress kept per user, one summary at the end.
+          const bulkFill = bulk.request !== null;
+          if (bulk.request) {
             const { txnMode } = await loadCompanyTxnMode(companyId);
             const targets = bulkFillTargets(txnMode === "manpower");
-            const state = bulkFillState(owner, bulkResume || continuesBulkFill(String(latestUserText)));
+            const state = bulkFillState(owner, bulk.request.resume);
             state.total = targets.length;
             const todo = targets.filter((f) => !state.done.includes(f.entity));
             let last: Awaited<ReturnType<typeof drive>> | null = null;
@@ -3030,8 +3056,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 saveBulkFillState(owner, state);
                 continue;
               }
-              // The model asked anyway ("What GST number should I enter?"): the user said not to ask,
-              // so answer it once with "use dummy data" instead of leaving the question for the user.
+              // The step asked the user something anyway ("What GST number should I enter?"): pass
+              // back the user's own instruction not to ask, once.
               if (last.kind === "ask" && isCurrent()) {
                 try {
                   last = await drive(BULK_STEP_NO_QUESTIONS, `${requestId}-bulk-${f.entity}-noask`, last.pending);
@@ -3048,9 +3074,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               saveBulkFillState(owner, state);
             }
             const summary = bulkFillSummary(state, targets.length, stopped);
-            outcome = { kind: "answer", status: "completed", text: summary, view: (last?.view || { run_id: "", session_id: "", status: "completed" }) as any };
-          } else {
-            outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
+            outcome = { kind: "answer", status: "completed", text: summary, view: (last?.view || outcome.view) as any };
           }
           if (formQuestion && !readLiveScreen(stepResults) && outcome.kind === "answer") {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] form question answered without reading the screen; checking");
@@ -3064,6 +3088,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             || (!changedStoredData && claimsDataChange(outcome.text)))) {
             req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] action promised without a tool; asking the model to act");
             outcome = await drive(actNowMessage(String(latestUserText), outcome.text), `${requestId}-act`, null);
+          }
+          // "open employees" answered "You're already on the Payroll page" with nothing opened: send
+          // the model back once to navigate.
+          const openedSomething = stepResults.some((s) => s.ok && /^(?:navigateTo|openRecord|openForm|clickUiControl|goBack)$/.test(s.tool));
+          if (navTarget && !navigatedPath && !openedSomething && !bulkFill && outcome.kind !== "ask" && isCurrent()) {
+            req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] open request ended without navigating; asking the model to navigate");
+            outcome = await drive(navigateNowMessage(String(latestUserText), navTarget), `${requestId}-nav`, null);
           }
           // The user said yes, yet the reply asks the same kind of question again with nothing done:
           // send the model back once to act on that yes (the send then runs; it is not asked again).

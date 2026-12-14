@@ -31,6 +31,8 @@ export function commandText(text: string, assistantNames: string[] = []): string
   for (let i = 0; i < 3; i++) {
     const before = t;
     t = t.replace(/^(?:hey|hi|ok|okay)\s+/, "");
+    // Spoken fillers and repeats: "Uh, open employees.", "(I) said open business entities".
+    t = t.replace(/^(?:u+h+m*|u+m+|h+m+|e+r+m*|so|just|i (?:said|say)|said|again)\s+/, "");
     for (const n of names) if (t.startsWith(`${n} `)) t = t.slice(n.length + 1);
     t = t.replace(/^(?:please|kindly|can you|could you|will you)\s+/, "");
     t = t.replace(/\s+(?:please|now|right now|for me)$/, "");
@@ -174,6 +176,15 @@ export function pageLabelForPath(path: string, pages: InstantPage[]): string {
  */
 export function navigationTurnMessage(userText: string, target: string): string {
   return `${userText}\n\n(A plain request to open a page ("${target}"). Earlier requests and questions in this conversation (test data, which module, an earlier form) do not carry over to it. Call navigateTo for the page the user named now; speech may have misheard the name, so pick the page in the list that sounds like it. Then reply in one short line with what you did, such as "Opening Payroll Processing." Never tell the user to open, click or go to anything themselves. If a form has unsaved changes, ask first as usual. If no page is close, say so and name the closest ones.)`;
+}
+
+/**
+ * Sent back once when a plain "open <page>" turn ended without opening anything ("You're already
+ * on the Payroll page" to "open employees"; "I'm already on the Inventory page" to "open business
+ * entities"). The page the user is on is never a reason not to navigate.
+ */
+export function navigateNowMessage(userText: string, target: string): string {
+  return `${userText}\n\n(You did not open anything, so nothing changed on screen. The user asked to open "${target}". Call navigateTo for the page in the list that sounds like it now, even if you think you are already there; never answer that you are already on a page. If no page is close, say so and name the closest ones.)`;
 }
 
 /** What Veda says for an instant command (short: it is spoken). */

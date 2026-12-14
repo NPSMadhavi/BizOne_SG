@@ -26,6 +26,29 @@ export function sanitizePageCatalog(raw: unknown): ClientPage[] {
   return out;
 }
 
+/**
+ * The user's sidebar, section by section, for the agent engine's context. Chat of 2026-12-11: without
+ * it Veda said "I can't read the sidebar", found no "Transactions", and spent three minutes opening
+ * pages to answer "what pages are there in Core Accounting?".
+ */
+export function sidebarPromptLine(pages: ClientPage[], maxChars = 3000): string {
+  if (!pages.length) return "";
+  const sections = new Map<string, string[]>();
+  for (const p of pages) {
+    const key = (p.group || "Other").split("/").map((s) => s.trim()).filter(Boolean).join(" › ") || "Other";
+    if (!sections.has(key)) sections.set(key, []);
+    sections.get(key)!.push(p.label);
+  }
+  const head = "Sidebar menu (section › its pages, in menu order). Answer \"what pages are in X\" or \"read the sidebar\" from this list without opening anything; \"open <section>\" opens its first page:";
+  let out = head;
+  for (const [section, labels] of sections) {
+    const line = `\n- ${section}: ${labels.join(", ")}`;
+    if (out.length + line.length > maxChars) break;
+    out += line;
+  }
+  return out === head ? "" : out;
+}
+
 /** Prompt lines for pages the built-in route list does not cover yet. */
 export function extraPagePromptLines(pages: ClientPage[], knownPaths: Iterable<string>): string {
   const known = new Set(knownPaths);

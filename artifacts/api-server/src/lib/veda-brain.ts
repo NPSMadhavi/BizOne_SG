@@ -39,7 +39,7 @@ export function claimsChange(text: string): boolean {
   const pattern = String(getVedaRuntimeConfig().brain?.changeClaimPattern || "").trim();
   if (!pattern) return false;
   try {
-    return new RegExp(pattern, "i").test(String(text || ""));
+    return new RegExp(pattern, "i").test(String(text || "").replace(/[’`]/g, "'")); // "I’ll" as "I'll"
   } catch {
     return false;
   }
@@ -54,7 +54,7 @@ export function promisesAction(text: string): boolean {
   const pattern = String(getVedaRuntimeConfig().brain?.actionPromisePattern || "").trim();
   if (!pattern) return false;
   try {
-    return new RegExp(pattern, "i").test(String(text || ""));
+    return new RegExp(pattern, "i").test(String(text || "").replace(/[’`]/g, "'")); // "I’ll" as "I'll"
   } catch {
     return false;
   }

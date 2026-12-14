@@ -557,6 +557,20 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "fillAllPagesWithDummyData",
+      description: "Create one record with made-up test data on EVERY create page of the app (customers, vendors, employees, items, invoices, quotations, orders, payroll …), one page after another: the app opens each form, has you fill it and saves it, then reports how many pages were saved. Use it when the user asks for dummy / sample / test data on all pages, all modules or every form. resume=true when they ask about or for the remaining pages of an earlier run that stopped partway (the context says \"Unfinished task\"). Not for one form: for the form on screen use fillCurrentForm. Only when THIS message asks for it: never for a complaint or question about data made earlier (\"why did you create duplicates?\").",
+      parameters: {
+        type: "object",
+        properties: {
+          resume: { type: "boolean", description: "true: carry on with the pages not saved yet. false: start again from the first page." },
+        },
+        required: ["resume"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "pageAction",
       description: "Use the CURRENT page's own Export, Import or Print feature, on any page (lists, Item Master, Multi Price Level, Bank Reconciliation, Employees, Fixed Assets, Payroll, and the Import buttons on invoice / quotation / order / note forms): 'export this list to Excel', 'download as CSV', 'print this page', 'import items from a file'. \"Import\" or \"export\" without another page named means this page: check getScreenState's actions first and do not open another page. Presses the page's button (and the format, when a menu offers several). When the page has several Import buttons ('Import Customer PO', 'Import from PDF/Excel') give label, else the result lists them so you can ask which. confirm_import: when an import window already shows rows ready, presses its 'Import (N)' / 'Confirm Import' button and reports what the screen showed ('click Import', 'import them', 'confirm import'). Import opens the page's import window; the person then picks the file themselves. With source 'sample' ('import sample employees', 'use the sample CSV') the page's built-in sample file is loaded into the import preview instead, with no file window (the Employees page has one); then pageAction confirm_import adds the rows (ask first unless save access is on). If the page has no such button, the result says so and lists the buttons it has: open the right page first when needed. Not for deleting anything.",
       parameters: {

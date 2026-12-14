@@ -68,6 +68,25 @@ export function createFormOnPage(pagePath: string, userText: string): OpenFormTa
     && formWords(f).some((w) => new RegExp(`\\b${w.replace(/s$/, "")}s?\\b`, "i").test(text))) ?? null;
 }
 
+/**
+ * A create tool ("createVendor") while that record's form is open on screen: the call would add a
+ * second, separate record. Chat of 2026-12-11: on the New Vendor form, "fill some dummy data in the
+ * vendor list" ran createVendor and also filled and saved the form (two vendors); "Don't read it."
+ * then ran createVendor again. The form on screen is the one to fill and save.
+ */
+export function createBlockedByOpenForm(toolName: string, openFormPath: unknown): OpenFormTarget | null {
+  const m = /^create([A-Z]\w*)$/.exec(String(toolName || ""));
+  if (!m || !openFormPath) return null;
+  const form = findOpenForm(m[1].replace(/([a-z0-9])([A-Z])/g, "$1_$2"));
+  return form && pageOf(form.path) === pageOf(String(openFormPath)) ? form : null;
+}
+
+export function createBlockedMessage(form: OpenFormTarget, toolName: string): string {
+  return `Not run: the ${form.label.replace(/^New /, "")} form is open on screen, and ${toolName} would add a second, separate record. ` +
+    "Put the values in the open form with fillCurrentForm and save it with submitCurrentForm. " +
+    "If the user did not ask to create anything this turn, create nothing.";
+}
+
 const OPEN_EXISTING = /\b(?:open|show|view|go\s+to|find|see|display|look\s+at|pull\s+up)\b/i;
 
 /**

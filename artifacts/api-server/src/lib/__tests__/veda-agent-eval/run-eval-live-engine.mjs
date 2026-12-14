@@ -35,7 +35,7 @@ function contextFor(c) {
     screenContext: null, today: "2026-12-09", timezone: "Asia/Singapore",
   });
   const formLine = c.form ? `Open form: ${c.path} (dirty: false). Fields: ${JSON.stringify(c.form)}` : "";
-  return [live, formLine].filter(Boolean).join("\n\n");
+  return [live, formLine, ...(c.context || [])].filter(Boolean).join("\n\n");
 }
 
 /** Run one case: follow the model's tool calls with mocked results until it answers or asks. */

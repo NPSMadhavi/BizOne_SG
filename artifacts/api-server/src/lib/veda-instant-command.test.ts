@@ -3,7 +3,8 @@
  * Run: node --import tsx artifacts/api-server/src/lib/veda-instant-command.test.ts
  */
 import assert from "node:assert/strict";
-import { commandText, instantReply, parseInstantCommand } from "./veda-instant-command.ts";
+import { readFileSync } from "node:fs";
+import { commandText, instantReply, navigateNowMessage, parseInstantCommand } from "./veda-instant-command.ts";
 
 const pages = [
   { path: "/dashboard", label: "Dashboard" },
@@ -50,6 +51,15 @@ for (const not of [
 }
 
 assert.equal(commandText("Hey Veda, please open invoices now!"), "open invoices");
+// Chat of 2026-12-11: these went to the model, which said "You're already on the Payroll page".
+assert.equal(commandText("Uh, open employees."), "open employees");
+assert.equal(commandText("said open business entities"), "open business entities");
+assert.equal(commandText("Umm, I said open payroll"), "open payroll");
+// An open request that ended with nothing opened goes back to the model once.
+assert.match(navigateNowMessage("open employees", "employees"), /Call navigateTo .* never answer that you are already on a page/);
+const route = readFileSync(new URL("../routes/agent.ts", import.meta.url), "utf8");
+assert.match(route, /if \(navTarget && !navigatedPath && !openedSomething && !bulkFill && outcome\.kind !== "ask" && isCurrent\(\)\) \{/);
+assert.match(route, /drive\(navigateNowMessage\(String\(latestUserText\), navTarget\), `\$\{requestId\}-nav`, null\)/);
 assert.equal(instantReply({ kind: "page", path: "/invoices", label: "Invoices" }), "Opening Invoices.");
 assert.equal(instantReply(parse("edit INV13")!, "INV13"), "Opening INV13 for editing.");
 assert.equal(instantReply({ kind: "back" }), "Going back.");

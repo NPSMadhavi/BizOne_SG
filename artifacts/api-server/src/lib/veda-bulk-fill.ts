@@ -3,40 +3,19 @@
  * payroll configuration and said "Anything else?". "do same for remaining pages" → payroll again.
  *
  * A request for dummy data on every page is a list of jobs, not one: the server walks the create
- * forms one after another (open, fill, save, unasked), keeps which are done in the session, and
- * "remaining pages" carries on from there. One short summary at the end, no per-page chatter.
+ * forms one after another (open, fill, save, unasked), keeps which are done per user, and a
+ * resume carries on from there. One short summary at the end, no per-page chatter.
  */
 import { OPEN_FORMS, type OpenFormTarget } from "./veda-form-targets.js";
 
-function clean(text: string): string {
-  return String(text || "").replace(/[’`]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-const EVERY_PAGE = /\b(?:all|every|each|remaining|rest of the|other|left ?over)\s+(?:the\s+)?(?:pages?|forms?|modules?|screens?|sections?)\b|\b(?:pages?|forms?|modules?)\s+(?:that\s+are\s+)?(?:remaining|left)\b/;
-const REMAINING = /\b(?:remaining|rest of the|other|left ?over|left|same for|do same|do the same|continue|carry on|next)\b/;
-const FILL_WORDS = /\b(?:dummy|test|sample|fake|demo)\s*(?:data|records?|entries|values?)?\b|\bfill\w*\b|\b(?:add|create|enter|populate|put)\b|\bsame\b|\bdata\b/;
-
-/** "fill all data in all pages add some dummy data", "do same for remaining pages". */
-export function asksBulkDummyFill(text: string): boolean {
-  const t = clean(text);
-  if (!t || /\?\s*$/.test(t) || /^(?:what|which|how|why|did|have|is|are)\b/.test(t)) return false;
-  return EVERY_PAGE.test(t) && FILL_WORDS.test(t);
-}
-
-/** "remaining pages" / "do same for the rest": carry on with the pages not done yet. */
-export function continuesBulkFill(text: string): boolean {
-  return asksBulkDummyFill(text) && REMAINING.test(clean(text));
-}
-
-const REMAINING_PAGES = /\b(?:remaining|rest of the|other|left ?over|pending|unfinished)\s+(?:the\s+)?(?:pages?|forms?|modules?|screens?|ones?|tasks?)\b|\b(?:pages?|forms?|modules?)\s+(?:that\s+are\s+)?(?:remaining|left|pending)\b|\b(?:continue|carry on|finish|resume)\b.*\b(?:task|pages?|forms?|it)\b/;
-
 /**
- * With a run still unfinished, "what about remaining pages?" / "finish the task" carries it on, even
- * as a question (asksBulkDummyFill alone skips questions, so the model answered "I can't" instead).
+ * The model decides when the user wants this (tool fillAllPagesWithDummyData, from what they mean);
+ * no keyword list here. The app then walks the pages, because one model run cannot take the
+ * 70-odd steps every page needs.
  */
-export function resumesBulkFill(text: string, unfinished: boolean): boolean {
-  return unfinished && REMAINING_PAGES.test(clean(text));
-}
+export const BULK_FILL_TOOL = "fillAllPagesWithDummyData";
+/** Tools a page step runs once the user approved the whole job (or save access is on). */
+export const BULK_STEP_TOOLS: ReadonlySet<string> = new Set(["openForm", "fillCurrentForm", "submitCurrentForm", "getScreenState"]);
 
 // Records other forms pick from come first (customers before invoices, employees before payroll).
 const ORDER = [
@@ -91,19 +70,19 @@ export function unfinishedBulkFill(owner: string, now = Date.now()): BulkFillSta
   return kept.done.length < kept.total ? kept : null;
 }
 
-/** For the model's context: the unfinished task, so "what happened to it?" is answered truthfully. */
+/** For the model's context: the unfinished task, so it can tell the user and carry it on. */
 export function unfinishedBulkFillLine(owner: string): string {
   const run = unfinishedBulkFill(owner);
   if (!run) return "";
   const failed = run.failed.map((f) => f.label).join(", ");
   return `Unfinished task: dummy data on every page — saved ${run.done.length} of ${run.total}` +
-    `${failed ? ` (not saved: ${failed})` : ""}. It carries on when the user asks for the remaining pages; ` +
-    "never say it cannot be done.";
+    `${failed ? ` (not saved: ${failed})` : ""}. ${BULK_FILL_TOOL} with resume=true carries on with the rest; ` +
+    "it can be done, so never say it cannot.";
 }
 
-/** The answer a bulk step gets when the model asks the user something anyway. */
+/** The user's own instruction, passed back when a page step asks them something anyway. */
 export const BULK_STEP_NO_QUESTIONS =
-  "Do not ask me. Use realistic Singapore dummy test data for that yourself (any valid value), " +
+  "I said not to ask: make up a realistic Singapore test value for that yourself, " +
   "finish the form and save it with submitCurrentForm.";
 
 /** Page labels without the "New" in front: "New Customer" → "Customer". */

@@ -14,6 +14,8 @@ export type LiveCase = {
   path: string;
   form?: Array<{ name: string; label: string; type: string; value?: string; options?: string[]; required?: boolean }>;
   history?: Array<{ role: string; content: string }>;
+  /** Extra per-turn context lines the chat route adds (e.g. an unfinished task). */
+  context?: string[];
   mock?: Record<string, unknown>;
   expect: (t: LiveTrace) => true | string;
 };

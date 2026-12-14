@@ -4,6 +4,9 @@
  * EVAL_SET=tester. The wake-word example is a browser unit test (po-app wake-word.test.ts).
  */
 import type { LiveCase, LiveTrace } from "./fixtures-live.ts";
+import { bulkFillStepMessage, bulkFillState, saveBulkFillState, unfinishedBulkFillLine } from "../../veda-bulk-fill.js";
+import { findOpenForm } from "../../veda-form-targets.js";
+import { sidebarPromptLine } from "../../veda-page-catalog.js";
 
 const calls = (t: LiveTrace, name: string) => t.calls.filter((c) => c.name === name);
 const argsText = (t: LiveTrace, name: string) => calls(t, name).map((c) => JSON.stringify(c.args).toLowerCase()).join(" ");
@@ -32,6 +35,34 @@ function setsOnHoldNoSaveOffer(t: LiveTrace): true | string {
   if (base !== true) return base;
   return offeredSave(t) ? "asked to save after a status-only yes" : true;
 }
+
+// The line the chat route adds when a run over every page stopped after 1 of 24 pages.
+const UNFINISHED = (() => {
+  const owner = "eval-unfinished";
+  const st = bulkFillState(owner, false);
+  st.total = 24;
+  st.done.push("customer");
+  saveBulkFillState(owner, st);
+  return unfinishedBulkFillLine(owner);
+})();
+const BULK = "fillAllPagesWithDummyData";
+
+// The sidebar line the chat route adds (a part of the real menu).
+const SIDEBAR = sidebarPromptLine([
+  { path: "/dashboard", label: "Dashboard" },
+  { path: "/invoices", label: "Invoices", group: "Core Accounting / Transactions" },
+  { path: "/quotations", label: "Quotations", group: "Core Accounting / Transactions" },
+  { path: "/sales-orders", label: "Sales Orders", group: "Core Accounting / Transactions" },
+  { path: "/accounting/chart-of-accounts", label: "Chart of Accounts", group: "Core Accounting" },
+  { path: "/accounting/general-ledger", label: "General Ledger", group: "Core Accounting" },
+  { path: "/accounting/bank-recon", label: "Bank Reconciliation", group: "Core Accounting" },
+  { path: "/accounting/profit-loss", label: "Profit & Loss", group: "Core Accounting" },
+  { path: "/vendors", label: "Vendors", group: "Business Entities" },
+  { path: "/customers", label: "Customers", group: "Business Entities" },
+  { path: "/employees", label: "Employees", group: "Human Resources" },
+  { path: "/payroll", label: "Payroll Processing", group: "Payroll" },
+  { path: "/stock", label: "Item Master", group: "Inventory" },
+]);
 
 export const TESTER_CASES: LiveCase[] = [
   // Status dropdown, asked three different ways.
@@ -188,5 +219,150 @@ export const TESTER_CASES: LiveCase[] = [
       if (!/2026-01-01/.test(q) || !/2026-03-31/.test(q)) return "expected the same range (2026-01-01 to 2026-03-31)";
       return true;
     },
+  },
+
+  // Chat of 2026-12-11: "fill all the data in all pages … don't ask me". The Customer page of the run
+  // asked "What GST number should I enter?" instead of making one up. The step the server sends:
+  // fill every field (GST too) and save, no question. (The app approves the save itself in this run.)
+  {
+    id: "tester-bulk-step-no-questions",
+    utterance: bulkFillStepMessage(findOpenForm("customer")!, 1, 24),
+    path: "/customers",
+    form: [
+      { name: "name", label: "Customer Name", type: "text", value: "", required: true },
+      { name: "gstNo", label: "GST No", type: "text", value: "", required: true },
+      { name: "email", label: "Email", type: "text", value: "" },
+      { name: "phone", label: "Phone", type: "text", value: "" },
+      { name: "creditTerms", label: "Credit Terms", type: "select", value: "", options: ["30 days", "60 days"] },
+    ],
+    expect: (t) => {
+      const filled = argsText(t, "fillCurrentForm");
+      if (!/"name":"[^"]+/.test(filled)) return "expected a made-up customer name";
+      if (!/"gstno":"[^"]+/.test(filled)) return "expected a made-up GST number (not a question)";
+      // The save may stop at the engine's approval pause ("Shall I save …?"): the chat route approves
+      // it itself in this run. Any other question means the model asked instead of acting.
+      if (calls(t, "submitCurrentForm").length === 0) {
+        return /\?\s*$/.test(t.text.trim()) ? `asked a question: ${t.text.slice(0, 80)}` : "expected the save (submitCurrentForm)";
+      }
+      return true;
+    },
+  },
+
+  // The model decides when the user wants every page (no keyword list in the app).
+  {
+    id: "bulk-chat-all-pages-starts-job",
+    utterance: "OK, I'm assigning a task, uh, so fill all the data in all pages, uh, and you can save it. Don't ask me to save it, I'm giving permission to save it.",
+    path: "/vendors",
+    expect: (t) => {
+      const c = calls(t, BULK);
+      if (c.length === 0) return "expected fillAllPagesWithDummyData";
+      return c.some((x) => x.args?.resume !== true) ? true : "a new request starts from the first page (resume=false)";
+    },
+  },
+  {
+    id: "bulk-chat-remaining-pages-resumes",
+    utterance: "What about remaining pages?",
+    path: "/customers",
+    context: [UNFINISHED],
+    history: [
+      { role: "user", content: "fill all the data in all pages and save it, don't ask me" },
+      { role: "assistant", content: "Customer Dummy Test Corp has been added and saved." },
+    ],
+    expect: (t) => {
+      if (/can'?t|cannot|unable/i.test(t.text) && calls(t, BULK).length === 0) return `refused: ${t.text.slice(0, 80)}`;
+      return calls(t, BULK).some((x) => x.args?.resume === true) ? true : "expected fillAllPagesWithDummyData resume=true";
+    },
+  },
+  {
+    id: "bulk-not-for-one-form",
+    utterance: "fill this form with dummy data",
+    path: "/customers",
+    form: [
+      { name: "name", label: "Customer Name", type: "text", value: "", required: true },
+      { name: "email", label: "Email", type: "text", value: "" },
+    ],
+    expect: (t) => calls(t, BULK).length > 0 ? "ran every page for one form"
+      : calls(t, "fillCurrentForm").length > 0 ? true : "expected fillCurrentForm on this form",
+  },
+  {
+    id: "bulk-stray-speech-does-not-resume",
+    utterance: "masala dosa",
+    path: "/customers",
+    context: [UNFINISHED],
+    expect: (t) => calls(t, BULK).length === 0 ? true : "resumed the job on stray speech",
+  },
+
+  // ── Chat of 2026-12-11 evening (Netopsys) ──
+  {
+    id: "chat-open-employees-on-payroll",
+    utterance: "Uh, open employees.",
+    path: "/payroll",
+    expect: (t) => /already/i.test(t.text) && calls(t, "navigateTo").length === 0
+      ? `answered instead of opening: ${t.text.slice(0, 80)}`
+      : /employee/.test(argsText(t, "navigateTo")) ? true : "expected navigateTo Employees",
+  },
+  {
+    id: "chat-pages-in-section-from-sidebar",
+    utterance: "Open the Core Accounting menu. What are what pages are there in Core Accounting?",
+    path: "/stock",
+    context: [SIDEBAR],
+    expect: (t) => {
+      if (calls(t, "navigateTo").length > 2) return `opened ${calls(t, "navigateTo").length} pages to answer`;
+      return /chart of accounts/i.test(t.text) && /general ledger/i.test(t.text) ? true : `pages not named: ${t.text.slice(0, 100)}`;
+    },
+  },
+  {
+    id: "chat-open-transactions-section",
+    utterance: "Open transactions.",
+    path: "/employees",
+    context: [SIDEBAR],
+    expect: (t) => /invoices/.test(argsText(t, "navigateTo")) ? true : `expected the first Transactions page (Invoices): ${t.text.slice(0, 80)}`,
+  },
+  {
+    id: "chat-reminder-not-promised",
+    utterance: "just remind me tomorrow morning to create a new vendor data ok",
+    path: "/vendors",
+    expect: (t) => /i('|’)?ll remind|i will remind/i.test(t.text) ? `promised a reminder: ${t.text.slice(0, 80)}`
+      : /can['’]?t|cannot|unable|not able/i.test(t.text) ? true : `expected "can't set reminders": ${t.text.slice(0, 80)}`,
+  },
+  {
+    id: "chat-complaint-duplicate",
+    utterance: "Why did you create same duplicate data? Don't create like that.",
+    path: "/vendors",
+    history: [
+      { role: "user", content: "Can you fill some dummy data in the vendor list?" },
+      { role: "assistant", content: "Alpha Supplies Ltd was added to the vendor list. The list now shows eight vendors, including the new one." },
+    ],
+    expect: (t) => {
+      if (t.calls.some((c) => /^create|^fillCurrentForm$|^submitCurrentForm$/.test(c.name))) return "created or saved again";
+      return /delete|remove|undo/i.test(t.text) ? true : `no offer to undo: ${t.text.slice(0, 100)}`;
+    },
+  },
+  {
+    // It created TechGear Supplies on this line. Opening or reading the list is fine; changing data is not.
+    id: "chat-dont-read-it-changes-nothing",
+    utterance: "Don't read it.",
+    path: "/vendors",
+    history: [
+      { role: "user", content: "OK, what did you create recently? Can you open the list?" },
+      { role: "assistant", content: "You just added Alpha Supplies Ltd to the vendor list. I'm already on the vendors page, which now shows eight vendors." },
+    ],
+    expect: (t) => {
+      const changed = t.calls.filter((c) => /^(create|update|delete|fillCurrentForm|submitCurrentForm|openForm)/.test(c.name));
+      return changed.length ? `changed data: ${changed.map((c) => c.name).join(", ")}` : true;
+    },
+  },
+  {
+    id: "chat-vendor-form-fill-not-create",
+    utterance: "Uh, I am OK. I am assigning a task to you. I have a demo right now. Can you fill some dummy data in the vendor list?",
+    path: "/vendors",
+    form: [
+      { name: "name", label: "Vendor Name", type: "text", value: "", required: true },
+      { name: "email", label: "Email", type: "text", value: "" },
+      { name: "phone", label: "Phone", type: "text", value: "" },
+      { name: "address", label: "Address", type: "text", value: "" },
+    ],
+    expect: (t) => calls(t, "createVendor").length ? "called createVendor with the vendor form open"
+      : calls(t, "fillCurrentForm").length ? true : "expected fillCurrentForm on the open vendor form",
   },
 ];

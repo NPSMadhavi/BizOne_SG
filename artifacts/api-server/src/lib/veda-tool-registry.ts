@@ -138,6 +138,21 @@ export function buildToolRegistry(tools: readonly OpenAiTool[]): Map<string, Reg
   return map;
 }
 
+/**
+ * The one enum value that differs from what was sent only in case, spaces/hyphens for underscores,
+ * or singular/plural; null when none or more than one does.
+ */
+export function nearEnumValue(value: unknown, enumVals: unknown[]): unknown {
+  if (typeof value !== "string") return null;
+  const norm = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const one = (s: string) => norm(s).replace(/ies$/, "y").replace(/s$/, "");
+  const v = norm(value);
+  const exact = enumVals.filter((e) => typeof e === "string" && norm(e) === v);
+  if (exact.length === 1) return exact[0];
+  const plural = enumVals.filter((e) => typeof e === "string" && one(e) === one(value));
+  return plural.length === 1 ? plural[0] : null;
+}
+
 /** Lightweight JSON-schema-ish required-field validation (no zod dependency). */
 export function validateToolArgs(
   tool: RegisteredTool,
@@ -155,7 +170,11 @@ export function validateToolArgs(
     if (cleaned[key] === undefined) continue;
     const enumVals = Array.isArray((spec as any)?.enum) ? (spec as any).enum : null;
     if (enumVals && !enumVals.includes(cleaned[key])) {
-      return { ok: false, error: `Invalid ${key}: expected one of ${enumVals.join(", ")}` };
+      // The same value spelt another way ("employee" for employees, "Sales Order" for sales_orders):
+      // use it. Chat of 2026-12-11: navigateTo key "employee" stopped a page of the all-pages run.
+      const near = nearEnumValue(cleaned[key], enumVals);
+      if (near === null) return { ok: false, error: `Invalid ${key}: expected one of ${enumVals.join(", ")}` };
+      cleaned[key] = near;
     }
     const typ = String((spec as any)?.type || "");
     if (typ === "integer" || typ === "number") {
