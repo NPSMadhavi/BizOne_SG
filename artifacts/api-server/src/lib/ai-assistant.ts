@@ -257,6 +257,19 @@ export function normalizeSpeakingVoice(value: unknown): string | undefined {
   return /^[a-z]{2}-[A-Z]{2}-(?:fe)?male(?:-[a-z0-9]{1,30})?$/.test(v) ? v : undefined;
 }
 
+/** "Hey Maya" / "ok maya" / "maya" → "maya": the wake word without its greeting. */
+function wakeCore(wakeWord: string): string {
+  return String(wakeWord || "").toLowerCase().replace(/^(?:(?:hey|hi|hello|ok|okay|yo|oye)\s+)+/, "").trim();
+}
+
+/** The name changed and the wake word was only the old name (with or without "Hey"). */
+export function wakeWordFollowsRename(oldName: string, newName: string, wakeWord: string): boolean {
+  const before = String(oldName || "").trim().toLowerCase();
+  const after = String(newName || "").trim().toLowerCase();
+  const core = wakeCore(wakeWord);
+  return Boolean(before && after && before !== after && core && core === before);
+}
+
 export async function saveCompanyAssistant(companyId: number, patch: Partial<AssistantConfig>): Promise<AssistantConfig> {
   const pool = companyDbContext.getStore() ?? masterPool;
   const current = await getCompanyAssistant(companyId);
@@ -268,6 +281,9 @@ export async function saveCompanyAssistant(companyId: number, patch: Partial<Ass
     endOfSpeechMs: normalizeEndOfSpeechMs(patch.endOfSpeechMs, current.endOfSpeechMs),
     wakeWord: String(patch.wakeWord ?? current.wakeWord ?? "").replace(/[^\p{L}\p{N} '\-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 60),
   };
+  // Renamed while the wake word was just the old name ("maya" or "Hey Maya"): the wake word follows
+  // the new name. It used to stay "maya", so she still answered to and showed the old name.
+  if (wakeWordFollowsRename(current.agentName, next.agentName, next.wakeWord)) next.wakeWord = "";
   await pool.query(
     `INSERT INTO company_ai_assistants
       (company_id, agent_name, aliases, speaking_voice, voice_access_mode, continuous_listening, allow_interruptions, wake_word, end_of_speech_ms, updated_at)

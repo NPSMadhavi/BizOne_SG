@@ -120,10 +120,14 @@ export function AiAssistantSettings() {
     }
   }
 
-  /** Renaming the assistant moves a default wake word along with it ("Hey Veda" → "Hey Nova"). */
+  /**
+   * Renaming the assistant moves a wake word that was only her name along with it ("Hey Veda" →
+   * "Hey Nova", and "maya" → "Hey Agent"). A plain "maya" used to be kept as a custom wake word.
+   */
   function setAgentName(agentName: string) {
     setForm((f) => {
-      const wasDefault = !f.wakeWord.trim() || f.wakeWord.trim().toLowerCase() === `hey ${f.agentName.trim()}`.toLowerCase();
+      const core = f.wakeWord.trim().toLowerCase().replace(/^(?:(?:hey|hi|hello|ok|okay|yo|oye)\s+)+/, "").trim();
+      const wasDefault = !core || core === f.agentName.trim().toLowerCase();
       return { ...f, agentName, wakeWord: wasDefault ? `Hey ${agentName.trim() || "Veda"}` : f.wakeWord };
     });
   }
