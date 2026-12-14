@@ -2050,6 +2050,9 @@ async function streamChat(
       pageActions: typeof document !== "undefined" ? visiblePageActions() : [],
       // Sections the page adds rows to (Create Payroll "Earnings"), and a dropdown open now.
       pageSections: typeof document !== "undefined" ? visibleSections() : [],
+      // Summary cards on screen now (Dashboard: Total Income, Net Profit…), so "read the dashboard"
+      // is answered from this page without opening it again.
+      pageMetrics: typeof document !== "undefined" ? (describeScreen().metrics || []) : [],
       openMenu: typeof document !== "undefined" ? openMenu() : null,
       agentSessionId, requestId,
       // The user cut off her last reply: she answers the new message directly.

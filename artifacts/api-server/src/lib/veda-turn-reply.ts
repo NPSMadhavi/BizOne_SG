@@ -116,6 +116,9 @@ export function asksAboutLastAction(text: string): boolean {
   const t = String(text ?? "").toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").trim();
   if (!t || t.length > 160) return false;
   if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why (?:don'?t|do not|not|can'?t|won'?t)|how about)\b/.test(t)) return false;
+  // A bare "why?" after a reply ("I couldn't fetch that right now") asks about that reply. It used to
+  // run tools (opened a record) or get "Sorry, I didn't actually do that yet".
+  if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why|how come|why is that|why so|what happened there)[?.! ]*$/.test(t)) return true;
   if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why|how come)\b.*\b(?:you|u|she)\b/.test(t)) return true;
   if (/^(?:but |so |and )?(?:why|how come) (?:is|are|was|were|did) (?:it|this|that|the|we)\b/.test(t)) return true;
   if (/^(?:why|how come) (?:this|that|the) (?:page|one|screen|module|form)\b/.test(t)) return true;

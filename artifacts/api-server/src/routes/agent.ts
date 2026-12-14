@@ -45,11 +45,12 @@ import {
 } from "../lib/veda-entity-registry.js";
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
-import { focusPromptLine, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
+import { stripModelPlanning } from "../lib/veda-reply-leak.js";
+import { focusPromptLine, focusStillCurrent, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
 import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createBlockedByOpenForm, createBlockedMessage, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
 import { resolveKeyedNavPath } from "../lib/veda-nav-path.js";
-import { sanitizeMenu, sanitizeScreen, sanitizeSections, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
+import { sanitizeMenu, sanitizeMetrics, sanitizeScreen, sanitizeSections, screenAfterLoad, screenIntentFor, screenOutcome } from "../lib/veda-screen-check.js";
 import {
   brainMessage,
   brainOwner,
@@ -2046,7 +2047,7 @@ function toolCatalogForPrompt(tools: any[]): string {
 }
 
 function sanitizeSpokenReply(text: string): string {
-  return String(text || "")
+  return stripModelPlanning(String(text || ""))
     .replace(/\b(?:fillCurrentForm|FillCurrentForm|submitCurrentForm|closeCurrentForm|openDirectoryForm|navigateTo|goBack|getFinancialStats|clickUiControl|scrollPage|closePanel)\b[^.;\n]*[.;]?/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/\{[\s\S]*"(?:tool_calls|name|arguments)"[\s\S]*\}/g, "")
@@ -2608,7 +2609,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const brainOn = vedaBrainEnabled();
   // The record the conversation is about: the panel's hint, re-read with company + access checks.
   const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
-  const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw) ? verifiedFocusRaw : null;
+  // Dropped once the user has moved on (Dashboard open, "read it again"): "it" is then the page, not her.
+  const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw)
+    && focusStillCurrent(verifiedFocusRaw, String(currentPath || ""), String(question || "")) ? verifiedFocusRaw : null;
   const safeArgs = (tc: GatewayToolCall) => {
     try { return JSON.parse(tc.function.arguments || "{}"); } catch { return {}; }
   };
@@ -2670,6 +2673,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     : [];
   const sectionsNow = sanitizeSections(req.body?.pageSections);
   const menuNow = sanitizeMenu(req.body?.openMenu);
+  // Dashboard cards on screen when the message was sent: the model reads them, and the amount check
+  // accepts them. Without them "read the dashboard" (already on it) reopened the page or was refused.
+  const metricsNow = sanitizeMetrics(req.body?.pageMetrics) || [];
+  const screenWithCards = metricsNow.length
+    ? { ...(screenContext && typeof screenContext === "object" ? screenContext : {}), metrics: metricsNow }
+    : (screenContext || null);
   const screenState = () => {
     const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
     if (ack?.screen && ack.at >= turnStartedAt) return { ok: true, source: "after_last_action", ...ack.screen };
@@ -2686,6 +2695,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       // Rows the page adds (Create Payroll "Earnings": each payhead and its amount, counted).
       ...(sectionsNow.length ? { sections: sectionsNow } : {}),
       ...(menuNow ? { menu: menuNow } : {}),
+      ...(metricsNow.length ? { metrics: metricsNow } : {}),
       screen: screenContext || null,
     };
   };
@@ -2750,13 +2760,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
     currentPath: String(currentPath || ""),
     openForm: formContext || null,
-    screenContext: screenContext || null,
+    screenContext: screenWithCards,
     today,
     timezone: vedaTimezone(),
   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`;
   // The user cut off her last reply (barge-in): answer the new message directly.
   // Cut off last turn: finish its unfinished request first when the new message carries on with it.
-  const interruptedLine = interruptedContextLine(req.body?.previousInterrupted, messages);
+  // "go back to dashboard" after a cut-off "close the window": a new request, not the old one to finish.
+  const interruptedLine = navTarget ? "" : interruptedContextLine(req.body?.previousInterrupted, messages);
   const gatewaySystemBase = assistant.gateway
     ? clipSystemPrompt(
       gatewayNeedsTools
@@ -2925,7 +2936,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     userRole: String(req.session?.userRole || (auth.isAdmin ? "admin" : "user")),
                     currentPath: String(currentPath || ""),
                     openForm: formContext || null,
-                    screenContext: screenContext || null,
+                    screenContext: screenWithCards,
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,

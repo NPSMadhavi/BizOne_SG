@@ -15,6 +15,7 @@ import type { AgentAuthContext } from "./agent-rbac.js";
 import { canAccessEntity, loadCompanyTxnMode } from "./veda-access.js";
 import { getEntity, openRecordPath } from "./veda-entity-registry.js";
 import { executeGetRecord, executeSearchRecords } from "./veda-data-tools.js";
+import { entityPage } from "./veda-show.js";
 
 export type FocusHint = { entity: string; id: number; name?: string };
 
@@ -377,4 +378,22 @@ export async function tryRecordFocusTurn(
   }
 
   return lookupTurn(q, auth);
+}
+
+/**
+ * Keep the record in focus only while the conversation is still about it: its own page is open,
+ * or the message names it or points at a person/record ("her salary", "that employee"). After
+ * "go to dashboard", "read it again" meant the dashboard, yet the old focus (Anita Raj) told the
+ * model "it" was her record, so it opened and read her instead.
+ */
+export function focusStillCurrent(f: { entity: string; name?: string } | null, currentPath: string, userText: string): boolean {
+  if (!f) return false;
+  const path = String(currentPath || "").split("?")[0].toLowerCase();
+  const page = (entityPage(f.entity)?.path || `/${f.entity}`).toLowerCase();
+  if (path && (path === page || path.startsWith(`${page}/`) || path.includes(`/${f.entity}`))) return true;
+  const t = String(userText || "").toLowerCase();
+  const names = String(f.name || "").toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+  if (names.some((w) => new RegExp(`\\b${w.replace(/[^a-z0-9]/g, "")}\\b`).test(t))) return true;
+  const word = noun(f.entity).toLowerCase();
+  return new RegExp(`\\b(?:him|her|his|hers|(?:that|this|the same|same) (?:${word}|record|person|one))\\b`).test(t);
 }

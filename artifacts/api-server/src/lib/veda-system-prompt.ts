@@ -14,6 +14,8 @@ export interface VedaTurnContext {
     activeFilter?: string;
     visibleRows?: string[];
     columns?: string[];
+    /** Summary cards the page shows now (Dashboard KPIs), label and value as displayed. */
+    metrics?: { label: string; value: string }[];
   } | null;
   today?: string;
   timezone?: string;
@@ -207,6 +209,9 @@ export function buildVedaLiveContextBlock(ctx: VedaTurnContext): string {
     ? (ctx.screenContext.columns?.length ? `\n- Table columns: ${ctx.screenContext.columns.slice(0, 12).join(" · ")}` : "")
       + `\n- Visible table rows (${ctx.screenContext.entity || "page"}, ${ctx.screenContext.visibleRows.length}): ${ctx.screenContext.visibleRows.slice(0, 50).join(" | ")}`
     : "";
+  const cards = ctx.screenContext?.metrics?.length
+    ? `\n- Summary cards on screen now (read these exactly; no need to open the page again): ${ctx.screenContext.metrics.slice(0, 20).map((m) => `${m.label}: ${m.value}`).join(" | ")}`
+    : "";
   const screenFilter = ctx.screenContext?.activeFilter
     ? `\n- Active screen filter: "${ctx.screenContext.activeFilter}"`
     : "";
@@ -215,7 +220,7 @@ export function buildVedaLiveContextBlock(ctx: VedaTurnContext): string {
     `- Company: ${ctx.companyName || `#${ctx.companyId}`} | FY: ${ctx.financialYear || "Current"} | User Role: ${ctx.userRole || "user"}`,
     `- Route: ${ctx.currentPath || "/dashboard"}${ctx.pageTitle ? ` (${ctx.pageTitle})` : ""}`,
     `- ${formInfo}`,
-    `- Open dialog: ${ctx.openDialog || "none"}${screenRows}${screenFilter}`,
+    `- Open dialog: ${ctx.openDialog || "none"}${screenRows}${cards}${screenFilter}`,
     `- Today: ${today} (${tz}) | Currency: ${currency}`,
   ].join("\n");
 }

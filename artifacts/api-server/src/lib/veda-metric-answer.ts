@@ -171,6 +171,7 @@ function amountsIn(text:string) {
 /** Replace model text that states a money amount unless every amount in it appears in `grounding` (tool results, conversation, today). Plain counts are left alone. */
 export function guardModelText(text:string, grounding = "") {
   if (!/(?:\b(?:SGD|USD|INR|MYR|EUR|GBP)|[$€£₹])\s*[-\d]|[\d,.]+\s*(?:dollars?|SGD|USD)\b|\b(?:income|expenses?|revenue|profit|loss|balance|receivables?|payables?|salary|salaries|wages|gross pay|net pay|payroll total)\b[^.!?\n]{0,90}\d/i.test(text)) return text;
-  const known = new Set(numbersIn(grounding));
+  // A figure read off the screen or a tool may be said rounded ("$90,339" for 90339.47): still the same amount.
+  const known = new Set(numbersIn(grounding).flatMap((n) => [n, Math.round(n), Math.trunc(n), Math.round(n * 10) / 10]));
   return amountsIn(text).every(n=>known.has(n)) ? text : unavailable;
 }

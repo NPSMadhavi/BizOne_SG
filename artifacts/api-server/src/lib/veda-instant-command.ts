@@ -53,13 +53,13 @@ function samePageName(said: string, label: string): boolean {
   return Boolean(a && b) && (a === b || `${a}s` === b || a === `${b}s` || one(a) === one(b));
 }
 
-const BACK = /^(?:go back|back|go to (?:the )?previous page|previous page)$/;
+const BACK = /^(?:go back|back|go (?:back )?to (?:the )?previous (?:page|screen)|back to (?:the )?previous (?:page|screen)|previous page)$/;
 const RECORD = new RegExp(
   "^(open|show|view|edit|update|modify)(?: up)?(?: the)?"
   + `(?: (${Object.keys(DOC_WORDS).join("|")}|record|document))?`
   + "(?: (?:number|no))? ([a-z]{1,4})?[ -]?(\\d{1,8})$",
 );
-const PAGE = /^(?:open|go to|show(?: me)?|take me to|navigate to|switch to)(?: the)? (.+?)(?: (?:page|module|list|screen))?$/;
+const PAGE = /^(?:open|go to|go back to|back to|return to|show(?: me)?|take me to|navigate to|switch to)(?: the)? (.+?)(?: (?:page|module|list|screen))?$/;
 const TAB = /^(?:open|go to|show(?: me)?|switch to|click(?: on)?|select)(?: the)? (.+?)(?: (?:tab|section))?$/;
 
 /**
