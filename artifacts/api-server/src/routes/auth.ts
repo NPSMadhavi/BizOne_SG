@@ -113,9 +113,16 @@ export async function getUserCompanies(userId: number) {
     .innerJoin(companiesTable, eq(userCompaniesTable.companyId, companiesTable.id))
     .where(eq(userCompaniesTable.userId, userId));
 
+  const resolveGstRegistered = (company: { gstRegistered?: boolean | null; gstRegNo?: string | null }) => {
+    // Explicit column wins — do not force OFF when registered with empty GST no,
+    // and do not force ON after user turned GST off.
+    if (typeof company.gstRegistered === "boolean") return company.gstRegistered;
+    return Boolean(String(company.gstRegNo || "").trim());
+  };
+
   const companies = rows.map(r => ({
     ...r.company,
-    gstRegistered: Boolean(r.company.gstRegistered) || Boolean(String(r.company.gstRegNo || "").trim()),
+    gstRegistered: resolveGstRegistered(r.company),
     // Strict: never invent modules (esp. Directory) when DB value is missing
     modules: Array.isArray(r.uc.modules) ? (r.uc.modules as string[]) : [],
   }));
@@ -125,7 +132,7 @@ export async function getUserCompanies(userId: number) {
     if (own) {
       companies.unshift({
         ...own,
-        gstRegistered: Boolean(own.gstRegistered) || Boolean(String(own.gstRegNo || "").trim()),
+        gstRegistered: resolveGstRegistered(own),
         modules: user.role === "admin" ? ALL_MODULES : [],
       });
     }

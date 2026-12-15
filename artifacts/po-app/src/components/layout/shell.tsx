@@ -180,25 +180,34 @@ interface NavItemProps {
   inGroup?: boolean;
 }
 
-function scrollSidebarNavIntoView(el: HTMLElement) {
-  let scroller: HTMLElement | null = el.parentElement;
-  while (scroller) {
-    const style = window.getComputedStyle(scroller);
-    const canScrollY =
-      (style.overflowY === "auto" || style.overflowY === "scroll") &&
-      scroller.scrollHeight > scroller.clientHeight + 1;
-    if (canScrollY) break;
-    scroller = scroller.parentElement;
+/** Prefer the marked sidebar nav pane; fall back to nearest overflow-y scroller. */
+function getSidebarScroller(from: HTMLElement): HTMLElement | null {
+  const marked = from.closest("[data-veda-scroll='sidebar']") as HTMLElement | null;
+  if (marked) return marked;
+  let node: HTMLElement | null = from.parentElement;
+  while (node) {
+    const style = window.getComputedStyle(node);
+    if (style.overflowY === "auto" || style.overflowY === "scroll") return node;
+    node = node.parentElement;
   }
+  return null;
+}
+
+function scrollSidebarNavIntoView(el: HTMLElement) {
+  const scroller = getSidebarScroller(el);
   if (!scroller) {
-    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
     return;
   }
   const elRect = el.getBoundingClientRect();
   const scRect = scroller.getBoundingClientRect();
+  const pad = 12;
+  // Keep active item in view without forcing a hard center jump when already visible.
+  if (elRect.top >= scRect.top + pad && elRect.bottom <= scRect.bottom - pad) return;
   const nextTop =
     scroller.scrollTop + (elRect.top - scRect.top) - scRect.height / 2 + elRect.height / 2;
-  scroller.scrollTo({ top: Math.max(0, nextTop), behavior: "smooth" });
+  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  scroller.scrollTo({ top: Math.min(maxTop, Math.max(0, nextTop)), behavior: "smooth" });
 }
 
 function NavItem({ href, icon: Icon, children, active, inGroup = false }: NavItemProps) {
@@ -296,39 +305,54 @@ interface NavGroupProps {
 }
 
 function scrollSidebarGroupIntoView(groupEl: HTMLElement) {
-  let scroller: HTMLElement | null = groupEl.parentElement;
-  while (scroller) {
-    const style = window.getComputedStyle(scroller);
-    const canScrollY =
-      (style.overflowY === "auto" || style.overflowY === "scroll") &&
-      scroller.scrollHeight > scroller.clientHeight + 1;
-    if (canScrollY) break;
-    scroller = scroller.parentElement;
-  }
+  const scroller = getSidebarScroller(groupEl);
   if (!scroller) {
     groupEl.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
     return;
   }
-  const gRect = groupEl.getBoundingClientRect();
-  const sRect = scroller.getBoundingClientRect();
-  const pad = 10;
-  if (gRect.bottom > sRect.bottom - pad) {
-    scroller.scrollBy({ top: gRect.bottom - sRect.bottom + pad, behavior: "smooth" });
-  } else if (gRect.top < sRect.top + pad) {
-    scroller.scrollBy({ top: gRect.top - sRect.top - pad, behavior: "smooth" });
-  }
+
+  // Layout after accordion CSS transition — measure on next frames.
+  const run = () => {
+    const gRect = groupEl.getBoundingClientRect();
+    const sRect = scroller.getBoundingClientRect();
+    const pad = 10;
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const header = groupEl.querySelector<HTMLElement>(":scope > button");
+    const hRect = header?.getBoundingClientRect() ?? gRect;
+
+    // Tall module (e.g. Core Accounting): pin the group header near the top
+    // so the scrollbar starts at a sensible place and children can be scrolled.
+    if (gRect.height > sRect.height - pad * 2) {
+      const delta = hRect.top - sRect.top - pad;
+      if (Math.abs(delta) > 2) {
+        scroller.scrollTo({
+          top: Math.min(maxTop, Math.max(0, scroller.scrollTop + delta)),
+          behavior: "smooth",
+        });
+      }
+      return;
+    }
+
+    if (gRect.bottom > sRect.bottom - pad) {
+      scroller.scrollBy({ top: gRect.bottom - sRect.bottom + pad, behavior: "smooth" });
+    } else if (gRect.top < sRect.top + pad) {
+      scroller.scrollBy({ top: gRect.top - sRect.top - pad, behavior: "smooth" });
+    }
+  };
+
+  requestAnimationFrame(() => requestAnimationFrame(run));
 }
 
 function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible = true, hasActive = false }: NavGroupProps) {
   const collapsed = React.useContext(SidebarCtx);
   const groupRef = React.useRef<HTMLDivElement | null>(null);
 
-  // When a bottom accordion (e.g. System) opens, scroll the sidebar down so the
-  // expanded children stay visible — without jumping groups that already fit.
+  // When a module accordion opens, wait for the expand animation then adjust
+  // the sidebar scrollbar so the group (or its header) stays in view.
   React.useEffect(() => {
     if (!isOpen || collapsed || !groupRef.current) return;
     const el = groupRef.current;
-    const id = window.setTimeout(() => scrollSidebarGroupIntoView(el), 230);
+    const id = window.setTimeout(() => scrollSidebarGroupIntoView(el), 260);
     return () => window.clearTimeout(id);
   }, [isOpen, collapsed]);
 
@@ -405,6 +429,12 @@ function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible =
           "grid transition-[grid-template-rows] duration-200 ease-out",
           isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
         )}
+        onTransitionEnd={(event) => {
+          if (!isOpen || collapsed) return;
+          if (event.propertyName !== "grid-template-rows") return;
+          if (event.target !== event.currentTarget) return;
+          if (groupRef.current) scrollSidebarGroupIntoView(groupRef.current);
+        }}
       >
         <div className="overflow-hidden">
           <div className="ml-5 space-y-1 border-l border-[#D7E3F5] py-1.5 pl-3.5">
@@ -635,13 +665,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   // Only after a route change: once the matching group auto-opens, bring the
   // active nav item into view. Do NOT depend on openGroup / txnBranch — clicking
-  // Core Accounting (or any accordion) must not jump the sidebar scroll.
+  // a module header uses its own expand scroll handler.
   React.useEffect(() => {
     if (collapsed) return;
     const id = window.setTimeout(() => {
       const el = document.querySelector<HTMLElement>("[data-nav-active='true']");
       if (el) scrollSidebarNavIntoView(el);
-    }, 180);
+    }, 280);
     return () => window.clearTimeout(id);
   }, [location, collapsed]);
 
@@ -919,7 +949,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           )}
           {hasModuleAccess("quotations") && (
             <NavItem href="/quotations" icon={FileSpreadsheet} active={location.startsWith("/quotations")} inGroup>
-              Quotations
+              Sales Quotations
             </NavItem>
           )}
           {hasModuleAccess("sales_orders") && (
@@ -976,7 +1006,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </NavItem>
 
           <div className="px-3 pt-3 pb-0.5">
-            <span className="text-[13px] font-bold uppercase tracking-wide text-[#334155] select-none">Customer</span>
+            <span className="text-[13px] font-bold uppercase tracking-wide text-[#334155] select-none">Customers</span>
           </div>
           <NavItem href="/manpower/customers/quotations" icon={FileSpreadsheet} active={location.startsWith("/manpower/customers/quotations")} inGroup>
             Quotation
@@ -1371,7 +1401,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Nav */}
-        <div data-veda-scroll="sidebar" className={cn("min-h-0 flex-1 overflow-y-auto", collapsed ? "space-y-1 p-1.5" : "space-y-1 p-2.5")}>
+        <div
+          data-veda-scroll="sidebar"
+          className={cn(
+            "sidebar-nav-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain",
+            "[scrollbar-gutter:stable]",
+            collapsed ? "space-y-1 p-1.5" : "space-y-1 py-2.5 pl-2.5 pr-1.5",
+          )}
+        >
           {navItems}
         </div>
 
@@ -1429,7 +1466,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
             <div className="p-4 border-b shrink-0">
               <img src={activeLogo} alt="BizOne" className="h-8" />
             </div>
-            <div data-veda-scroll="sidebar" className="flex-1 min-h-0 overflow-y-auto p-3">
+            <div
+              data-veda-scroll="sidebar"
+              className="sidebar-nav-scroll flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain p-3 [scrollbar-gutter:stable]"
+            >
               <SidebarCtx.Provider value={false}>
                 <TooltipProvider delayDuration={0}>
                   {navItems}

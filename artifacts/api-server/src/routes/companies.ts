@@ -139,12 +139,20 @@ router.put("/companies/:id", async (req, res): Promise<void> => {
   if (email !== undefined) updateData.email = email;
   if (registrationNo !== undefined) updateData.registrationNo = registrationNo;
   if (gstRegistered !== undefined) {
-    updateData.gstRegistered = Boolean(gstRegistered);
-    if (!gstRegistered) updateData.gstRegNo = null;
+    // Coerce string/number payloads so "false" / 0 stay false
+    const gstOn =
+      gstRegistered === true ||
+      gstRegistered === "true" ||
+      gstRegistered === 1 ||
+      gstRegistered === "1";
+    updateData.gstRegistered = gstOn;
+    if (!gstOn) updateData.gstRegNo = null;
   }
   if (gstRegNo !== undefined) {
     updateData.gstRegNo = gstRegNo || null;
-    if (gstRegistered === undefined) updateData.gstRegistered = Boolean(String(gstRegNo || "").trim());
+    if (gstRegistered === undefined) {
+      updateData.gstRegistered = Boolean(String(gstRegNo || "").trim());
+    }
   }
   if (logoUrl !== undefined) updateData.logoUrl = logoUrl || null;
 

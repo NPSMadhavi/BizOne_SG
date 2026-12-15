@@ -70,6 +70,8 @@ import {
   downloadPayslipForConfig,
   downloadBatchPayslipsZip,
   createPayslipZipBlob,
+  isPayPeriodEligibleForProcessing,
+  PAYROLL_CURRENT_MONTH_ERROR,
   type BatchPayrollScenario,
 } from "@/operations-8june/lib/payroll-batch-utils";
 import {
@@ -579,21 +581,98 @@ export default function PayrollPage() {
   );
   const activeConfigs = useMemo(() => yearConfigs.filter((c) => c.isActive), [yearConfigs]);
 
-  const viewPayPeriodStart = dateFrom || payPeriodStart;
-  const viewPayPeriodEnd = dateTo || (dateFrom ? dateFrom : payPeriodEnd);
+  const normalizedDateRange = useMemo(() => {
+    const from = String(dateFrom || "").slice(0, 10);
+    const to = String(dateTo || "").slice(0, 10);
+    if (from && to && from > to) return { from: to, to: from };
+    return { from, to };
+  }, [dateFrom, dateTo]);
+
+  const viewPayPeriodStart = normalizedDateRange.from || payPeriodStart;
+  const viewPayPeriodEnd =
+    normalizedDateRange.to ||
+    (normalizedDateRange.from
+      ? (() => {
+          // Single "Date From" → use that calendar month as the view period
+          const y = Number(normalizedDateRange.from.slice(0, 4));
+          const m = Number(normalizedDateRange.from.slice(5, 7));
+          if (y && m) return getPayPeriodForMonth(y, m).payPeriodEnd;
+          return normalizedDateRange.from;
+        })()
+      : payPeriodEnd);
 
   const filteredConfigs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    const rangeFrom = dateFrom && dateTo && dateFrom > dateTo ? dateTo : dateFrom;
-    const rangeTo = dateFrom && dateTo && dateFrom > dateTo ? dateFrom : dateTo;
+    const rangeFrom = normalizedDateRange.from;
+    const rangeTo = normalizedDateRange.to;
+    const filterStart = rangeFrom || "0000-01-01";
+    const filterEnd = rangeTo || rangeFrom || "9999-12-31";
+
+    const toYmd = (value: unknown): string => {
+      if (value == null || value === "") return "";
+      const raw = String(value);
+      if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return "";
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    };
+
+    const rangesOverlap = (aStart: string, aEnd: string, bStart: string, bEnd: string) =>
+      aStart <= bEnd && bStart <= aEnd;
+
+    const recordOverlapsRange = (row: any) => {
+      const recStart =
+        toYmd(row.payPeriodStart ?? row.pay_period_start) ||
+        (row.payrollYear && row.payrollMonth
+          ? getPayPeriodForMonth(Number(row.payrollYear), Number(row.payrollMonth)).payPeriodStart
+          : "");
+      const recEnd =
+        toYmd(row.payPeriodEnd ?? row.pay_period_end) ||
+        (row.payrollYear && row.payrollMonth
+          ? getPayPeriodForMonth(Number(row.payrollYear), Number(row.payrollMonth)).payPeriodEnd
+          : recStart);
+      if (!recStart) return false;
+      return rangesOverlap(recStart, recEnd || recStart, filterStart, filterEnd);
+    };
+
+    const anyPayrollInRange =
+      Boolean(rangeFrom || rangeTo) && payrollRecords.some((row) => recordOverlapsRange(row));
+
     return yearConfigs.filter((config) => {
       if (rangeFrom || rangeTo) {
-        const from = String(config.effectiveFrom || "").slice(0, 10);
-        const to = String(config.effectiveTo || "").slice(0, 10);
-        if (rangeTo && from && from > rangeTo) return false;
-        if (rangeFrom && to && to < rangeFrom) return false;
-        if (rangeFrom && !to && from && from > rangeFrom && rangeTo && from > rangeTo) return false;
+        const employee = employees.find((e) => Number(e.id) === Number(config.employeeId));
+        const configStart =
+          toYmd(config.effectiveFrom) ||
+          toYmd(config.createdAt) ||
+          toYmd(employee?.joinDate) ||
+          toYmd(employee?.createdAt) ||
+          "0000-01-01";
+        const configEnd = toYmd(config.effectiveTo) || "9999-12-31";
+        const configActiveInRange = rangesOverlap(configStart, configEnd, filterStart, filterEnd);
+        const effectiveStartedInRange =
+          Boolean(toYmd(config.effectiveFrom)) &&
+          toYmd(config.effectiveFrom) >= filterStart &&
+          toYmd(config.effectiveFrom) <= filterEnd;
+
+        const hasPayrollInRange = payrollRecords.some(
+          (row) =>
+            Number(row.employeeId ?? row.employee_id) === Number(config.employeeId) &&
+            recordOverlapsRange(row),
+        );
+
+        // When the selected period has payroll runs, show people paid in that period
+        // (plus configs that newly started in-range). Otherwise fall back to active configs
+        // so an empty/future month still lists who can be processed.
+        if (anyPayrollInRange) {
+          if (!hasPayrollInRange && !effectiveStartedInRange) return false;
+        } else if (!configActiveInRange) {
+          return false;
+        }
       }
+
       if (!q) return true;
       const employee = employees.find((e) => Number(e.id) === Number(config.employeeId));
       return [
@@ -604,7 +683,7 @@ export default function PayrollPage() {
         String(config.employeeId),
       ].some((value) => String(value ?? "").toLowerCase().includes(q));
     });
-  }, [yearConfigs, searchTerm, dateFrom, dateTo, employees]);
+  }, [yearConfigs, searchTerm, normalizedDateRange, employees, payrollRecords]);
 
   const uniquePayrollRecords = useMemo(() => {
     const rows = getUniquePayrollRecords(payrollRecords);
@@ -620,7 +699,7 @@ export default function PayrollPage() {
 
   useEffect(() => {
     setConfigPage(1);
-  }, [searchTerm, dateFrom, dateTo, setConfigPage]);
+  }, [searchTerm, normalizedDateRange.from, normalizedDateRange.to, setConfigPage]);
   const { page: recordPage, setPage: setRecordPage, totalPages: recordTotalPages, paginatedItems: paginatedRecords } = usePagination(uniquePayrollRecords);
 
   const recordCount = uniquePayrollRecords.length;
@@ -751,6 +830,15 @@ export default function PayrollPage() {
       toast({
         title: "Invalid pay period",
         description: "Pay period end must be on or after pay period start.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!isPayPeriodEligibleForProcessing(batchPayPeriodStart, batchPayPeriodEnd)) {
+      toast({
+        title: "Month not ready",
+        description: PAYROLL_CURRENT_MONTH_ERROR,
         variant: "destructive",
       });
       return;
@@ -1473,18 +1561,20 @@ export default function PayrollPage() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-[160px]">
+            <div className="w-[168px]">
               <StringDatePicker
                 value={dateFrom}
                 onChange={(value) => setDateFrom(value || "")}
                 placeholder="Date From"
+                className="h-10"
               />
             </div>
-            <div className="w-[160px]">
+            <div className="w-[168px]">
               <StringDatePicker
                 value={dateTo}
                 onChange={(value) => setDateTo(value || "")}
                 placeholder="Date To"
+                className="h-10"
               />
             </div>
             <DropdownMenu>

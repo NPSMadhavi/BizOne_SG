@@ -363,7 +363,7 @@ export default function CreditNoteList() {
                         "cursor-pointer border-b border-[#E8EDF5] hover:bg-[#F8FAFC]",
                         note.status === "void" ? "opacity-60" : "",
                       )}
-                      onClick={() => setLocation(`/credit-notes/${note.id}/edit`)}
+                      onClick={() => setLocation(`/credit-notes/${note.id}`)}
                     >
                       <BulkSelectCell checked={bulk.selectedIds.has(note.id)} disabled={!bulk.isSendable(note)} onToggle={(checked) => bulk.toggleRow(note.id, checked)} label={`Select ${note.cnNumber}`} />
                       <td className="px-4 py-3.5 font-mono font-semibold text-[#111827]">{note.cnNumber}</td>

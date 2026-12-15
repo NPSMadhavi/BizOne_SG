@@ -21,7 +21,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Edit2, Trash2, MapPin, Globe, Info, ChevronsUpDown, Check, ArrowLeft, Search, Building2 } from "lucide-react";
+import { Plus, Edit2, Trash2, MapPin, Globe, Info, ChevronsUpDown, Check, Search, Building2, ArrowLeft } from "lucide-react";
 import {
   ManagementPageHeader,
   ManagementTableCard,
@@ -29,8 +29,8 @@ import {
   ManagementEmptyState,
   ManagementStatusPill,
 } from "@/operations-8june/components/layout/ManagementPageUI";
-import { ModalCancelButton, ModalSaveButton } from "@/operations-8june/components/forms/FormModalShell";
 import { CountrySelect } from "@/operations-8june/components/forms/CountrySelect";
+import { ModalCancelButton, ModalSaveButton } from "@/operations-8june/components/forms/FormModalShell";
 import type { PartyUsage } from "@/lib/party-usage";
 import { SingaporePhoneInput } from "@/components/singapore-phone-input";
 import { formatSingaporePhoneForApi, parseSingaporePhoneDigits } from "@/lib/singapore-phone";
@@ -66,8 +66,8 @@ const blank = (): Partial<Vendor> => ({
 
 const formLabelClass = "text-base font-semibold text-[#334155]";
 const fieldItemClass = "space-y-1.5";
-const fieldGridClass = "grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3";
-const contactGstRowClass = "col-span-full grid grid-cols-3 items-start gap-4";
+/** Two fields per row (same idea as Customers page, forced to 2 cols). */
+const fieldGridClass = "grid min-w-0 grid-cols-1 items-start gap-4 sm:grid-cols-2";
 const createButtonStyle = {
   backgroundImage: "linear-gradient(to right, #1E3A8A, #2B7BE8)",
   backgroundColor: "#2B7BE8",
@@ -426,7 +426,7 @@ export default function VendorsPage() {
       </ManagementTableCard>
       </>
       ) : (
-      <div className="space-y-6 pb-8">
+      <div className="mx-auto w-full max-w-4xl space-y-6 pb-8">
         <div className="flex items-start gap-3 min-w-0">
           <button
             type="button"
@@ -448,28 +448,41 @@ export default function VendorsPage() {
           className={cn(
             "rounded-2xl border border-[#E2E9F5] bg-white p-4 shadow-[0_4px_16px_rgba(43,123,232,0.06)] md:p-5",
             "[&_input:not([type=checkbox]):not([type=radio])]:h-11 [&_input:not([type=checkbox]):not([type=radio])]:rounded-xl [&_input:not([type=checkbox]):not([type=radio])]:border-[#D6E4F5] [&_input:not([type=checkbox]):not([type=radio])]:bg-white [&_input:not([type=checkbox]):not([type=radio])]:text-[#0F172A] [&_input:not([type=checkbox]):not([type=radio])]:shadow-[0_1px_2px_rgba(43,123,232,0.08)] [&_input:not([type=checkbox]):not([type=radio])]:placeholder:text-[#94A3B8] [&_input:not([type=checkbox]):not([type=radio])]:hover:border-[#BFDBFE] [&_input:not([type=checkbox]):not([type=radio])]:focus-visible:border-[#2B7BE8] [&_input:not([type=checkbox]):not([type=radio])]:focus-visible:ring-[#2B7BE8]/25",
-            "[&_textarea]:min-h-11 [&_textarea]:rounded-xl [&_textarea]:border-[#D6E4F5] [&_textarea]:bg-white [&_textarea]:py-2.5 [&_textarea]:text-[#0F172A] [&_textarea]:shadow-[0_1px_2px_rgba(43,123,232,0.08)] [&_textarea]:placeholder:text-[#94A3B8] [&_textarea]:hover:border-[#BFDBFE] [&_textarea]:focus-visible:border-[#2B7BE8] [&_textarea]:focus-visible:ring-1 [&_textarea]:focus-visible:ring-[#2B7BE8]/25",
+            "[&_textarea]:rounded-xl [&_textarea]:border-[#D6E4F5] [&_textarea]:bg-white [&_textarea]:text-[#0F172A] [&_textarea]:shadow-[0_1px_2px_rgba(43,123,232,0.08)] [&_textarea]:placeholder:text-[#94A3B8] [&_textarea]:hover:border-[#BFDBFE] [&_textarea]:focus-visible:border-[#2B7BE8] [&_textarea]:focus-visible:ring-[#2B7BE8]/25",
             "[&_[role=combobox]]:h-11 [&_[role=combobox]]:rounded-xl [&_[role=combobox]]:border-[#D6E4F5] [&_[role=combobox]]:bg-white [&_[role=combobox]]:text-[#0F172A] [&_[role=combobox]]:shadow-[0_1px_2px_rgba(43,123,232,0.08)] [&_[role=combobox]]:hover:border-[#BFDBFE]",
           )}
         >
           <div className="space-y-5">
             <div className={fieldGridClass}>
               <div className={fieldItemClass}>
-                <Label className={formLabelClass}>Company Name <span className="text-[#DC2626]">*</span></Label>
-                <Input value={form.name || ""} onChange={e => setField("name", e.target.value)} placeholder="Vendor company name" />
+                <Label className={formLabelClass}>
+                  Company / Vendor Name <span className="text-[#DC2626]">*</span>
+                </Label>
+                <Input
+                  value={form.name || ""}
+                  onChange={(e) => setField("name", e.target.value)}
+                  placeholder="Vendor company name"
+                  autoFocus
+                />
               </div>
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>Country</Label>
                 <CountrySelect
                   value={form.country || ""}
-                  onChange={v => {
+                  onChange={(v) => {
                     const intl = isInternationalParty(v, companyCountry);
-                    setForm(p => ({ ...p, country: v, gstRegistered: intl ? false : p.gstRegistered, gstNo: intl ? "" : p.gstNo }));
+                    setForm((p) => ({
+                      ...p,
+                      country: v,
+                      gstRegistered: intl ? false : p.gstRegistered,
+                      gstNo: intl ? "" : p.gstNo,
+                    }));
                   }}
-                  singleChevron
+                  hideChevron
                   className="h-11 shadow-sm"
                 />
               </div>
+
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>Phone Number</Label>
                 <SingaporePhoneInput
@@ -478,26 +491,26 @@ export default function VendorsPage() {
                   placeholder=""
                 />
               </div>
-
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>Address</Label>
                 <AddressAutocomplete
                   value={form.address || ""}
-                  onChange={v => setField("address", v)}
-                  onPostalCodeChange={v => setField("postalCode", v.replace(/\D/g, "").slice(0, 6))}
+                  onChange={(v) => setField("address", v)}
+                  onPostalCodeChange={(v) => setField("postalCode", v.replace(/\D/g, "").slice(0, 6))}
                   country={form.country || undefined}
                   placeholder=""
                   rows={1}
                   className="min-h-11 rounded-xl border-[#D6E4F5] bg-white shadow-[0_1px_2px_rgba(43,123,232,0.08)] hover:border-[#BFDBFE] focus-visible:border-[#2B7BE8] focus-visible:ring-[#2B7BE8]/25"
                 />
               </div>
+
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>Postal Code</Label>
                 <Input
                   value={form.postalCode || ""}
                   inputMode="numeric"
                   maxLength={6}
-                  onChange={e => setField("postalCode", e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onChange={(e) => setField("postalCode", e.target.value.replace(/\D/g, "").slice(0, 6))}
                 />
               </div>
               <div className={fieldItemClass}>
@@ -513,7 +526,7 @@ export default function VendorsPage() {
                     >
                       <span className={form.currency ? "text-foreground" : "text-muted-foreground"}>
                         {form.currency
-                          ? CURRENCIES.find(c => c.code === form.currency)?.label ?? form.currency
+                          ? CURRENCIES.find((c) => c.code === form.currency)?.label ?? form.currency
                           : "Select currency (optional)"}
                       </span>
                       <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
@@ -525,7 +538,7 @@ export default function VendorsPage() {
                       <CommandList>
                         <CommandEmpty>No currency found.</CommandEmpty>
                         <CommandGroup>
-                          {CURRENCIES.map(c => (
+                          {CURRENCIES.map((c) => (
                             <CommandItem
                               key={c.code}
                               value={c.label}
@@ -545,58 +558,64 @@ export default function VendorsPage() {
                 </Popover>
               </div>
 
-              <div className={contactGstRowClass}>
-                <div className={cn(fieldItemClass, "min-w-0")}>
-                  <Label className={formLabelClass}>Contact Person</Label>
-                  <Input value={form.contactPerson || ""} onChange={e => setField("contactPerson", e.target.value)} />
-                </div>
-                <div className={cn(fieldItemClass, "min-w-0")}>
-                  <Label className={formLabelClass}>Contact Email</Label>
-                  <Input type="email" value={form.contactEmail || ""} onChange={e => setField("contactEmail", e.target.value)} />
-                </div>
-                {isInternational ? (
-                  <div className="flex min-w-0 gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
-                    <Globe className="mt-0.5 h-4 w-4 shrink-0 text-blue-500" />
-                    <div>
-                      <p className="text-sm font-medium text-blue-800">International — GST N/A</p>
-                      <p className="mt-1 text-xs text-blue-700">
-                        {form.country} is outside {companyCountry || "your company country"} — zero-rated (0%).
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex min-w-0 flex-nowrap items-start gap-x-3">
-                    <div className={cn(fieldItemClass, "w-auto shrink-0")}>
-                      <Label className={formLabelClass}>GST Registered</Label>
-                      <div className="flex h-11 items-center gap-2">
-                        <Switch
-                          checked={form.gstRegistered || false}
-                          onCheckedChange={v => setField("gstRegistered", v)}
-                        />
-                        <span className="whitespace-nowrap text-sm text-[#94A3B8]">
-                          {form.gstRegistered ? "Enabled" : "Disabled"}
-                        </span>
-                      </div>
-                    </div>
-                    <div className={cn(fieldItemClass, "min-w-0 flex-1")}>
-                      <Label className={formLabelClass}>GST No</Label>
-                      <Input
-                        value={form.gstNo || ""}
-                        onChange={e => setField("gstNo", e.target.value)}
-                        placeholder="e.g. 200812581D"
-                        disabled={!form.gstRegistered}
-                        className={!form.gstRegistered ? "opacity-50" : undefined}
-                      />
-                    </div>
-                  </div>
-                )}
+              <div className={fieldItemClass}>
+                <Label className={formLabelClass}>Contact Person</Label>
+                <Input
+                  value={form.contactPerson || ""}
+                  onChange={(e) => setField("contactPerson", e.target.value)}
+                />
               </div>
+              <div className={fieldItemClass}>
+                <Label className={formLabelClass}>Contact Email</Label>
+                <Input
+                  type="email"
+                  value={form.contactEmail || ""}
+                  onChange={(e) => setField("contactEmail", e.target.value)}
+                />
+              </div>
+
+              {isInternational ? (
+                <div className="col-span-full flex min-w-0 gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                  <Globe className="mt-0.5 h-4 w-4 shrink-0 text-blue-500" />
+                  <div>
+                    <p className="text-sm font-medium text-blue-800">International — GST N/A</p>
+                    <p className="mt-1 text-xs text-blue-700">
+                      {form.country} is outside {companyCountry || "your company country"} — zero-rated (0%).
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className={fieldItemClass}>
+                    <Label className={formLabelClass}>GST Registered</Label>
+                    <div className="flex h-11 items-center gap-2">
+                      <Switch
+                        checked={form.gstRegistered || false}
+                        onCheckedChange={(v) => setField("gstRegistered", v)}
+                      />
+                      <span className="whitespace-nowrap text-sm text-[#94A3B8]">
+                        {form.gstRegistered ? "Enabled" : "Disabled"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={fieldItemClass}>
+                    <Label className={formLabelClass}>GST No</Label>
+                    <Input
+                      value={form.gstNo || ""}
+                      onChange={(e) => setField("gstNo", e.target.value)}
+                      placeholder="e.g. 200812581D"
+                      disabled={!form.gstRegistered}
+                      className={!form.gstRegistered ? "opacity-50" : undefined}
+                    />
+                  </div>
+                </>
+              )}
 
               {editing ? (
                 <div className={fieldItemClass}>
                   <Label className={formLabelClass}>Active</Label>
                   <div className="flex h-11 items-center gap-2">
-                    <Switch checked={form.isActive !== false} onCheckedChange={v => setField("isActive", v)} />
+                    <Switch checked={form.isActive !== false} onCheckedChange={(v) => setField("isActive", v)} />
                     <span className="text-sm text-[#94A3B8]">
                       {form.isActive !== false ? "Active" : "Inactive"}
                     </span>
@@ -614,21 +633,35 @@ export default function VendorsPage() {
           </div>
         </div>
 
-        <div className="flex w-full items-center justify-end gap-3">
-          <ModalCancelButton onClick={closeForm} />
-          <ModalSaveButton
-            type="button"
-            onClick={() => {
-              if (!form.name?.trim()) {
-                toast({ title: "Company name is required", variant: "destructive" });
-                return;
-              }
-              handleSave();
-            }}
-            loading={mutation.isPending}
-            label="Save"
-            loadingLabel="Saving…"
-          />
+        <div className={`flex w-full items-center gap-3 ${editing && canManage ? "justify-between" : "justify-end"}`}>
+          {editing && canManage ? (
+            <button
+              type="button"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#EF4444] transition-colors hover:bg-[#FEF2F2]"
+              onClick={() => setDeleteId(editing.id)}
+              aria-label="Delete vendor"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex items-center gap-3">
+            <ModalCancelButton onClick={closeForm} />
+            <ModalSaveButton
+              type="button"
+              onClick={() => {
+                if (!form.name?.trim()) {
+                  toast({ title: "Company / Vendor name is required", variant: "destructive" });
+                  return;
+                }
+                handleSave();
+              }}
+              loading={mutation.isPending}
+              label={editing ? "Save Changes" : "Save Vendor"}
+              loadingLabel="Saving…"
+            />
+          </div>
         </div>
       </div>
       )}

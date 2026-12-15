@@ -168,6 +168,7 @@ export function EmailSendDialog({
   const [subject, setSubject] = useState(defaultSubject);
   const [body, setBody] = useState(defaultBody);
   const [sending, setSending] = useState(false);
+  const [launched, setLaunched] = useState(false);
   const [sendingLabel, setSendingLabel] = useState("Sending…");
   const [suggestions, setSuggestions] = useState<EmailContact[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -337,6 +338,7 @@ export function EmailSendDialog({
     }
 
     setSending(true);
+    setLaunched(true);
     setSendingLabel(generateAttachments ? "Generating PDFs…" : "Sending…");
     try {
       let pdfBase64 = "";
@@ -384,8 +386,12 @@ export function EmailSendDialog({
       await trackEmails(finalRecipients);
       toast({ title: "Email sent", description: `Email sent to ${finalRecipients.join(", ")}.` });
       await onSuccess?.(finalRecipients);
+      setLaunched(true);
+      await new Promise((r) => setTimeout(r, 450));
       setOpen(false);
+      setLaunched(false);
     } catch (err: any) {
+      setLaunched(false);
       toast({ title: "Failed to send", description: err.message || "Email could not be sent.", variant: "destructive" });
     } finally {
       setSending(false);
@@ -408,19 +414,34 @@ export function EmailSendDialog({
         </DialogTrigger>
       )}
       <DialogContent
-        className="w-[calc(100vw-2rem)] max-w-3xl sm:max-w-3xl max-h-[min(90vh,820px)] flex flex-col gap-3 overflow-hidden p-5 sm:p-6"
+        className="w-[calc(100vw-2rem)] max-w-3xl sm:max-w-3xl max-h-[min(90vh,820px)] flex flex-col overflow-hidden rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]"
         onPointerDownOutside={e => { if (sending) e.preventDefault(); }}
         onEscapeKeyDown={e => { if (sending) e.preventDefault(); }}
       >
-        <DialogHeader className="shrink-0 pr-6">
-          <DialogTitle>Send Document via Email</DialogTitle>
-          <DialogDescription>
-            {autoFilenames.length > 1
-              ? `${autoFilenames.length} generated PDFs will be attached to this email.`
-              : "The generated PDF will be automatically attached to this email."}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto space-y-4 py-1 pr-1">
+        <div className="relative shrink-0 overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-4 pt-5">
+          <div
+            className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+            aria-hidden
+          />
+          <DialogHeader className="relative space-y-0 text-left">
+            <div className="flex items-start gap-3 pr-10">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                <Mail className="h-5 w-5" strokeWidth={2.1} />
+              </span>
+              <div className="min-w-0 pt-0.5">
+                <DialogTitle className="text-[21px] font-bold tracking-tight text-[#0F172A]">
+                  Send Document via Email
+                </DialogTitle>
+                <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                  {autoFilenames.length > 1
+                    ? `${autoFilenames.length} generated PDFs will be attached to this email.`
+                    : "The generated PDF will be automatically attached to this email."}
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto space-y-4 px-6 py-4">
           <div className="space-y-1.5">
             <Label>To</Label>
             <div className="relative">
@@ -468,7 +489,6 @@ export function EmailSendDialog({
                 </div>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">Press Enter, Tab, comma or semicolon to add multiple recipients.</p>
           </div>
 
           <div className="space-y-1.5">
@@ -491,7 +511,6 @@ export function EmailSendDialog({
           <div className="space-y-1.5">
             <Label htmlFor="email-body">Message</Label>
             <Textarea id="email-body" rows={6} value={body} onChange={e => setBody(e.target.value)} className="resize-y min-h-[120px] max-h-[220px] font-mono text-sm" />
-            <p className="text-xs text-muted-foreground">Plain text email — sent without HTML formatting.</p>
           </div>
 
           {/* Attachments */}
@@ -545,7 +564,7 @@ export function EmailSendDialog({
             </div>
           </div>
         </div>
-        <DialogFooter className="shrink-0 flex-col sm:flex-col items-stretch gap-2 pt-2 border-t">
+        <DialogFooter className="shrink-0 flex-col sm:flex-col items-stretch gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-3">
           {sending && (
             <p className="text-xs text-muted-foreground text-center">
               {autoFilenames.length > 1
@@ -553,10 +572,23 @@ export function EmailSendDialog({
                 : "Please wait while the email is sent."}
             </p>
           )}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)} disabled={sending}>Cancel</Button>
-            <Button onClick={handleSend} disabled={sending} className="gap-2">
-              {sending ? <><Loader2 className="h-4 w-4 animate-spin" />{sendingLabel}</> : <><Send className="h-4 w-4" />Send Email</>}
+          <div className="flex justify-end gap-3">
+            <Button
+              variant="outline"
+              onClick={() => setOpen(false)}
+              disabled={sending || launched}
+              className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[15px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleSend}
+              disabled={sending || launched}
+              className="h-10 gap-2 overflow-visible rounded-xl px-6 text-[15px] font-semibold text-white hover:opacity-95"
+              style={{ background: "linear-gradient(135deg, #0D2E6E 0%, #1B64E0 100%)", boxShadow: "0 4px 14px rgba(13, 46, 110, 0.28)" }}
+            >
+              <Send className={cn("h-4 w-4 transition-all duration-700 ease-in", launched && "translate-x-48 -translate-y-48 scale-150 opacity-0")} />
+              {sending ? sendingLabel : "Send Email"}
             </Button>
           </div>
         </DialogFooter>

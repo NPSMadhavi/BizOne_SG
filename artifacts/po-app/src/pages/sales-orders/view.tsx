@@ -318,7 +318,7 @@ export default function SalesOrderView() {
           <CardContent className="space-y-3 text-sm">
             {(doc as any).qtNumber && (
               <div className="flex justify-between">
-                <span className="text-muted-foreground">Quotation</span>
+                <span className="text-muted-foreground">Quotation Ref No.</span>
                 <button
                   type="button"
                   className="font-mono text-primary hover:underline"
@@ -326,6 +326,12 @@ export default function SalesOrderView() {
                 >
                   {(doc as any).qtNumber}
                 </button>
+              </div>
+            )}
+            {((doc as any).customerPoRef || (doc as any).poRefNo) && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Customer PO Ref No.</span>
+                <span className="font-mono">{(doc as any).customerPoRef || (doc as any).poRefNo}</span>
               </div>
             )}
             {(doc as any).invNumber && (

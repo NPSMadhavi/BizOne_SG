@@ -3,6 +3,7 @@ import { companyDbContext, db, pool, vendorProformaInvoicesTable, usersTable, ve
 import { eq, desc, inArray, ilike, and } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 const router: IRouter = Router();
 
@@ -46,6 +47,8 @@ async function ensureVendorProformaTable(): Promise<void> {
           delivery_instructions text,
           customer_note text,
           authorised_signature text,
+          attachment_path text,
+          attachment_name text,
           created_by integer NOT NULL,
           created_at timestamptz NOT NULL DEFAULT now()
         )`);
@@ -56,6 +59,8 @@ async function ensureVendorProformaTable(): Promise<void> {
         `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_prefix text DEFAULT 'VPI'`,
         `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_counter integer NOT NULL DEFAULT 0`,
         `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_suffix text DEFAULT ''`,
+        `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS attachment_path text`,
+        `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
       ]) {
         try { await pool.query(stmt); } catch { /* ignore */ }
       }
@@ -226,6 +231,15 @@ router.get("/vendor-proforma-invoices/:id", async (req, res): Promise<void> => {
   res.json(withComputedTotals(doc));
 });
 
+router.get("/vendor-proforma-invoices/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(vendorProformaInvoicesTable).where(eq(vendorProformaInvoicesTable.id, id));
+  if (!doc) { res.status(404).json({ error: "Vendor proforma invoice not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.vendorProformaInvoice, doc.attachmentName);
+});
+
 // ── Create ─────────────────────────────────────────────────────────────────────
 router.post("/vendor-proforma-invoices", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
@@ -245,6 +259,7 @@ router.post("/vendor-proforma-invoices", async (req, res): Promise<void> => {
   );
 
   try {
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.vendorProformaInvoice);
     const [doc] = await db.insert(vendorProformaInvoicesTable).values({
       vpiNumber, companyId, vendorName: vendorName.trim(),
       vendorAddress: vendorAddress || null,
@@ -269,6 +284,7 @@ router.post("/vendor-proforma-invoices", async (req, res): Promise<void> => {
       deliveryInstructions: deliveryInstructions || null,
       customerNote: customerNote || null,
       authorisedSignature: authorisedSignature || null,
+      ...attachment,
     }).returning();
 
     await upsertVendorByName(companyId, vendorName, vendorAddress, vendorContact, vendorContactEmail);
@@ -319,6 +335,7 @@ router.put("/vendor-proforma-invoices/:id", async (req, res): Promise<void> => {
   if (deliveryInstructions !== undefined) updates.deliveryInstructions = deliveryInstructions || null;
   if (customerNote !== undefined) updates.customerNote = customerNote || null;
   if (authorisedSignature !== undefined) updates.authorisedSignature = authorisedSignature || null;
+  Object.assign(updates, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.vendorProformaInvoice, existing.attachmentPath));
 
   if (items !== undefined || discountAmount !== undefined || tax !== undefined) {
     const itemsToUse = items !== undefined ? items : (existing.items as any[]) ?? [];

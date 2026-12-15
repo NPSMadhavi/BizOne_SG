@@ -173,7 +173,7 @@ export default function QuotationList() {
   return (
     <>
       <ManagementPageHeader
-        title="Quotations"
+        title="Sales Quotations"
         action={
           <Link href={href("/quotations/new")}>
             <Button

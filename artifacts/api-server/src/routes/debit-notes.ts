@@ -5,7 +5,80 @@ import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 import { reverseDebitNoteStock, syncDebitNoteStock } from "../lib/debit-note-stock.js";
+import { postDebitNoteJE, reverseDebitNoteJE } from "../lib/debit-note-auto-post.js";
 import { softDeleteById } from "../lib/soft-delete.js";
+import { ensureCompanyDocumentTables } from "../lib/company-database.js";
+import { healDebitCreditNoteColumns } from "../lib/heal-debit-credit-note-columns.js";
+import { extractPostgresError, sanitizeErrorMessage } from "../lib/safe-error.js";
+
+function isMissingSchemaError(err: unknown): boolean {
+  const { pgCode } = extractPostgresError(err);
+  const msg = err instanceof Error ? err.message : String(err);
+  return pgCode === "42P01" || pgCode === "42703" || /does not exist|Failed query/i.test(msg);
+}
+
+async function withDocumentSchemaRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    await healDebitCreditNoteColumns(pool);
+    await ensureCompanyDocumentTables(pool).catch(() => undefined);
+    return await fn();
+  }
+}
+
+async function postConfirmedSideEffects(opts: {
+  doc: any;
+  userId: number;
+  username?: string;
+  log?: any;
+  /** When true, leave the DN row and only report the error (PUT path). */
+  keepOnFailure?: boolean;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { doc, userId, username, log, keepOnFailure } = opts;
+  try {
+    await syncDebitNoteStock({
+      companyId: doc.companyId,
+      debitNoteId: doc.id,
+      dnNumber: doc.dnNumber,
+      items: (doc.items as any[]) || [],
+      userId,
+      username,
+      issueDate: doc.issueDate,
+    });
+  } catch (e: any) {
+    return { ok: false, error: e.message || "Failed to post debit note stock return" };
+  }
+  try {
+    await postDebitNoteJE({
+      id: doc.id,
+      companyId: doc.companyId,
+      dnNumber: doc.dnNumber,
+      customerName: doc.customerName,
+      issueDate: doc.issueDate,
+      totalAmount: doc.totalAmount,
+      tax: doc.tax,
+      taxRate: doc.taxRate,
+      currency: doc.currency,
+    }, userId, log);
+  } catch (e: any) {
+    try {
+      await reverseDebitNoteStock({
+        companyId: doc.companyId,
+        debitNoteId: doc.id,
+        dnNumber: doc.dnNumber,
+        userId,
+        username,
+      });
+    } catch { /* best-effort */ }
+    if (!keepOnFailure) {
+      /* caller may delete the row */
+    }
+    return { ok: false, error: e.message || "Failed to post debit note journal entry" };
+  }
+  return { ok: true };
+}
 
 declare module "express-session" {
   interface SessionData {
@@ -70,36 +143,49 @@ async function upsertVendor(companyId: number, name: string, address?: string | 
 // ── GET /debit-notes/stats ───────────────────────────────────────────────────
 router.get("/debit-notes/stats", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
-  const companyId = req.session.companyId;
-  const userId = req.session.userId!;
-  const isAdmin = req.session.isAdmin ?? false;
-  const all = companyId
-    ? await db.select().from(debitNotesTable).where(and(eq(debitNotesTable.companyId, companyId), sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`))
-    : await db.select().from(debitNotesTable).where(sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`);
-  const visible = visibilityFilter(all, userId, isAdmin);
-  res.json({
-    total: visible.length,
-    confirmed: visible.filter(x => x.status === "confirmed").length,
-    draft: visible.filter(x => x.status === "draft").length,
-    void: visible.filter(x => x.status === "void").length,
-    totalValue: visible.filter(x => x.status !== "void").reduce((s, x) => s + parseFloat(x.totalAmount ?? "0"), 0),
-  });
+  try {
+    const companyId = req.session.companyId;
+    const userId = req.session.userId!;
+    const isAdmin = req.session.isAdmin ?? false;
+    const all = await withDocumentSchemaRetry(() =>
+      companyId
+        ? db.select().from(debitNotesTable).where(and(eq(debitNotesTable.companyId, companyId), sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`))
+        : db.select().from(debitNotesTable).where(sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`),
+    );
+    const visible = visibilityFilter(all, userId, isAdmin);
+    res.json({
+      total: visible.length,
+      confirmed: visible.filter(x => x.status === "confirmed").length,
+      draft: visible.filter(x => x.status === "draft").length,
+      void: visible.filter(x => x.status === "void").length,
+      totalValue: visible.filter(x => x.status !== "void").reduce((s, x) => s + parseFloat(x.totalAmount ?? "0"), 0),
+    });
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
 });
 
 // ── GET /debit-notes ─────────────────────────────────────────────────────────
 router.get("/debit-notes", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
-  const companyId = req.session.companyId;
-  const userId = req.session.userId!;
-  const isAdmin = req.session.isAdmin ?? false;
+  try {
+    await healDebitCreditNoteColumns(pool);
+    const companyId = req.session.companyId;
+    const userId = req.session.userId!;
+    const isAdmin = req.session.isAdmin ?? false;
 
-  const all = companyId
-    ? await db.select().from(debitNotesTable).where(and(eq(debitNotesTable.companyId, companyId), sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`)).orderBy(desc(debitNotesTable.createdAt))
-    : await db.select().from(debitNotesTable).where(sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`).orderBy(desc(debitNotesTable.createdAt));
+    const all = await withDocumentSchemaRetry(() =>
+      companyId
+        ? db.select().from(debitNotesTable).where(and(eq(debitNotesTable.companyId, companyId), sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`)).orderBy(desc(debitNotesTable.createdAt))
+        : db.select().from(debitNotesTable).where(sql`COALESCE(${debitNotesTable.isDeleted}, 0) = 0`).orderBy(desc(debitNotesTable.createdAt)),
+    );
 
-  const visible = visibilityFilter(all, userId, isAdmin);
-  const withNames = await withUsernames(visible);
-  res.json(withNames.map(parseDoc));
+    const visible = visibilityFilter(all, userId, isAdmin);
+    const withNames = await withUsernames(visible);
+    res.json(withNames.map(parseDoc));
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
 });
 
 // ── POST /debit-notes ────────────────────────────────────────────────────────
@@ -110,7 +196,7 @@ router.post("/debit-notes", async (req, res): Promise<void> => {
 
   const {
     customerName, customerAddress, contactPerson, contactEmail,
-    refInvNumber, soId, soNumber, reason, issueDate, currency,
+    refInvNumber, soId, soNumber, reason, issueDate, vendorInvoiceDate, currency,
     paymentTerms, notes, isPrivate,
     items, subtotal, discountAmount, taxRate, tax, totalAmount,
     status,
@@ -118,57 +204,62 @@ router.post("/debit-notes", async (req, res): Promise<void> => {
 
   if (!customerName?.trim()) { res.status(400).json({ error: "Vendor name is required" }); return; }
 
-  const dnNumber = await nextDocNumber("dn", companyId);
-  const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.debitNote);
+  try {
+    await healDebitCreditNoteColumns(pool);
+    await ensureCompanyDocumentTables(pool).catch(() => undefined);
+    const dnNumber = await nextDocNumber("dn", companyId);
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.debitNote);
 
-  const [doc] = await db.insert(debitNotesTable).values({
-    dnNumber,
-    companyId,
-    customerName: customerName.trim(),
-    customerAddress: customerAddress || null,
-    contactPerson: contactPerson || null,
-    contactEmail: contactEmail || null,
-    refInvNumber: refInvNumber || null,
-    soId: soId ? Number(soId) : null,
-    soNumber: soNumber || null,
-    reason: reason || null,
-    issueDate: issueDate || null,
-    currency: currency || "SGD",
-    paymentTerms: paymentTerms || null,
-    notes: notes || null,
-    isPrivate: isPrivate ?? false,
-    items: items ?? [],
-    subtotal: String(subtotal ?? 0),
-    discountAmount: String(discountAmount ?? 0),
-    taxRate: String(taxRate ?? 9),
-    tax: String(tax ?? 0),
-    totalAmount: String(totalAmount ?? 0),
-    status: status === "confirmed" ? "confirmed" : "draft",
-    createdBy: userId,
-    ...attachment,
-  }).returning();
-
-  if (doc.status === "confirmed") {
-    try {
-      await syncDebitNoteStock({
+    const [doc] = await withDocumentSchemaRetry(() =>
+      db.insert(debitNotesTable).values({
+        dnNumber,
         companyId,
-        debitNoteId: doc.id,
-        dnNumber: doc.dnNumber,
-        items: (doc.items as any[]) || [],
+        customerName: customerName.trim(),
+        customerAddress: customerAddress || null,
+        contactPerson: contactPerson || null,
+        contactEmail: contactEmail || null,
+        refInvNumber: refInvNumber || null,
+        soId: soId ? Number(soId) : null,
+        soNumber: soNumber || null,
+        reason: reason || null,
+        issueDate: issueDate || null,
+        vendorInvoiceDate: vendorInvoiceDate || null,
+        currency: currency || "SGD",
+        paymentTerms: paymentTerms || null,
+        notes: notes || null,
+        isPrivate: isPrivate ?? false,
+        items: items ?? [],
+        subtotal: String(subtotal ?? 0),
+        discountAmount: String(discountAmount ?? 0),
+        taxRate: String(taxRate ?? 9),
+        tax: String(tax ?? 0),
+        totalAmount: String(totalAmount ?? 0),
+        status: status === "confirmed" ? "confirmed" : "draft",
+        createdBy: userId,
+        ...attachment,
+      }).returning(),
+    );
+
+    if (doc.status === "confirmed") {
+      const posted = await postConfirmedSideEffects({
+        doc,
         userId,
         username: (req.session as any).username,
-        issueDate: doc.issueDate,
+        log: req.log,
       });
-    } catch (e: any) {
-      await db.delete(debitNotesTable).where(eq(debitNotesTable.id, doc.id));
-      res.status(400).json({ error: e.message || "Failed to post debit note stock return" });
-      return;
+      if (!posted.ok) {
+        await db.delete(debitNotesTable).where(eq(debitNotesTable.id, doc.id));
+        res.status(400).json({ error: posted.error });
+        return;
+      }
     }
-  }
 
-  await upsertVendor(companyId, customerName, customerAddress, contactPerson, contactEmail);
-  logAudit({ req, action: "create", entityType: "debit_note", entityId: doc.id, entityLabel: doc.dnNumber });
-  res.status(201).json(parseDoc(doc));
+    await upsertVendor(companyId, customerName, customerAddress, contactPerson, contactEmail);
+    logAudit({ req, action: "create", entityType: "debit_note", entityId: doc.id, entityLabel: doc.dnNumber });
+    res.status(201).json(parseDoc(doc));
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
 });
 
 router.get("/debit-notes/:id/attachment", async (req, res): Promise<void> => {
@@ -219,40 +310,77 @@ router.put("/debit-notes/:id", async (req, res): Promise<void> => {
 
   const {
     customerName, customerAddress, contactPerson, contactEmail,
-    refInvNumber, reason, issueDate, currency,
+    refInvNumber, reason, issueDate, vendorInvoiceDate, currency,
     paymentTerms, notes, isPrivate,
     items, subtotal, discountAmount, taxRate, tax, totalAmount,
     status,
   } = req.body;
 
   if (!customerName?.trim()) { res.status(400).json({ error: "Vendor name is required" }); return; }
-  const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.debitNote, existing.attachmentPath);
 
-  const [doc] = await db.update(debitNotesTable).set({
-    customerName: customerName.trim(),
-    customerAddress: customerAddress || null,
-    contactPerson: contactPerson || null,
-    contactEmail: contactEmail || null,
-    refInvNumber: refInvNumber || null,
-    reason: reason || null,
-    issueDate: issueDate || null,
-    currency: currency || "SGD",
-    paymentTerms: paymentTerms || null,
-    notes: notes || null,
-    isPrivate: isPrivate ?? existing.isPrivate,
-    items: items ?? existing.items,
-    subtotal: String(subtotal ?? 0),
-    discountAmount: String(discountAmount ?? 0),
-    taxRate: String(taxRate ?? 9),
-    tax: String(tax ?? 0),
-    totalAmount: String(totalAmount ?? 0),
-    status: status === "confirmed" ? "confirmed" : (status === "void" ? "void" : "draft"),
-    ...attachment,
-  }).where(eq(debitNotesTable.id, id)).returning();
+  try {
+    await ensureCompanyDocumentTables(pool);
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.debitNote, existing.attachmentPath);
 
-  await upsertVendor(existing.companyId, customerName, customerAddress, contactPerson, contactEmail);
-  logAudit({ req, action: "update", entityType: "debit_note", entityId: doc.id, entityLabel: doc.dnNumber });
-  res.json(parseDoc(doc));
+    const nextStatus = status === "confirmed" ? "confirmed" : (status === "void" ? "void" : "draft");
+
+    const [doc] = await withDocumentSchemaRetry(() =>
+      db.update(debitNotesTable).set({
+        customerName: customerName.trim(),
+        customerAddress: customerAddress || null,
+        contactPerson: contactPerson || null,
+        contactEmail: contactEmail || null,
+        refInvNumber: refInvNumber || null,
+        reason: reason || null,
+        issueDate: issueDate || null,
+        vendorInvoiceDate: vendorInvoiceDate || null,
+        currency: currency || "SGD",
+        paymentTerms: paymentTerms || null,
+        notes: notes || null,
+        isPrivate: isPrivate ?? existing.isPrivate,
+        items: items ?? existing.items,
+        subtotal: String(subtotal ?? 0),
+        discountAmount: String(discountAmount ?? 0),
+        taxRate: String(taxRate ?? 9),
+        tax: String(tax ?? 0),
+        totalAmount: String(totalAmount ?? 0),
+        status: nextStatus,
+        ...attachment,
+      }).where(eq(debitNotesTable.id, id)).returning(),
+    );
+
+    if (doc.status === "confirmed") {
+      const posted = await postConfirmedSideEffects({
+        doc,
+        userId,
+        username: (req.session as any).username,
+        log: req.log,
+        keepOnFailure: true,
+      });
+      if (!posted.ok) {
+        // Roll status back to draft so the user can fix lines / accounts and retry
+        await db.update(debitNotesTable).set({ status: "draft" }).where(eq(debitNotesTable.id, id));
+        res.status(400).json({ error: posted.error, debitNoteId: doc.id, dnNumber: doc.dnNumber });
+        return;
+      }
+    } else if (existing.status === "confirmed" && doc.status === "draft") {
+      await reverseDebitNoteStock({
+        companyId: existing.companyId,
+        debitNoteId: doc.id,
+        dnNumber: doc.dnNumber,
+        userId,
+        username: (req.session as any).username,
+      }).catch(() => undefined);
+      await reverseDebitNoteJE(doc.id, existing.companyId, req.log);
+    }
+
+    await upsertVendor(existing.companyId, customerName, customerAddress, contactPerson, contactEmail);
+    logAudit({ req, action: "update", entityType: "debit_note", entityId: doc.id, entityLabel: doc.dnNumber });
+    const [fresh] = await db.select().from(debitNotesTable).where(eq(debitNotesTable.id, id));
+    res.json(parseDoc(fresh || doc));
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
 });
 
 // ── POST /debit-notes/:id/confirm ────────────────────────────────────────────
@@ -266,18 +394,15 @@ router.post("/debit-notes/:id/confirm", async (req, res): Promise<void> => {
   if (existing.status === "confirmed") { res.status(400).json({ error: "Already confirmed" }); return; }
   if (existing.status === "void") { res.status(400).json({ error: "Cannot confirm a voided debit note" }); return; }
 
-  try {
-    await syncDebitNoteStock({
-      companyId: existing.companyId,
-      debitNoteId: existing.id,
-      dnNumber: existing.dnNumber,
-      items: (existing.items as any[]) || [],
-      userId: req.session.userId,
-      username: (req.session as any).username,
-      issueDate: existing.issueDate,
-    });
-  } catch (e: any) {
-    res.status(400).json({ error: e.message || "Failed to post debit note stock return" });
+  const posted = await postConfirmedSideEffects({
+    doc: existing,
+    userId: req.session.userId!,
+    username: (req.session as any).username,
+    log: req.log,
+    keepOnFailure: true,
+  });
+  if (!posted.ok) {
+    res.status(400).json({ error: posted.error });
     return;
   }
 
@@ -308,6 +433,7 @@ router.post("/debit-notes/:id/void", async (req, res): Promise<void> => {
         userId: req.session.userId,
         username: (req.session as any).username,
       });
+      await reverseDebitNoteJE(existing.id, existing.companyId, req.log);
     }
   } catch (e: any) {
     res.status(400).json({ error: e.message || "Failed to reverse debit note stock" });
@@ -343,6 +469,7 @@ router.delete("/debit-notes/:id", async (req, res): Promise<void> => {
     } catch (stockErr: any) {
       req.log?.warn?.({ err: stockErr }, "Debit note stock reverse failed on delete");
     }
+    await reverseDebitNoteJE(id, existing.companyId, req.log);
   }
 
   const ok = await softDeleteById(pool, "debit_notes", { id, companyId: existing.companyId });

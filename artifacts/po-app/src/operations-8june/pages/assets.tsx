@@ -40,6 +40,7 @@ import {
 import AssignAssetModal from "@/operations-8june/components/modals/AssignAssetModal";
 import { AssetPaymentRecordDialog } from "@/operations-8june/components/forms/AssetPaymentRecordDialog";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
+import { resolveAssetRegisterStatus } from "@/operations-8june/lib/asset-depreciation";
 import { usePagination } from "@/hooks/use-pagination";
 import { cn } from "@/lib/utils";
 
@@ -166,17 +167,16 @@ export default function AssetsPage() {
 
   const { page, setPage, totalPages, paginatedItems } = usePagination(filteredAssets);
 
-  const getStatusPillStyle = (status: string) => {
-    switch (status) {
-      case "available":
+  const getStatusPillStyle = (tone: string) => {
+    switch (tone) {
+      case "active":
         return { background: "#DEF7EC", color: "#0E9F6E" };
-      case "assigned":
-        return { background: "#E1EFFE", color: "#2563EB" };
-      case "maintenance":
-        return { background: "#FDF6B2", color: "#C27803" };
-      case "retired":
+      case "sale":
+        return { background: "#DBEAFE", color: "#1D4ED8" };
       case "disposed":
         return { background: "#FDE8E8", color: "#E02424" };
+      case "other":
+        return { background: "#FDF6B2", color: "#C27803" };
       default:
         return { background: "#F3F4F6", color: "#6B7280" };
     }
@@ -356,12 +356,17 @@ export default function AssetsPage() {
                         {formatCapital(asset.category)}
                       </TableCell>
                       <TableCell className="px-4 py-3.5">
-                        <span
-                          className="inline-flex items-center rounded-full px-3 py-0.5 text-xs font-medium capitalize"
-                          style={getStatusPillStyle(asset.status)}
-                        >
-                          {asset.status}
-                        </span>
+                        {(() => {
+                          const resolved = resolveAssetRegisterStatus(asset);
+                          return (
+                            <span
+                              className="inline-flex items-center rounded-full px-3 py-0.5 text-xs font-medium"
+                              style={getStatusPillStyle(resolved.tone)}
+                            >
+                              {resolved.label}
+                            </span>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell className="px-4 py-3.5 text-left text-base text-[#475569]">
                         {formatCapital(asset.assignedTo)}

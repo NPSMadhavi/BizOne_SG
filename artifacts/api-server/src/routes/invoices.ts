@@ -32,6 +32,7 @@ import {
 } from "../lib/invoice-stock.js";
 import { resolveWarehouseId } from "../lib/inventory-service.js";
 import { softDeleteById } from "../lib/soft-delete.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 declare module "express-session" {
   interface SessionData {
@@ -377,6 +378,7 @@ router.post("/invoices", async (req, res): Promise<void> => {
   };
   try {
     // Invoice row + stock movements must commit together (no orphan invoice / partial issue).
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.taxInvoice);
     doc = await db.transaction(async (tx) => {
       const [created] = await tx.insert(invoicesTable).values({
         invNumber, companyId: req.session.companyId!, customerName, customerAddress, customerContact,
@@ -397,6 +399,7 @@ router.post("/invoices", async (req, res): Promise<void> => {
         manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
         gstTreatment: gstTreatment || (taxAmt > 0 ? "standard_rated" : "zero_rated"),
         gstTaxCode: gstTaxCode || (taxAmt > 0 ? "SR" : "ZR"),
+        ...attachment,
       }).returning();
 
       // Tax Invoice with cube-picked stock always reduces warehouse qty on confirm.
@@ -596,6 +599,15 @@ router.get("/invoices/:id", async (req, res): Promise<void> => {
   });
 });
 
+router.get("/invoices/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(invoicesTable).where(and(eq(invoicesTable.id, id), sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`));
+  if (!doc) { res.status(404).json({ error: "Invoice not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.taxInvoice, doc.attachmentName);
+});
+
 router.put("/invoices/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
   await ensureManpowerDetails();
@@ -642,6 +654,7 @@ router.put("/invoices/:id", async (req, res): Promise<void> => {
 
   const [existing] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, id));
   if (!existing) { res.status(404).json({ error: "Invoice not found" }); return; }
+  Object.assign(updateData, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.taxInvoice, existing.attachmentPath));
   updateData.manpowerDetails = manpowerDetails !== undefined
     ? (manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null)
     : existing.manpowerDetails ?? null;

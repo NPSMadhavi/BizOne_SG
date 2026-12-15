@@ -8,14 +8,9 @@ import {
 } from "@/components/ui/select";
 import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { cn } from "@/lib/utils";
-import { addDays, addWeeks, format } from "date-fns";
 
-const QUICK_OPTIONS = [
-  { label: "1 Week", getValue: () => format(addWeeks(new Date(), 1), "dd/MM/yyyy") },
-  { label: "2 Weeks", getValue: () => format(addWeeks(new Date(), 2), "dd/MM/yyyy") },
-  { label: "1 Month", getValue: () => format(addDays(new Date(), 30), "dd/MM/yyyy") },
-  { label: "ETA TBC", getValue: () => "ETA TBC" },
-] as const;
+/** Quick labels only — do not auto-fill a calendar date into the date box. */
+const QUICK_OPTIONS = ["1 Week", "2 Weeks", "1 Month", "ETA TBC"] as const;
 
 interface DeliveryDateFieldProps {
   value?: string;
@@ -36,35 +31,17 @@ export function DeliveryDateField({
   compact = false,
 }: DeliveryDateFieldProps) {
   const isDateString = /^\d{4}-\d{2}-\d{2}$/.test(value || "");
+  const activeQuick = QUICK_OPTIONS.find((label) => value === label) ?? "";
 
-  const nativeToDisplay = (v: string) => {
-    if (!v) return "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
-      const [y, m, d] = v.split("-");
-      return `${d}/${m}/${y}`;
-    }
-    return v;
-  };
+  const orLabel = <span className="shrink-0 text-xs text-[#94A3B8]">or</span>;
 
-  const displayToNative = (v: string) => {
-    const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-    return v;
-  };
-
-  const displayValue = nativeToDisplay(value);
-  const activeQuick = QUICK_OPTIONS.find(
-    (opt) => displayValue === opt.getValue() || value === opt.getValue(),
-  );
+  const equalBoxes = compact || !allowCustomText;
 
   const quickSelect = (
     <Select
-      value={activeQuick?.label ?? ""}
+      value={activeQuick || undefined}
       onValueChange={(label) => {
-        const opt = QUICK_OPTIONS.find((o) => o.label === label);
-        if (!opt) return;
-        const optVal = opt.getValue();
-        onChange(displayToNative(optVal) || optVal);
+        onChange(label);
       }}
     >
       <SelectTrigger
@@ -72,15 +49,15 @@ export function DeliveryDateField({
           "h-11 rounded-xl border border-[#E2E8F0] bg-white text-[14px] text-[#0F172A] shadow-none data-[placeholder]:text-[#94A3B8]",
           "focus:border-[#2B7BE8] focus:ring-1 focus:ring-[#3B82F6]/25",
           "data-[state=open]:border-[#2B7BE8] data-[state=open]:ring-1 data-[state=open]:ring-[#3B82F6]/25",
-          compact || nowrap ? "w-full min-w-0" : "w-[11rem] shrink-0",
+          equalBoxes || nowrap ? "w-full min-w-0" : "w-[11rem] shrink-0",
         )}
       >
         <SelectValue placeholder="Select" />
       </SelectTrigger>
       <SelectContent>
-        {QUICK_OPTIONS.map((opt) => (
-          <SelectItem key={opt.label} value={opt.label}>
-            {opt.label}
+        {QUICK_OPTIONS.map((label) => (
+          <SelectItem key={label} value={label}>
+            {label}
           </SelectItem>
         ))}
       </SelectContent>
@@ -95,11 +72,12 @@ export function DeliveryDateField({
     />
   );
 
-  if (compact) {
+  if (equalBoxes) {
     return (
-      <div className="grid min-w-0 grid-cols-2 gap-2">
-        {quickSelect}
-        {datePicker}
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="min-w-0 flex-1">{quickSelect}</div>
+        {orLabel}
+        <div className="min-w-0 flex-1">{datePicker}</div>
       </div>
     );
   }
@@ -107,21 +85,18 @@ export function DeliveryDateField({
   return (
     <div className={nowrap ? "flex flex-nowrap items-center gap-2" : "flex flex-wrap items-center gap-2"}>
       {quickSelect}
-      <div className={allowCustomText ? "flex min-w-[12rem] flex-1 gap-2 items-center" : "min-w-0 flex-1"}>
-        <div className={allowCustomText ? "min-w-0 flex-1" : "w-full"}>
+      {orLabel}
+      <div className="flex min-w-[12rem] flex-1 items-center gap-2">
+        <div className="min-w-0 flex-1">
           {datePicker}
         </div>
-        {allowCustomText && (
-          <>
-            <span className="shrink-0 text-xs text-[#94A3B8]">or</span>
-            <Input
-              placeholder="Custom text (e.g. Q2 2026)"
-              value={isDateString ? "" : (value || "")}
-              onChange={(e) => onChange(e.target.value)}
-              className="flex-1"
-            />
-          </>
-        )}
+        {orLabel}
+        <Input
+          placeholder="Custom text (e.g. Q2 2026)"
+          value={isDateString || activeQuick ? "" : (value || "")}
+          onChange={(e) => onChange(e.target.value)}
+          className="flex-1"
+        />
       </div>
     </div>
   );

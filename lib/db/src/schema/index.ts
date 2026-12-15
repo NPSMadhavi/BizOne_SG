@@ -47,3 +47,4 @@ export * from "./report-templates";
 export * from "./financial-years";
 export * from "./accounting-backups";
 export * from "./superadmin";
+export * from "./cpf";

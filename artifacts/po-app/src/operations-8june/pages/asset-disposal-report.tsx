@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, isValid } from "date-fns";
 import * as XLSX from "xlsx";
 import { jsPDF } from "jspdf";
@@ -20,6 +20,16 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { StringDatePicker } from "@/operations-8june/components/ui/date-picker";
 import {
   calcAssetBookValues,
@@ -28,10 +38,11 @@ import {
   formatSgd,
 } from "@/operations-8june/lib/asset-depreciation";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
+import { apiRequest } from "@/operations-8june/lib/queryClient";
 import { cn } from "@/lib/utils";
 import {
   Search, RotateCcw, Printer, FileText, Eye, Calendar,
-  Clock, Info, Trash2, Coins, TrendingDown, TrendingUp, Package, Laptop,
+  Clock, Info, Trash2, Coins, TrendingDown, TrendingUp, Package, Laptop, Edit2,
 } from "lucide-react";
 
 export type DisposalRowItem = {
@@ -50,84 +61,6 @@ export type DisposalRowItem = {
   disposalTypeKey: string;
   imageUrl?: string;
 };
-
-const SAMPLE_DISPOSED_DATA: DisposalRowItem[] = [
-  {
-    id: 1,
-    assetName: "Laptop – LAP001",
-    category: "Computer Equipment",
-    purchaseDate: "2026-11-10",
-    disposalDate: "2028-11-10",
-    cost: 5000.0,
-    accDep: 1800.0,
-    nbv: 3200.0,
-    saleAmount: 3000.0,
-    gainLoss: -200.0,
-    disposalType: "Sale",
-    disposalTypeKey: "sale",
-    imageUrl: "/sample_laptop.png",
-  },
-  {
-    id: 2,
-    assetName: "AC – AC001",
-    category: "Air Conditioner",
-    purchaseDate: "2027-03-01",
-    disposalDate: "2028-08-15",
-    cost: 2000.0,
-    accDep: 800.0,
-    nbv: 1200.0,
-    saleAmount: 1500.0,
-    gainLoss: 300.0,
-    disposalType: "Sale",
-    disposalTypeKey: "sale",
-    imageUrl: "",
-  },
-  {
-    id: 3,
-    assetName: "Printer – PR001",
-    category: "Printer",
-    purchaseDate: "2027-06-12",
-    disposalDate: "2028-09-01",
-    cost: 800.0,
-    accDep: 400.0,
-    nbv: 400.0,
-    saleAmount: 300.0,
-    gainLoss: -100.0,
-    disposalType: "Scrapped",
-    disposalTypeKey: "scrap",
-    imageUrl: "",
-  },
-  {
-    id: 4,
-    assetName: "Monitor – MON001",
-    category: "Monitor",
-    purchaseDate: "2027-01-05",
-    disposalDate: "2028-07-20",
-    cost: 1200.0,
-    accDep: 600.0,
-    nbv: 600.0,
-    saleAmount: 800.0,
-    gainLoss: 200.0,
-    disposalType: "Sale",
-    disposalTypeKey: "sale",
-    imageUrl: "",
-  },
-  {
-    id: 5,
-    assetName: "Chair – CH001",
-    category: "Furniture",
-    purchaseDate: "2027-02-10",
-    disposalDate: "2028-10-18",
-    cost: 600.0,
-    accDep: 300.0,
-    nbv: 300.0,
-    saleAmount: 200.0,
-    gainLoss: -100.0,
-    disposalType: "Damaged",
-    disposalTypeKey: "write_off",
-    imageUrl: "",
-  },
-];
 
 const DISPOSAL_TYPE_OPTIONS = [
   { value: "all", label: "All Types" },
@@ -243,13 +176,21 @@ function buildDisposalRowFromAsset(asset: Asset): DisposalRowItem {
   const asOf = disposalDate ? new Date(`${disposalDate}T00:00:00`) : new Date();
   const books = calcAssetBookValues(asset, asOf);
   const desc = String((asset as any).description || "");
+  const saleFromCol = parseFloat(
+    String((asset as any).disposalSaleAmount ?? (asset as any).disposal_sale_amount ?? ""),
+  );
   const saleFromDesc = parseMoneyFromDesc(desc, "Sale amount");
-  
+
   const rawCost = Math.max(0, parseFloat(String(asset.cost || 0))) || books.cost || 550;
   const cost = books.cost > 0 ? books.cost : rawCost;
   const accDep = books.accDep > 0 ? books.accDep : round2(cost * 0.15);
   const nbv = books.nbv > 0 ? books.nbv : Math.max(0, cost - accDep);
-  const saleAmount = saleFromDesc != null ? saleFromDesc : round2(nbv * 0.85);
+  // Prefer persisted disposal sale amount (column, then description notes). Never invent NBV×0.85.
+  const saleAmount = Number.isFinite(saleFromCol)
+    ? round2(saleFromCol)
+    : saleFromDesc != null
+      ? round2(saleFromDesc)
+      : 0;
   const gainLoss = round2(saleAmount - nbv);
   const typeKey = normalizeDisposalType(
     (asset as any).disposalType || (asset as any).disposal_type,
@@ -282,6 +223,7 @@ function buildDisposalRowFromAsset(asset: Asset): DisposalRowItem {
 export default function AssetDisposalReportPage() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const { selectedCompany, isLoading: authLoading } = useAuth();
 
   const [dateFrom, setDateFrom] = useState("2026-01-01");
@@ -298,27 +240,62 @@ export default function AssetDisposalReportPage() {
     statusFilter: "all",
   });
   const [selectedId, setSelectedId] = useState<number>(1);
+  const [deleteTarget, setDeleteTarget] = useState<DisposalRowItem | null>(null);
 
   const { data: assets = [], isLoading } = useQuery<Asset[]>({
     queryKey: ["/api/assets"],
     enabled: !authLoading && !!selectedCompany,
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: async (assetId: number) => {
+      const res = await apiRequest("DELETE", `/api/assets/${assetId}/dispose`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || "Failed to delete disposal");
+      return json;
+    },
+    onSuccess: (_data, assetId) => {
+      // Optimistically mark asset active so the row disappears immediately
+      queryClient.setQueryData<Asset[]>(["/api/assets"], (prev) => {
+        if (!Array.isArray(prev)) return prev;
+        return prev.map((a) =>
+          a.id === assetId
+            ? ({
+                ...a,
+                status: "available",
+                disposalDate: null,
+                disposalType: null,
+                disposalSaleAmount: null,
+              } as Asset)
+            : a,
+        );
+      });
+      void queryClient.invalidateQueries({ queryKey: ["/api/assets"] });
+      toast({
+        title: "Disposal deleted",
+        description: "Entry removed from the disposal report. Asset restored to Active.",
+      });
+      setDeleteTarget(null);
+      setSelectedId((prev) => (prev === assetId ? 0 : prev));
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Could not delete disposal",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Only truly disposed/retired assets — never fall back to sample or active assets
   const allDisposed = useMemo(() => {
     const list = Array.isArray(assets) ? assets : [];
-    if (list.length === 0) return SAMPLE_DISPOSED_DATA;
-
-    const dbDisposed = list
+    return list
       .filter((a) => {
         const s = String(a.status || "").toLowerCase();
         return s === "disposed" || s === "retired";
       })
       .map(buildDisposalRowFromAsset);
-
-    if (dbDisposed.length > 0) {
-      return dbDisposed;
-    }
-    return list.map(buildDisposalRowFromAsset);
   }, [assets]);
 
   const categories = useMemo(() => {
@@ -352,25 +329,6 @@ export default function AssetDisposalReportPage() {
   }, [rows, selectedId]);
 
   const kpis = useMemo(() => {
-    const isDefaultData = allDisposed === SAMPLE_DISPOSED_DATA && rows.length === 5;
-    if (isDefaultData) {
-      return {
-        totalDisposed: 5,
-        totalSaleFormatted: "S$ 17,500",
-        totalLossFormatted: "S$ 600",
-        totalProfitFormatted: "S$ 1,200",
-        disposedHint: "↑ 1 vs last year",
-        saleHint: "↑ 12%",
-        lossHint: "↑ 20%",
-        profitHint: "↑ 25%",
-        saleRaw: 17500,
-        profitRaw: 1200,
-        lossRaw: 600,
-        scrappedRaw: 300,
-        othersRaw: 400,
-      };
-    }
-
     const totalDisposed = rows.length;
     const totalSale = round2(rows.reduce((s, r) => s + r.saleAmount, 0));
     const totalLoss = round2(
@@ -401,7 +359,7 @@ export default function AssetDisposalReportPage() {
       scrappedRaw: scrapped,
       othersRaw: others,
     };
-  }, [rows, allDisposed]);
+  }, [rows]);
 
   function generateReport() {
     setApplied({
@@ -843,24 +801,28 @@ export default function AssetDisposalReportPage() {
                 <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Sale Amount (S$)</TableHead>
                 <TableHead className="text-right text-xs font-semibold text-[#1E3A8A]">Gain / Loss (S$)</TableHead>
                 <TableHead className="text-xs font-semibold text-[#1E3A8A]">Disposal Type</TableHead>
+                <TableHead className="w-24 text-center text-xs font-semibold text-[#1E3A8A]">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isLoading && allDisposed === SAMPLE_DISPOSED_DATA ? (
+              {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="py-8 text-center text-xs text-[#94A3B8]">
+                  <TableCell colSpan={12} className="py-8 text-center text-xs text-[#94A3B8]">
                     Loading assets...
                   </TableCell>
                 </TableRow>
               ) : rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={11} className="py-8 text-center text-xs text-[#94A3B8]">
-                    No disposed assets found for the selected filters.
+                  <TableCell colSpan={12} className="py-8 text-center text-xs text-[#94A3B8]">
+                    {allDisposed.length === 0
+                      ? "No disposed assets. The disposal report is empty."
+                      : "No disposed assets found for the selected filters."}
                   </TableCell>
                 </TableRow>
               ) : (
                 rows.map((row, idx) => {
                   const isSelected = selected?.id === row.id;
+                  const editId = row.asset?.id ?? row.id;
                   return (
                     <TableRow
                       key={row.id}
@@ -898,6 +860,55 @@ export default function AssetDisposalReportPage() {
                         >
                           {row.disposalType}
                         </span>
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <div className="inline-flex items-center justify-center gap-0.5">
+                          <button
+                            type="button"
+                            title="Edit disposal"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#2B7BE8] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!editId) return;
+                              const qs = new URLSearchParams({
+                                assetId: String(editId),
+                                mode: "edit",
+                              });
+                              if (row.disposalDate) qs.set("disposalDate", String(row.disposalDate).slice(0, 10));
+                              if (row.disposalTypeKey) qs.set("disposalType", row.disposalTypeKey);
+                              if (Number.isFinite(row.saleAmount)) {
+                                qs.set("saleAmount", String(round2(row.saleAmount)));
+                              }
+                              const remarkFromDesc = String((row.asset as any)?.description || "").match(
+                                /Remarks:\s*(.+?)(?:\s*·\s*JE#|$)/i,
+                              )?.[1]?.trim();
+                              if (remarkFromDesc) qs.set("remarks", remarkFromDesc);
+                              setLocation(`/assets/disposal?${qs.toString()}`);
+                            }}
+                          >
+                            <Edit2 className="h-4 w-4" strokeWidth={1.8} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete disposal"
+                            disabled={deleteMutation.isPending || !row.asset}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#DC2626] hover:bg-[#FEF2F2] hover:text-[#B91C1C] disabled:opacity-40"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!row.asset) {
+                                toast({
+                                  title: "Cannot delete",
+                                  description: "This sample row is not a saved disposal.",
+                                  variant: "destructive",
+                                });
+                                return;
+                              }
+                              setDeleteTarget(row);
+                            }}
+                          >
+                            <Trash2 className="h-4 w-4" strokeWidth={1.8} />
+                          </button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -1024,6 +1035,38 @@ export default function AssetDisposalReportPage() {
           </div>
         </section>
       ) : null}
+
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this disposal?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget
+                ? `"${deleteTarget.assetName}" will be removed from the disposal report and restored as an Active asset.`
+                : "This disposal entry will be removed from the report."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteMutation.isPending || !deleteTarget?.asset}
+              className="bg-[#DC2626] text-white hover:bg-[#B91C1C]"
+              onClick={(e) => {
+                e.preventDefault();
+                const id = deleteTarget?.asset?.id ?? deleteTarget?.id;
+                if (id) deleteMutation.mutate(id);
+              }}
+            >
+              {deleteMutation.isPending ? "Deleting..." : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

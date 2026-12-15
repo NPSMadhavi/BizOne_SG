@@ -39,11 +39,12 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Employer rate, employee rate (decimals e.g. 0.20 = 20%) */
+/** Employer rate, employee rate (decimals e.g. 0.20 = 20%). payrollYear selects 2026 vs 2027+ bands. */
 export function getCpfRates(
   age: number,
   residencyType: ResidencyType,
-  prYear?: PrYear | null
+  prYear?: PrYear | null,
+  payrollYear?: number,
 ): { employerRate: number; employeeRate: number } {
   if (residencyType === "foreigner") {
     return { employerRate: 0, employeeRate: 0 };
@@ -54,10 +55,19 @@ export function getCpfRates(
   if (residencyType === "pr" && prYear === 2) {
     return { employerRate: 0.09, employeeRate: 0.15 };
   }
+  const use2027 = (payrollYear ?? new Date().getFullYear()) >= 2027;
   // Citizen and PR 3rd year onwards
   if (age <= 55) return { employerRate: 0.17, employeeRate: 0.2 };
-  if (age <= 60) return { employerRate: 0.16, employeeRate: 0.18 };
-  if (age <= 65) return { employerRate: 0.125, employeeRate: 0.125 };
+  if (age <= 60) {
+    return use2027
+      ? { employerRate: 0.165, employeeRate: 0.19 }
+      : { employerRate: 0.16, employeeRate: 0.18 };
+  }
+  if (age <= 65) {
+    return use2027
+      ? { employerRate: 0.13, employeeRate: 0.13 }
+      : { employerRate: 0.125, employeeRate: 0.125 };
+  }
   if (age <= 70) return { employerRate: 0.09, employeeRate: 0.075 };
   return { employerRate: 0.075, employeeRate: 0.05 };
 }

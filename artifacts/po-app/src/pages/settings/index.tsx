@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useEffect } from "react";
 import { useAuth } from "@/contexts/auth-context";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LogOut, User, Shield, Percent, Save, Mail, CheckCircle2, XCircle, Wifi, Hash, Building2, FileText, Wrench, ToggleLeft, ToggleRight, AlertTriangle, Info, Plus, Trash2, Barcode, Bot, Upload, FileSignature, ScrollText, Unlock } from "lucide-react";
 import { AiAssistantSettings } from "@/pages/settings/ai-assistant-settings";
+import { CpfRateManagement } from "@/pages/settings/cpf-rate-management";
 import { Badge } from "@/components/ui/badge";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { Switch } from "@/components/ui/switch";
@@ -46,6 +48,16 @@ type RunningNumberConfig = {
   suffix: string;
 };
 
+function formatCountryLabel(country?: string | null) {
+  const raw = String(country || "").trim();
+  if (!raw) return "Singapore";
+  const compact = raw.replace(/\s+/g, " ");
+  if (/^(sg|singapore|sg singapore)$/i.test(compact)) return "Singapore";
+  if (/^(in|india)$/i.test(compact)) return "India";
+  if (/^(my|malaysia)$/i.test(compact)) return "Malaysia";
+  return compact.replace(/^sg\s+/i, "");
+}
+
 function formatFinancialYear(fy: { startDate?: string; endDate?: string } | null | undefined) {
   if (!fy?.startDate || !fy?.endDate) return "";
   const fmt = (iso: string) => {
@@ -66,14 +78,16 @@ export default function Settings() {
   const queryClient = useQueryClient();
 
   // The open tab follows the address (/settings?tab=ai-assistant), so a link or the assistant
-  // ("open AI assistant settings") can open a tab directly. Admin-only tabs fall back to Tax.
+  // ("open AI assistant settings") can open a tab directly. Admin-only tabs fall back to Companies.
   const search = useSearch();
   const tabFromUrl = (() => {
-    const wanted = new URLSearchParams(search).get("tab");
+    const wantedRaw = new URLSearchParams(search).get("tab");
+    // Tax tab was moved into Companies (next to GST Registered).
+    const wanted = wantedRaw === "tax" ? "companies" : wantedRaw;
     const known = SETTINGS_TABS.find((t) => t.value === wanted);
     return known && (!known.adminOnly || isAdmin) ? known.value : null;
   })();
-  const [activeTab, setActiveTab] = useState<string>(tabFromUrl || "tax");
+  const [activeTab, setActiveTab] = useState<string>(tabFromUrl || (isAdmin ? "companies" : "running-numbers"));
   useEffect(() => {
     if (tabFromUrl) setActiveTab(tabFromUrl);
   }, [tabFromUrl]);
@@ -127,29 +141,46 @@ export default function Settings() {
     }));
   };
 
+  const resolveCompanyGstOn = (company: { id: number; gstRegistered?: boolean | null; gstRegNo?: string | null }) => {
+    if (companyGstOn[company.id] !== undefined) return companyGstOn[company.id];
+    if (typeof (company as any).gstRegistered === "boolean") return (company as any).gstRegistered;
+    return !!(company as any).gstRegNo;
+  };
+
+  const persistCompanyGst = async (
+    company: { id: number; name: string; address?: string | null; phone?: string | null; email?: string | null; registrationNo?: string | null; gstRegNo?: string | null; logoUrl?: string | null },
+    gstOn: boolean,
+  ) => {
+    const payload = {
+      name: getCompanyField(company.id, "name", company.name),
+      address: getCompanyField(company.id, "address", company.address || ""),
+      phone: getCompanyField(company.id, "phone", company.phone || ""),
+      email: getCompanyField(company.id, "email", company.email || ""),
+      registrationNo: getCompanyField(company.id, "registrationNo", company.registrationNo || ""),
+      gstRegistered: gstOn,
+      gstRegNo: gstOn ? getCompanyField(company.id, "gstRegNo", (company as any).gstRegNo || "") : "",
+      logoUrl: getCompanyField(company.id, "logoUrl", (company as any).logoUrl || ""),
+    };
+    const res = await fetch(`/api/companies/${company.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error("Failed to save");
+    // Keep local override in sync; after logout/login the server value is the source of truth.
+    setCompanyGstOn((prev) => ({ ...prev, [company.id]: gstOn }));
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: getListCompaniesQueryKey() }),
+      queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() }),
+      queryClient.invalidateQueries({ queryKey: ["report-company-data"] }),
+    ]);
+  };
+
   const handleSaveCompany = async (company: { id: number; name: string; address?: string | null; phone?: string | null; email?: string | null; registrationNo?: string | null }) => {
     setSavingCompany(company.id);
     try {
-      const payload = {
-        name: getCompanyField(company.id, "name", company.name),
-        address: getCompanyField(company.id, "address", company.address || ""),
-        phone: getCompanyField(company.id, "phone", company.phone || ""),
-        email: getCompanyField(company.id, "email", company.email || ""),
-        registrationNo: getCompanyField(company.id, "registrationNo", company.registrationNo || ""),
-        gstRegistered: companyGstOn[company.id] ?? (Boolean((company as any).gstRegistered) || !!(company as any).gstRegNo),
-        gstRegNo: getCompanyField(company.id, "gstRegNo", (company as any).gstRegNo || ""),
-        logoUrl: getCompanyField(company.id, "logoUrl", (company as any).logoUrl || ""),
-      };
-      const res = await fetch(`/api/companies/${company.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error("Failed to save");
-      queryClient.invalidateQueries({ queryKey: getListCompaniesQueryKey() });
-      queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
-      queryClient.invalidateQueries({ queryKey: ["report-company-data"] });
+      await persistCompanyGst(company as any, resolveCompanyGstOn(company as any));
       toast({ title: "Saved", description: "Company info updated successfully." });
     } catch {
       toast({ title: "Error", description: "Failed to update company info.", variant: "destructive" });
@@ -616,25 +647,18 @@ export default function Settings() {
               Configuring: <span className="font-bold">{selectedCompany.name}</span>
             </p>
             <p className="text-xs text-blue-700 mt-0.5">
-              Tax rate, SMTP email, running numbers, and document defaults on this page apply to <strong>{selectedCompany.name}</strong> only.
+              GST rate, SMTP email, running numbers, and document defaults on this page apply to <strong>{selectedCompany.name}</strong> only.
               To configure another company, switch the active company from the sidebar first.
             </p>
           </div>
           <Badge variant="outline" className="shrink-0 border-blue-300 text-blue-700 bg-white text-xs">
-            {selectedCompany.country ?? "Singapore"}
+            {formatCountryLabel(selectedCompany.country)}
           </Badge>
         </div>
       )}
 
       <Tabs value={activeTab} onValueChange={changeTab}>
         <TabsList className="w-full justify-start border-b rounded-none bg-transparent h-auto p-0 mb-6 gap-0">
-          <TabsTrigger
-            value="tax"
-            className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 pb-3 pt-1 text-sm font-medium gap-2"
-          >
-            <Percent className="h-4 w-4" />
-            Tax
-          </TabsTrigger>
           <TabsTrigger
             value="running-numbers"
             className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 pb-3 pt-1 text-sm font-medium gap-2"
@@ -702,91 +726,16 @@ export default function Settings() {
             <FileText className="h-4 w-4" />
             Letters
           </TabsTrigger>
+          {isAdmin && (
+            <TabsTrigger
+              value="cpf"
+              className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 pb-3 pt-1 text-sm font-medium gap-2"
+            >
+              <Percent className="h-4 w-4" />
+              CPF %
+            </TabsTrigger>
+          )}
         </TabsList>
-
-        {/* TAX */}
-        <TabsContent value="tax">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Percent className="h-5 w-5 text-primary" />
-                Tax Settings
-              </CardTitle>
-              <CardDescription>
-                Configure the GST rate applied to all Purchase Orders, Quotations, and Invoices.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {settingsLoading ? (
-                <div className="h-10 bg-muted animate-pulse rounded-md" />
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-end gap-3">
-                    <div className="max-w-xs space-y-1.5">
-                      <Label htmlFor="gstRate">GST Rate (%)</Label>
-                      <div className="relative">
-                        <Input
-                          id="gstRate"
-                          type="text" inputMode="decimal"
-                          min="0"
-                          max="100"
-                          step="0.1"
-                          value={gstUnlocked ? gstInput : (settings?.gstRate ?? 9)}
-                          onChange={(e) => setGstInput(e.target.value)}
-                          disabled={!isAdmin || !gstUnlocked}
-                          className="pr-8"
-                        />
-                        <Percent className="absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                      </div>
-                    </div>
-                    {isAdmin && !gstUnlocked && (
-                      <Button
-                        type="button"
-                        onClick={handleUnlockGst}
-                        disabled={gstPasswordBusy}
-                        className={cn("gap-2", inventoryCreateButtonClass)}
-                        style={inventoryCreateButtonStyle}
-                      >
-                        <Unlock className="h-4 w-4" />
-                        Unlock
-                      </Button>
-                    )}
-                    {isAdmin && gstUnlocked && (
-                      <>
-                        <Button
-                          type="button"
-                          onClick={handleSaveGst}
-                          disabled={gstPasswordBusy}
-                          className={cn("gap-2", inventoryCreateButtonClass)}
-                          style={inventoryCreateButtonStyle}
-                        >
-                          <Save className="h-4 w-4" />
-                          {gstSaving ? "Saving..." : "Save"}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handleCancelGstUnlock}
-                          disabled={gstPasswordBusy}
-                          className={settingsCancelBtnClass}
-                        >
-                          Cancel
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Current rate: <strong>{settings?.gstRate ?? 9}%</strong> {(settings as any)?.taxLabel ?? "GST"}
-                    {isAdmin && !gstUnlocked ? " — Unlock with admin password to change." : null}
-                  </p>
-                </div>
-              )}
-              {!isAdmin && (
-                <p className="text-xs text-muted-foreground">Only administrators can change the GST rate.</p>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
 
         {/* RUNNING NUMBERS */}
         <TabsContent value="running-numbers">
@@ -1149,7 +1098,11 @@ export default function Settings() {
                       <div>
                         <CardTitle className="text-base">{company.name}</CardTitle>
                         <CardDescription>
-                          {company.country === "SG" ? "🇸🇬 Singapore" : company.country === "IN" ? "🇮🇳 India" : company.country}
+                          {formatCountryLabel(company.country) === "Singapore"
+                            ? "🇸🇬 Singapore"
+                            : formatCountryLabel(company.country) === "India"
+                              ? "🇮🇳 India"
+                              : formatCountryLabel(company.country)}
                         </CardDescription>
                       </div>
                       <div className="flex items-center gap-3">
@@ -1183,46 +1136,151 @@ export default function Settings() {
                         />
                       </div>
                       <div className="space-y-1.5">
-                        <Label>Registration No.</Label>
+                        <Label>Company Registration No.</Label>
                         <Input
                           value={getCompanyField(company.id, "registrationNo", (company as any).registrationNo || "")}
                           onChange={e => setCompanyField(company.id, "registrationNo", e.target.value)}
                           placeholder="e.g. 200812581D"
                         />
                       </div>
+                      {(() => {
+                        const gstOn = resolveCompanyGstOn(company as any);
+                        const isActiveCompany = selectedCompany?.id === company.id;
+                        const taxLabel = String((settings as any)?.taxLabel ?? "GST").replace(/\s*\(SG\)/gi, "").trim() || "GST";
+                        return (
+                          <div className="col-span-2">
+                            <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+                              <div className="space-y-1.5">
+                                <Label>GST Registered</Label>
+                                <div className="flex h-10 items-center gap-3">
+                                  <Switch
+                                    checked={gstOn}
+                                    disabled={savingCompany === company.id}
+                                    onCheckedChange={async (val) => {
+                                      const prev = gstOn;
+                                      setCompanyGstOn((p) => ({ ...p, [company.id]: val }));
+                                      if (!val) setCompanyField(company.id, "gstRegNo", "");
+                                      setSavingCompany(company.id);
+                                      try {
+                                        await persistCompanyGst(company as any, val);
+                                        toast({
+                                          title: val ? "GST turned on" : "GST turned off",
+                                          description: "Saved. This stays the same after logout/login.",
+                                        });
+                                      } catch {
+                                        setCompanyGstOn((p) => ({ ...p, [company.id]: prev }));
+                                        toast({
+                                          title: "Error",
+                                          description: "Could not save GST setting.",
+                                          variant: "destructive",
+                                        });
+                                      } finally {
+                                        setSavingCompany(null);
+                                      }
+                                    }}
+                                  />
+                                  <span className="whitespace-nowrap text-sm text-muted-foreground">
+                                    {gstOn ? "Yes — GST registered" : "No GST"}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="w-[200px] space-y-1.5">
+                                <Label htmlFor={`gst-reg-${company.id}`}>GST Reg. No.</Label>
+                                <Input
+                                  id={`gst-reg-${company.id}`}
+                                  className="h-10"
+                                  disabled={!gstOn}
+                                  value={gstOn ? getCompanyField(company.id, "gstRegNo", (company as any).gstRegNo || "") : ""}
+                                  onChange={e => setCompanyField(company.id, "gstRegNo", e.target.value)}
+                                  placeholder="e.g. M90365727T"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label htmlFor={isActiveCompany ? "gstRate" : undefined}>GST Rate (%)</Label>
+                                {isActiveCompany ? (
+                                  settingsLoading ? (
+                                    <div className="h-10 w-[88px] bg-muted animate-pulse rounded-md" />
+                                  ) : (
+                                    <div className="relative w-[88px]">
+                                      <Input
+                                        id="gstRate"
+                                        type="text"
+                                        inputMode="decimal"
+                                        min="0"
+                                        max="100"
+                                        step="0.1"
+                                        value={gstUnlocked ? gstInput : (settings?.gstRate ?? 9)}
+                                        onChange={(e) => setGstInput(e.target.value)}
+                                        disabled={!isAdmin || !gstUnlocked}
+                                        className="h-10 pr-8"
+                                      />
+                                      <Percent className="absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                                    </div>
+                                  )
+                                ) : (
+                                  <div className="flex h-10 items-center">
+                                    <p className="text-sm text-muted-foreground">Switch company</p>
+                                  </div>
+                                )}
+                              </div>
+                              {isActiveCompany && !settingsLoading && (
+                                <div className="flex h-10 items-center gap-3">
+                                  {isAdmin && !gstUnlocked && (
+                                    <Button
+                                      type="button"
+                                      onClick={handleUnlockGst}
+                                      disabled={gstPasswordBusy}
+                                      className={cn("h-10 shrink-0 gap-1.5 px-3", inventoryCreateButtonClass)}
+                                      style={inventoryCreateButtonStyle}
+                                    >
+                                      <Unlock className="h-4 w-4" />
+                                      Unlock
+                                    </Button>
+                                  )}
+                                  {isAdmin && gstUnlocked && (
+                                    <>
+                                      <Button
+                                        type="button"
+                                        onClick={handleSaveGst}
+                                        disabled={gstPasswordBusy}
+                                        className={cn("h-10 shrink-0 gap-1.5 px-3", inventoryCreateButtonClass)}
+                                        style={inventoryCreateButtonStyle}
+                                      >
+                                        <Save className="h-4 w-4" />
+                                        {gstSaving ? "Saving..." : "Save"}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={handleCancelGstUnlock}
+                                        disabled={gstPasswordBusy}
+                                        className={cn(settingsCancelBtnClass, "h-10 shrink-0 px-3")}
+                                      >
+                                        Cancel
+                                      </Button>
+                                    </>
+                                  )}
+                                  <p className="max-w-[280px] text-xs leading-5 text-muted-foreground">
+                                    Current: <strong>{settings?.gstRate ?? 9}%</strong> {taxLabel}
+                                    {isAdmin && !gstUnlocked ? " — Unlock with admin password to change." : null}
+                                    {!isAdmin ? " Only administrators can change the GST rate." : null}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                       <div className="space-y-1.5">
-                        <Label>GST Registered</Label>
-                        <div className="flex items-center gap-3 pt-1">
-                          <Switch
-                            checked={companyGstOn[company.id] ?? (Boolean((company as any).gstRegistered) || !!(company as any).gstRegNo)}
-                            onCheckedChange={val => {
-                              setCompanyGstOn(prev => ({ ...prev, [company.id]: val }));
-                              if (!val) setCompanyField(company.id, "gstRegNo", "");
-                            }}
-                          />
-                          <span className="text-sm text-muted-foreground">
-                            {(companyGstOn[company.id] ?? (Boolean((company as any).gstRegistered) || !!(company as any).gstRegNo)) ? "Yes — GST registered" : "No GST"}
-                          </span>
-                        </div>
-                        {(companyGstOn[company.id] ?? (Boolean((company as any).gstRegistered) || !!(company as any).gstRegNo)) && (
-                          <Input
-                            className="mt-2"
-                            value={getCompanyField(company.id, "gstRegNo", (company as any).gstRegNo || "")}
-                            onChange={e => setCompanyField(company.id, "gstRegNo", e.target.value)}
-                            placeholder="GST Reg. No. e.g. M90365727T"
-                          />
-                        )}
+                        <Label>Address</Label>
+                        <Input
+                          value={getCompanyField(company.id, "address", (company as any).address || "")}
+                          onChange={e => setCompanyField(company.id, "address", e.target.value)}
+                          placeholder="Full address"
+                        />
                       </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label>Address</Label>
-                      <Input
-                        value={getCompanyField(company.id, "address", (company as any).address || "")}
-                        onChange={e => setCompanyField(company.id, "address", e.target.value)}
-                        placeholder="Full address"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1.5">
                         <Label>Phone</Label>
                         <Input
@@ -1355,7 +1413,7 @@ export default function Settings() {
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="nc-reg" className={settingsFieldLabelClass}>Registration No.</Label>
+                    <Label htmlFor="nc-reg" className={settingsFieldLabelClass}>Company Registration No.</Label>
                     <Input
                       id="nc-reg"
                       placeholder="e.g. 200812581D"
@@ -1364,26 +1422,44 @@ export default function Settings() {
                       className={inventoryFieldClass}
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label className={settingsFieldLabelClass}>GST Registered</Label>
-                    <div className="flex items-center gap-3 pt-1">
-                      <Switch
-                        checked={newCompany.gstRegistered}
-                        onCheckedChange={val => setNewCompany(p => ({ ...p, gstRegistered: val, gstRegNo: val ? p.gstRegNo : "" }))}
-                      />
-                      <span className="text-sm text-muted-foreground">
-                        {newCompany.gstRegistered ? "Yes — GST registered" : "No GST"}
-                      </span>
+                  <div className="col-span-2 space-y-1.5">
+                    <div className="flex flex-wrap items-end gap-4">
+                      <div className="space-y-1.5">
+                        <Label className={settingsFieldLabelClass}>GST Registered</Label>
+                        <div className="flex h-10 items-center gap-3">
+                          <Switch
+                            checked={newCompany.gstRegistered}
+                            onCheckedChange={val => setNewCompany(p => ({ ...p, gstRegistered: val, gstRegNo: val ? p.gstRegNo : "" }))}
+                          />
+                          <span className="whitespace-nowrap text-sm text-muted-foreground">
+                            {newCompany.gstRegistered ? "Yes — GST registered" : "No GST"}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-[200px] space-y-1.5">
+                        <Label htmlFor="nc-gstreg" className={settingsFieldLabelClass}>GST Reg. No.</Label>
+                        <Input
+                          className={cn(inventoryFieldClass, "h-10")}
+                          id="nc-gstreg"
+                          disabled={!newCompany.gstRegistered}
+                          placeholder="e.g. M90365727T"
+                          value={newCompany.gstRegistered ? newCompany.gstRegNo : ""}
+                          onChange={e => setNewCompany(p => ({ ...p, gstRegNo: e.target.value }))}
+                        />
+                      </div>
+                      <div className="w-[88px] space-y-1.5">
+                        <Label className={settingsFieldLabelClass}>GST Rate (%)</Label>
+                        <div className="relative">
+                          <Input
+                            value={newCompany.country === "IN" ? "18" : "9"}
+                            disabled
+                            className={cn(inventoryFieldClass, "h-10 pr-8")}
+                          />
+                          <Percent className="absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                        </div>
+                      </div>
                     </div>
-                    {newCompany.gstRegistered && (
-                      <Input
-                        className={cn("mt-2", inventoryFieldClass)}
-                        id="nc-gstreg"
-                        placeholder="GST Reg. No. e.g. M90365727T"
-                        value={newCompany.gstRegNo}
-                        onChange={e => setNewCompany(p => ({ ...p, gstRegNo: e.target.value }))}
-                      />
-                    )}
+                    <p className="text-xs leading-5 text-muted-foreground">Default GST rate for selected country — change after create.</p>
                   </div>
                   <div className="space-y-1.5 col-span-2">
                     <Label htmlFor="nc-address" className={settingsFieldLabelClass}>Address</Label>
@@ -1446,7 +1522,7 @@ export default function Settings() {
                 </div>
 
                 <p className="text-xs text-muted-foreground bg-muted rounded p-2">
-                  Default GST rate will be set to <strong>{newCompany.country === "IN" ? "18%" : "9%"}</strong> based on the selected country. You can change it afterwards in Settings → Tax.
+                  Default GST rate will be set to <strong>{newCompany.country === "IN" ? "18%" : "9%"}</strong> based on the selected country. You can change it afterwards in Settings → Companies.
                 </p>
               </div>
               <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
@@ -1680,7 +1756,7 @@ export default function Settings() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="maintContact">Support Email (optional)</Label>
+                    <Label htmlFor="maintContact">Support Email <OptionalMark /></Label>
                     <Input
                       id="maintContact"
                       type="email"
@@ -1885,6 +1961,12 @@ export default function Settings() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {isAdmin && (
+          <TabsContent value="cpf">
+            <CpfRateManagement />
+          </TabsContent>
+        )}
 
         <TabsContent value="ai-assistant">
           <AiAssistantSettings />

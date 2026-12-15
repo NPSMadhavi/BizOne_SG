@@ -19,10 +19,20 @@ import {
 } from "@/operations-8june/components/layout/ManagementPageUI";
 import {
   buildDepreciationSchedule,
+  calcAssetBookValues,
   formatAssetRegisterId,
   formatSgd,
 } from "@/operations-8june/lib/asset-depreciation";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
+
+function money(n: number) {
+  const abs = Math.abs(n);
+  const formatted = new Intl.NumberFormat("en-SG", {
+    minimumFractionDigits: Number.isInteger(abs) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(abs);
+  return `S$ ${formatted}`;
+}
 
 export default function AssetDepreciationPage() {
   const search = useSearch();
@@ -48,6 +58,24 @@ export default function AssetDepreciationPage() {
     });
   }, [assets]);
   const selected = list.find((a) => a.id === assetId) || list[0] || null;
+
+  const books = useMemo(
+    () => (selected ? calcAssetBookValues(selected) : null),
+    [selected],
+  );
+
+  const usefulLifeLabel = useMemo(() => {
+    if (!selected) return "—";
+    const life = Number(selected.usefulLifeYears) || 0;
+    const unit = String((selected as any).usefulLifeUnit || "Years");
+    if (!life) return "—";
+    return `${life} ${unit}`;
+  }, [selected]);
+
+  const methodLabel = useMemo(() => {
+    const m = String(selected?.depreciationMethod || "Straight Line");
+    return m.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }, [selected?.depreciationMethod]);
 
   const schedule = useMemo(
     () => (selected ? buildDepreciationSchedule(selected) : []),
@@ -86,10 +114,82 @@ export default function AssetDepreciationPage() {
   }
 
   return (
-    <div className="animate-in fade-in duration-300">
+    <div className="space-y-5 animate-in fade-in duration-300">
       <ManagementPageHeader
         title="Depreciation Schedule"
       />
+
+      {/* Asset Details summary */}
+      <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm">
+        <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
+          <Package className="h-4 w-4 text-[#2563EB]" />
+          <h2 className="text-sm font-bold text-[#2563EB]">Asset Details</h2>
+        </div>
+
+        {!selected ? (
+          <div className="p-8 text-center text-sm text-[#64748B]">
+            Select an asset to view depreciation details.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(220px,1.35fr)_repeat(4,minmax(0,1fr))]">
+            <div className="flex min-h-[96px] items-center gap-3.5 border-b border-[#E5E7EB] px-5 py-4 sm:border-r lg:border-b-0">
+              {(() => {
+                const src = resolveAssetImageSrc(
+                  selected.id,
+                  (selected as any).assetImage ?? (selected as any).asset_image,
+                );
+                return src ? (
+                  <img
+                    src={src}
+                    alt={selected.type || "Asset"}
+                    className="h-11 w-11 shrink-0 rounded-[12px] border border-[#E5E7EB] object-cover"
+                  />
+                ) : (
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-[#DCE6FA] bg-[#EEF4FE] text-[#2563EB]">
+                    <Package className="h-5 w-5 text-[#2563EB]" />
+                  </div>
+                );
+              })()}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[15px] font-bold leading-tight text-[#0F172A]">
+                  {selected.type} – {formatAssetRegisterId(selected)}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-[#64748B]">
+                  {selected.category || "Office Equipment"}
+                  {methodLabel ? ` · ${methodLabel}` : ""}
+                  {selected.usefulLifeYears ? ` · ${selected.usefulLifeYears} yr` : ""}
+                </p>
+                <span className="mt-1.5 inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-[#1E8E3E]">
+                  Active Asset
+                </span>
+              </div>
+            </div>
+
+            {[
+              { label: "Purchase Cost", value: money(books?.cost || 0) },
+              { label: "Useful Life", value: usefulLifeLabel },
+              { label: "Residual Value", value: money(books?.residual || 0) },
+              { label: "Depreciation Method", value: methodLabel },
+            ].map((item, idx, arr) => (
+              <div
+                key={item.label}
+                className={cn(
+                  "flex min-h-[96px] flex-col justify-center border-[#E5E7EB] px-5 py-4",
+                  "border-b lg:border-b-0",
+                  idx < arr.length - 1 && "lg:border-r",
+                  idx % 2 === 0 && "sm:border-r",
+                  idx === arr.length - 1 && "sm:border-r-0",
+                )}
+              >
+                <p className="text-xs leading-none text-[#64748B]">{item.label}</p>
+                <p className="mt-2 truncate text-[15px] font-bold leading-tight text-[#0F172A]">
+                  {item.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <ManagementTableCard>
         <div className="flex flex-col gap-3 border-b border-[#E8EDF5] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
@@ -98,36 +198,6 @@ export default function AssetDepreciationPage() {
               <Calculator className="h-4 w-4" />
               Schedule ({filtered.length})
             </span>
-            {selected ? (
-              <div className="flex items-center gap-2.5">
-                {(() => {
-                  const src = resolveAssetImageSrc(
-                    selected.id,
-                    (selected as any).assetImage ?? (selected as any).asset_image,
-                  );
-                  return src ? (
-                    <img
-                      src={src}
-                      alt={selected.type || "Asset"}
-                      className="h-9 w-9 shrink-0 rounded-md border border-[#E5E7EB] object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#DBEAFE] bg-[#EFF6FF]">
-                      <Package className="h-4 w-4 text-[#2563EB]" />
-                    </div>
-                  );
-                })()}
-                <span className="text-sm text-[#4B5563]">
-                  <span className="font-semibold text-[#1E3A8A]">
-                    {selected.type} ({formatAssetRegisterId(selected)})
-                  </span>
-                  {selected.depreciationMethod
-                    ? ` · ${String(selected.depreciationMethod).replace(/\b\w/g, (c) => c.toUpperCase())}`
-                    : ""}
-                  {selected.usefulLifeYears ? ` · ${selected.usefulLifeYears} yr` : ""}
-                </span>
-              </div>
-            ) : null}
           </div>
 
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

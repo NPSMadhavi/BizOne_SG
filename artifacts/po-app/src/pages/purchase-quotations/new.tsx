@@ -1,3 +1,4 @@
+import { FormAmountInput, FormQtyInput } from "@/components/form-qty-input";
 import { useDocNav } from "@/lib/doc-nav";
 import { emptyManpowerDetails, manpowerDetailsSchema, ManpowerCustomerExtraFields, ManpowerLineItemsTable, ManpowerServiceDateFields, quotationLineAmount, ManpowerCustomerBillingRatesCard, ManpowerRequirementsCard, blankManpowerLine } from "@/components/manpower-quotation-fields";
 import { useState, useEffect, useRef, Fragment } from "react";
@@ -5,13 +6,12 @@ import { useForm, useFieldArray, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCreatePurchaseQuotation, useGetSettings, getGetSettingsQueryKey, getListPurchaseQuotationsQueryKey } from "@workspace/api-client-react";
 import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
 import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
-import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
 import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
@@ -19,16 +19,18 @@ import { Input } from "@/components/ui/input";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormFill } from "@/hooks/useVedaFormFill";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
-import { Trash2, Save, Eye, Lock, Plus, Layers, AlignLeft, AlignCenter, Upload, Copy, Package, ArrowLeft } from "lucide-react";
+import { Trash2, Save, Eye, Lock, Plus, Layers, AlignLeft, AlignCenter, Upload, Copy, Package, ArrowLeft, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { generatePurchaseQuotation_PDF } from "@/lib/pdf";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { DeliveryDateField } from "@/components/delivery-date-field";
+import { SyncBridgeDatePicker } from "@/components/ui/sync-bridge-date-picker";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
 import { CurrencyFieldCard } from "@/components/currency-field-card";
@@ -60,7 +62,10 @@ const schema = z.object({
   vendorContact: z.string().optional(),
   vendorContactEmail: z.string().email("Invalid email").optional().or(z.literal("")),
   deliveryAddress: z.string().optional(),
+  supplierQuoteRef: z.string().optional(),
+  customerId: z.number().nullable().optional(),
   issueDate: z.string().optional(),
+  validUntil: z.string().optional(),
   deliveryDate: z.string().optional(),
   paymentTerms: z.string().optional(),
   notes: z.string().optional(),
@@ -79,7 +84,10 @@ function blankPurchaseQuotation(isManpower: boolean): z.infer<typeof schema> {
     vendorContact: "",
     vendorContactEmail: "",
     deliveryAddress: "",
+    supplierQuoteRef: "",
+    customerId: null,
     issueDate: getToday(),
+    validUntil: "",
     deliveryDate: "",
     paymentTerms: "30 Days Net",
     notes: "",
@@ -116,6 +124,14 @@ export default function PurchaseQuotationNew() {
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
+  const { data: customers = [] } = useQuery<any[]>({
+    queryKey: ["customers-for-pq"],
+    queryFn: async () => {
+      const res = await fetch("/api/customers", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load customers");
+      return res.json();
+    },
+  });
   const attachment = useVoucherAttachment();
 
   const form = useForm<z.infer<typeof schema>>({
@@ -171,7 +187,11 @@ export default function PurchaseQuotationNew() {
       currency: prefill.currency || "SGD",
       paymentTerms: prefill.paymentTerms || "30 Days Net",
       notes: prefill.notes || "",
+      deliveryAddress: prefill.deliveryAddress || "",
+      supplierQuoteRef: prefill.supplierQuoteRef || "",
+      customerId: prefill.customerId ?? null,
       issueDate: getToday(),
+      validUntil: prefill.validUntil || "",
       deliveryDate: "",
       tax: prefill.tax ?? 0,
       discountAmount: prefill.discountAmount ?? 0,
@@ -192,6 +212,11 @@ export default function PurchaseQuotationNew() {
     const suffix = (settings as any).pqSuffix ?? "";
     return `${prefix}${String(counter)}${suffix}`;
   })();
+
+  useEffect(() => {
+    if (!nextPqNumber) return;
+    form.setValue("pqNumber" as any, nextPqNumber);
+  }, [nextPqNumber, form]);
 
   const items = form.watch("items");
   const taxPercent = isOverseas ? 0 : Number(form.watch("tax") ?? 0);
@@ -347,20 +372,15 @@ export default function PurchaseQuotationNew() {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">New Purchase Quotation</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">{isManpower ? "New Vendor Quotation" : "New Purchase Quotation"}</h1>
           </div>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="text-right">
-            <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">Quotation Number</p>
-            <Input
-              className="h-8 w-44 font-mono text-sm text-right"
-              placeholder={nextPqNumber || "Enter quotation no."}
-              value={form.watch("pqNumber" as any) ?? ""}
-              onChange={(e) => form.setValue("pqNumber" as any, e.target.value)}
-            />
+        {nextPqNumber ? (
+          <div className="shrink-0 text-right">
+            <p className="text-xs uppercase tracking-wide text-muted-foreground">PQ Number</p>
+            <p className="font-mono text-lg font-semibold text-[#0F172A]">{nextPqNumber}</p>
           </div>
-        </div>
+        ) : null}
       </div>
 
       <Form {...form}>
@@ -449,14 +469,14 @@ export default function PurchaseQuotationNew() {
             </Card>
 
             <Card>
-              <CardHeader className="pb-4"><CardTitle className="text-lg">Purchase Quotation Details</CardTitle></CardHeader>
+              <CardHeader className="pb-4"><CardTitle className="text-lg">{isManpower ? "Vendor Quotation Details" : "Purchase Quotation Details"}</CardTitle></CardHeader>
               <CardContent className="space-y-4">
                 {isManpower ? (
                 <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem className="min-w-0">
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Purchase Quotation Date" hideHints />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label={isManpower ? "Vendor Quotation Date" : "Purchase Quotation Date"} hideHints />
                       </FormControl><FormMessage />
                     </FormItem>
                   )} />
@@ -477,12 +497,79 @@ export default function PurchaseQuotationNew() {
                   )} />
                 </div>
                 ) : (
+                <>
                 <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem className="min-w-0">
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Purchase Quotation Date" hideHints />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label={isManpower ? "Vendor Quotation Date" : "Purchase Quotation Date"} hideHints />
                       </FormControl><FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="customerId" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="flex items-center gap-1.5 text-base font-semibold text-[#334155]">
+                        <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                        Customer (for Reference)
+                      </FormLabel>
+                      <Select
+                        value={field.value != null ? String(field.value) : ""}
+                        onValueChange={(v) => field.onChange(v === "" ? null : Number(v))}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none focus:ring-[#3B82F6]/25">
+                            <SelectValue placeholder="Select a customer…" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {customers.map((c: any) => (
+                            <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="supplierQuoteRef" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Supplier Quote Ref No</FormLabel>
+                      <FormControl>
+                        <Input {...field} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25" />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="deliveryAddress" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Address</FormLabel>
+                      <FormControl>
+                        <Input
+                          className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none placeholder:text-[#94A3B8] focus-visible:ring-[#3B82F6]/25"
+                          value={String(field.value || "").replace(/\s*\n+\s*/g, ", ")}
+                          onChange={(e) => field.onChange(e.target.value)}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                </div>
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  <FormField control={form.control} name="validUntil" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Quotation Validity Date</FormLabel>
+                      <FormControl>
+                        <SyncBridgeDatePicker value={field.value || ""} onChange={field.onChange} placeholder="DD/MM/YYYY" />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                      <FormControl>
+                        <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} />
+                      </FormControl>
+                      <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="paymentTerms" render={({ field }) => (
@@ -499,16 +586,8 @@ export default function PurchaseQuotationNew() {
                       </div>
                     </FormItem>
                   )} />
-                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                    <FormItem className="min-w-0">
-                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
-                      <FormControl>
-                        <DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
                 </div>
+                </>
                 )}
               </CardContent>
             </Card>
@@ -529,7 +608,45 @@ export default function PurchaseQuotationNew() {
               />
             )}
             {isManpower && (
-              <ManpowerCustomerBillingRatesCard control={form.control} title="Supplier Billing Rates" />
+              <>
+                <ManpowerCustomerBillingRatesCard
+                  control={form.control}
+                  title="Supplier Billing Rates"
+                  overseas={{
+                    checked: isOverseas,
+                    taxPercent,
+                    onCheckedChange: (v) => {
+                      setIsOverseas(v);
+                      form.setValue("tax", v ? 0 : (settings?.gstRate ?? 0));
+                    },
+                  }}
+                />
+                <Card className="overflow-hidden">
+                  <CardContent className="p-0">
+                    <div className="bg-muted/20 p-4 flex justify-end">
+                      {(() => {
+                        const mpSubtotal =
+                          ((form.watch("manpowerDetails.customerBillingRates") as any[]) || []).reduce(
+                            (sum, r) => sum
+                              + (Number(r?.workers) || 0)
+                              * (r?.hours === "" || r?.hours == null ? 1 : Number(r.hours) || 0)
+                              * (Number(r?.rate) || 0),
+                            0,
+                          ) || subtotal;
+                        const mpGst = mpSubtotal * (taxPercent / 100);
+                        const mpTotal = mpSubtotal + mpGst;
+                        return (
+                          <div className="w-72 space-y-2 text-sm">
+                            <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{fmt(mpSubtotal)}</span></div>
+                            <div className="flex justify-between"><span className="text-muted-foreground">GST ({taxPercent}%)</span><span>{fmt(mpGst)}</span></div>
+                            <div className="flex justify-between font-semibold text-base border-t pt-2"><span>Total</span><span>{fmt(mpTotal)}</span></div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </CardContent>
+                </Card>
+              </>
             )}
           </div>
 
@@ -548,7 +665,7 @@ export default function PurchaseQuotationNew() {
                   </Button>
                   )}
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportOpen(true)}>
-                    <Upload className="h-3 w-3" /> Import from PDF/Excel
+                    <Upload className="h-3 w-3" /> Import from PDF / Excel
                   </Button>
                 </div>
                 <div className="flex items-center gap-4 flex-wrap">
@@ -677,7 +794,7 @@ export default function PurchaseQuotationNew() {
                             </td>
                             <td className="px-4 py-2">
                               <FormField control={form.control} name={`items.${index}.qty`} render={({ field }) => (
-                                <FormItem><FormControl><Input inputMode="numeric" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" {...field} /></FormControl></FormItem>
+                                <FormItem><FormControl><FormQtyInput value={field.value} onChange={(v) => field.onChange(v)} /></FormControl></FormItem>
                               )} />
                             </td>
                             <td className="px-4 py-2">
@@ -708,7 +825,7 @@ export default function PurchaseQuotationNew() {
                             </td>
                             <td className="px-4 py-2">
                               <FormField control={form.control} name={`items.${index}.unitPrice`} render={({ field }) => (
-                                <FormItem><FormControl><Input inputMode="decimal" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" placeholder="0.00" {...field} /></FormControl></FormItem>
+                                <FormItem><FormControl><FormAmountInput value={field.value} onChange={(v) => field.onChange(v)} /></FormControl></FormItem>
                               )} />
                             </td>
                             <td className="px-4 py-2">
@@ -780,23 +897,31 @@ export default function PurchaseQuotationNew() {
           </Card>
           )}
 
-          <Card className="rounded-xl border border-[#E8EEF5] shadow-sm">
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              {!isManpower && (
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="text-base font-semibold text-[#334155]">Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} placeholder="Terms, conditions, or special instructions..." className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              )}
-              <DocumentAdditionalInfoFields control={form.control} />
-            </CardContent>
-          </Card>
-
-          {attachment.node}
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-stretch">
+            <Card className="min-w-0 flex-1">
+              <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+              <CardContent>
+                <FormField control={form.control} name="notes" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Internal Notes</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        value={field.value ?? ""}
+                        onChange={field.onChange}
+                        placeholder=""
+                        className="min-h-[140px] resize-y bg-white"
+                        rows={5}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+              </CardContent>
+            </Card>
+            <div className="w-full max-w-xl shrink-0 lg:self-stretch [&>div]:h-full [&>div]:max-w-none">
+              {attachment.node}
+            </div>
+          </div>
 
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation("/purchase-quotations")}>Cancel</Button>
@@ -882,14 +1007,14 @@ export default function PurchaseQuotationNew() {
             setPreviewOpen(open);
             if (!open) setLocation(`/purchase-quotations`);
           }}
- title={`Purchase Quotation ${savedDoc.pqNumber}`}
+ title={`${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${savedDoc.pqNumber}`}
  generatePdf={(opts) => generatePurchaseQuotation_PDF(savedDoc, selectedCompany, settings as any, opts)}
  pdfFilename={`${savedDoc.pqNumber}.pdf`}
  defaultEmailTo={savedDoc.vendorContactEmail || ""}
- defaultEmailSubject={`Purchase Quotation ${savedDoc.pqNumber}`}
- defaultEmailBody={`Dear ${savedDoc.vendorContact || "Sir/Madam"},\n\nPlease find attached our Purchase Quotation ${savedDoc.pqNumber} for your consideration.\n\nDo not hesitate to contact us if you have any questions.\n\nThank you.`}
- docInfo={{
-            docType: "Purchase Quotation",
+ defaultEmailSubject={`${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${savedDoc.pqNumber}`}
+ defaultEmailBody={`Dear ${savedDoc.vendorContact || "Sir/Madam"},\n\nPlease find attached our ${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${savedDoc.pqNumber} for your consideration.\n\nDo not hesitate to contact us if you have any questions.\n\nThank you.`}
+            docInfo={{
+            docType: isManpower ? "Vendor Quotation" : "Purchase Quotation",
             docNumber: savedDoc.pqNumber,
             customerName: savedDoc.vendorName,
             companyName: (selectedCompany as any)?.name || "RSV Infotech",

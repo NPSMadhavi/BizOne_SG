@@ -4,6 +4,7 @@ import { eq, desc, inArray, ilike, and, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { softDeleteById } from "../lib/soft-delete.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 const router: IRouter = Router();
 
@@ -148,6 +149,15 @@ router.get("/proforma-invoices/:id", async (req, res): Promise<void> => {
   res.json(withComputedTotals(doc));
 });
 
+router.get("/proforma-invoices/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(proformaInvoicesTable).where(eq(proformaInvoicesTable.id, id));
+  if (!doc) { res.status(404).json({ error: "Proforma invoice not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.proformaInvoice, doc.attachmentName);
+});
+
 // ── Create ─────────────────────────────────────────────────────────────────────
 router.post("/proforma-invoices", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
@@ -167,6 +177,7 @@ router.post("/proforma-invoices", async (req, res): Promise<void> => {
   );
 
   try {
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.proformaInvoice);
     const [doc] = await db.insert(proformaInvoicesTable).values({
       piNumber, companyId, customerName: customerName.trim(),
       customerAddress: customerAddress || null,
@@ -191,6 +202,7 @@ router.post("/proforma-invoices", async (req, res): Promise<void> => {
       deliveryInstructions: deliveryInstructions || null,
       customerNote: customerNote || null,
       authorisedSignature: authorisedSignature || null,
+      ...attachment,
     }).returning();
 
     await upsertCustomerByName(companyId, customerName, customerAddress, customerContact, customerContactEmail);
@@ -241,6 +253,7 @@ router.put("/proforma-invoices/:id", async (req, res): Promise<void> => {
   if (deliveryInstructions !== undefined) updates.deliveryInstructions = deliveryInstructions || null;
   if (customerNote !== undefined) updates.customerNote = customerNote || null;
   if (authorisedSignature !== undefined) updates.authorisedSignature = authorisedSignature || null;
+  Object.assign(updates, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.proformaInvoice, existing.attachmentPath));
 
   if (items !== undefined || discountAmount !== undefined || tax !== undefined) {
     const itemsToUse = items !== undefined ? items : (existing.items as any[]) ?? [];

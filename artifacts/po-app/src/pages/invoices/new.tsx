@@ -1,3 +1,5 @@
+import { OptionalMark } from "@/components/optional-mark";
+import { FormAmountInput, FormQtyInput } from "@/components/form-qty-input";
 import { useDocNav } from "@/lib/doc-nav";
 import { blankManpowerLine, emptyInvoiceManpower, invoiceManpowerSchema, ManpowerInvoiceWorkLocation, ManpowerLineItemsTable, ManpowerCustomerBillingRatesCard, quotationLineAmount } from "@/components/manpower-quotation-fields";
 import { useState, useEffect, useRef, Fragment } from "react";
@@ -13,7 +15,7 @@ import { previewRunningNumber } from "@/lib/running-number";
 import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
-import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
+import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { DeliveryDateField } from "@/components/delivery-date-field";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -21,6 +23,7 @@ import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { ItemImageField } from "@/components/item-image-field";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { useVedaFormFill } from "@/hooks/useVedaFormFill";
@@ -33,7 +36,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SerialPickerDialog } from "@/components/serial-picker-dialog";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
 import { generateInvoice_PDF } from "@/lib/pdf";
-import { generateInvoicePdfSmart } from "@/lib/report-designer/api";
 import { deliveryOrderAttachmentNames, deliveryOrderPdfAttachments, invoiceEmailBody, markDeliveryOrdersSent, useInvoiceDeliveryOrders } from "@/lib/invoice-delivery-order-email";
 import { PaymentTermsSelect } from "@/components/payment-terms-select";
 import { DirectoryPickerButton } from "@/components/directory-picker-button";
@@ -41,16 +43,13 @@ import { CurrencyFieldCard } from "@/components/currency-field-card";
 import { CurrencyMismatchDialog } from "@/components/currency-mismatch-dialog";
 import { IssueDateField, getToday } from "@/components/issue-date-field";
 import { PdfPreviewModal, SENT_TO_EXTERNAL } from "@/components/pdf-preview-modal";
-import { SalesOrderRefSelect } from "@/components/sales-order-ref-select";
 import { TimesheetRefSelect } from "@/components/timesheet-ref-select";
 import { loadTimesheets, type Timesheet } from "@/pages/manpower/timesheet-store";
 import { scaleEntryHours } from "@/operations-8june/lib/timesheet-cpf-consolidation";
-import { CustomerPoUploadDialog, type ExtractedPoData } from "@/components/customer-po-upload-dialog";
 import { AiInvoiceDialog, type AiGeneratedInvoice } from "@/components/ai-invoice-dialog";
+import { ImportItemsDialog } from "@/components/import-items-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { getEffectiveCompanyGstRate, isCompanyGstRegistered } from "@/lib/gst";
-import { useSalesPersons } from "@/hooks/use-sales-persons";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const itemSchema = z.object({
   type: z.enum(["item", "section"]).default("item"),
@@ -100,17 +99,18 @@ const schema = z.object({
   customerNote: z.string().optional(),
   currency: z.string().default("SGD"),
   tax: z.coerce.number().min(0).max(100).default(9),
+  gstTreatment: z.enum(["standard_rated", "zero_rated", "exempt", "out_of_scope"]).default("standard_rated"),
+  gstInclusive: z.boolean().default(false),
   discountAmount: z.coerce.number().min(0).default(0),
   isPrivate: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "At least one item is required"),
 });
 
 function generateInvoicePreviewPdf(invoice: any, company: any, opts?: { returnBase64?: boolean }) {
-  const fallback = () => generateInvoice_PDF(invoice, company, undefined, opts);
-  if (Array.isArray(invoice.manpowerDetails?.timesheetSnapshot?.entries)) return fallback();
-  return generateInvoicePdfSmart(invoice.id, fallback, {
+  // Match SO / PI: always use the built-in Tax Invoice layout (not report-designer templates).
+  return generateInvoice_PDF(invoice, company, undefined, {
     ...opts,
-    filename: `${invoice.invNumber}.pdf`,
+    numberLabel: "Invoice Number",
   });
 }
 
@@ -123,7 +123,6 @@ export default function InvoiceNew() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { selectedCompany, user } = useAuth();
-  const { salesPersons } = useSalesPersons();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [savedDoc, setSavedDoc] = useState<any>(null);
@@ -140,8 +139,8 @@ export default function InvoiceNew() {
   const [currencyDialogOpen, setCurrencyDialogOpen] = useState(false);
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
-  const [poUploadOpen, setPoUploadOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
   const [createDeliveryOrder, setCreateDeliveryOrder] = useState(false);
   const [discountPct, setDiscountPct] = useState(0);
   const [exchangeRate, setExchangeRate] = useState("1.00");
@@ -196,6 +195,7 @@ export default function InvoiceNew() {
   }, []);
 
   const { data: settings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
+  const attachment = useVoucherAttachment();
   const qtIdNum = qtId ? Number(qtId) : null;
   const { data: sourceQt } = useGetQuotation(qtIdNum ?? 0, {
     query: { queryKey: getGetQuotationQueryKey(qtIdNum ?? 0), enabled: !!qtIdNum },
@@ -211,6 +211,8 @@ export default function InvoiceNew() {
       termsAndConditions: "", deliveryInstructions: "", customerNote: "",
       currency: "SGD",
       tax: 0,
+      gstTreatment: "standard_rated",
+      gstInclusive: false,
       discountAmount: 0,
       isPrivate: false,
       manpowerDetails: { ...emptyInvoiceManpower },
@@ -311,34 +313,6 @@ export default function InvoiceNew() {
       items: data.items?.length
         ? data.items.map(it => ({ ...blankItem, partNumber: it.partNumber || "", description: it.description || "", qty: Number(it.qty) || 1, uom: it.uom || "", unitPrice: Number(it.unitPrice) || 0 }))
         : [blankItem],
-    });
-  }
-
-  function handlePoExtracted(data: ExtractedPoData) {
-    const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, selectedSerials: [], selectedSerialIds: [], itemImage: "" };
-    const mappedItems = data.items
-      .filter(it => it.description?.trim())
-      .map(it => ({
-        ...blankItem,
-        partNumber: it.partNumber || "",
-        description: it.description,
-        qty: Number(it.qty) || 1,
-        hours: it.hours != null ? String(it.hours) : "",
-        uom: it.uom || "",
-        unitPrice: Number(it.unitPrice) || 0,
-      }));
-    const current = form.getValues();
-    form.reset({
-      ...current,
-      customerName: data.customerName?.trim() || current.customerName || "",
-      customerAddress: data.customerAddress?.trim() || current.customerAddress || "",
-      customerContact: data.customerContact?.trim() || current.customerContact || "",
-      customerContactEmail: data.customerContactEmail?.trim() || current.customerContactEmail || "",
-      currency: data.currency?.trim() || current.currency || "SGD",
-      paymentTerms: data.paymentTerms?.trim() || current.paymentTerms || "30 Days Net",
-      notes: data.notes?.trim() || current.notes || "",
-      poRefNo: data.poRefNo?.trim() || current.poRefNo || "",
-      items: mappedItems.length > 0 ? mappedItems : current.items?.length ? current.items : [blankItem],
     });
   }
 
@@ -772,7 +746,11 @@ export default function InvoiceNew() {
     : null;
 
   const items = form.watch("items");
-  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas ? 0 : Number(form.watch("tax") ?? 0);
+  const gstTreatment = form.watch("gstTreatment") || "standard_rated";
+  const gstInclusive = !!form.watch("gstInclusive");
+  const taxPercent = !isCompanyGstRegistered(selectedCompany) || isOverseas || gstTreatment !== "standard_rated"
+    ? 0
+    : Number(form.watch("tax") ?? 0);
 
   const [importPOOpen, setImportPOOpen] = useState(false);
   function handleImportFromPO(imported: InvoiceImportItem[]) {
@@ -895,8 +873,10 @@ export default function InvoiceNew() {
   useEffect(() => {
     if (discountPct > 0) form.setValue("discountAmount", parseFloat((subtotal * discountPct / 100).toFixed(2)));
   }, [subtotal]);
-  const taxAmount = taxableAmount * (taxPercent / 100);
-  const totalAmount = taxableAmount + taxAmount;
+  const taxAmount = taxPercent > 0 && gstInclusive
+    ? +(taxableAmount * taxPercent / (100 + taxPercent)).toFixed(2)
+    : taxableAmount * (taxPercent / 100);
+  const totalAmount = gstInclusive && taxPercent > 0 ? taxableAmount : taxableAmount + taxAmount;
   const creditLimitExceeded = customerCreditLimit != null && totalAmount > customerCreditLimit;
 
   const fmt = (v: number) => formatCurrencySafe(v, currency);
@@ -993,14 +973,18 @@ export default function InvoiceNew() {
       soId: values.soId ?? null,
         timesheetReferenceNo: values.timesheetReferenceNo?.trim() || null,
         timesheetReferenceId: values.timesheetReferenceId || null,
+      gstTreatment: values.gstTreatment || (Number(values.tax) > 0 ? "standard_rated" : "zero_rated"),
+      gstTaxCode: values.gstTreatment === "standard_rated" || (!values.gstTreatment && Number(values.tax) > 0) ? "SR" : "ZR",
       items: itemsWithAmount,
       createDeliveryOrder,
       exchangeRate: currency !== "SGD" ? parseFloat(exchangeRate) || 1 : 1,
+      ...attachment.payload,
     };
     payload.manpowerDetails = isManpower ? (payload.manpowerDetails && typeof payload.manpowerDetails === "object" ? { ...payload.manpowerDetails } : {}) : null;
       if (payload.manpowerDetails && typeof payload.manpowerDetails === "object") {
         payload.manpowerDetails.timesheetReferenceNo = values.timesheetReferenceNo?.trim() || payload.manpowerDetails.timesheetReferenceNo || "";
         payload.manpowerDetails.timesheetReferenceId = values.timesheetReferenceId || payload.manpowerDetails.timesheetReferenceId || "";
+        payload.manpowerDetails.gstInclusive = !!values.gstInclusive;
         // Keep snapshot so later invoice Preview includes attached timesheet pages
         const snap = (values.manpowerDetails as any)?.timesheetSnapshot;
         if (snap && Array.isArray(snap.entries) && snap.entries.length > 0) {
@@ -1080,7 +1064,7 @@ export default function InvoiceNew() {
           </Button>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-[#2563EB]">
-              {copiedFromInvoice ? "Copy New Invoice" : "New Invoice"}
+              {copiedFromInvoice ? "Copy New Tax Invoice" : "New Tax Invoice"}
             </h1>
           </div>
         </div>
@@ -1094,19 +1078,10 @@ export default function InvoiceNew() {
             <Sparkles className="h-4 w-4" />
             Generate with AI
           </Button>
-          <Button
-            type="button"
- variant="outline"
- className="gap-2 border-dashed border-primary/50 text-primary hover:bg-primary/5"
- onClick={() => setPoUploadOpen(true)}
-          >
-            <Upload className="h-4 w-4" />
-            Import Customer PO
-          </Button>
           {nextInvNumber && (
             <div className="text-right">
-              <p className="text-xs text-muted-foreground uppercase tracking-wide">Invoice Number</p>
-              <p className="text-lg font-semibold font-mono">{nextInvNumber}</p>
+              <p className="text-xs uppercase tracking-wide text-muted-foreground">Invoice Number</p>
+              <p className="font-mono text-lg font-semibold text-[#0F172A]">{nextInvNumber}</p>
             </div>
           )}
         </div>
@@ -1125,8 +1100,16 @@ export default function InvoiceNew() {
               <CardTitle className="text-lg">Customer & Invoice Details</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {/* Row 1 — Timesheet · Work Location · Customer Name */}
-              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {/* Row 1 — 4 fields */}
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <FormField control={form.control} name="issueDate" render={({ field }) => (
+                  <FormItem className="min-w-0">
+                    <FormControl>
+                      <IssueDateField value={field.value || ""} onChange={field.onChange} label="Invoice Date" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
                 <FormField control={form.control} name="timesheetReferenceNo" render={({ field }) => (
                   <FormItem className="min-w-0">
                     <FormLabel className="flex min-h-7 items-center">Timesheet Reference No.</FormLabel>
@@ -1193,8 +1176,8 @@ export default function InvoiceNew() {
                     </FormItem>
                 )} />
               </div>
-              {/* Row 2 — Contact Person + 3 more (4 fields) */}
-              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {/* Row 2 — 4 fields: Contact · Email · Address · Customer PO Ref */}
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <FormField control={form.control} name="customerContact" render={({ field }) => (
                   <FormItem className="min-w-0">
                       <FormLabel className="text-base font-semibold text-[#334155] flex min-h-7 items-center">Contact Person</FormLabel>
@@ -1216,42 +1199,86 @@ export default function InvoiceNew() {
                     <FormMessage />
                   </FormItem>
                 )} />
-                <FormField control={form.control} name="issueDate" render={({ field }) => (
+                <FormField control={form.control} name="poRefNo" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormControl>
-                      <IssueDateField value={field.value || ""} onChange={field.onChange} label="Invoice Date" />
-                    </FormControl><FormMessage />
+                    <FormLabel className="text-base font-semibold text-[#334155]">Customer PO Ref No.</FormLabel>
+                    <FormControl><Input value={field.value ?? ""} onChange={field.onChange} className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none focus-visible:ring-[#3B82F6]/25" /></FormControl>
+                    <FormMessage />
                   </FormItem>
                 )} />
               </div>
-              {/* Row 3 — 4 fields */}
-              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {/* Row 3 — 4 fields: SO Ref · Payment Terms · GST Treatment · Private */}
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <FormField control={form.control} name="soNumber" render={({ field }) => (
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Sales Order Ref No.</FormLabel>
+                    <FormControl>
+                      <Input
+                        value={field.value || ""}
+                        onChange={(e) => {
+                          field.onChange(e.target.value);
+                          const next = String(e.target.value || "").trim().toUpperCase().replace(/\s+/g, "");
+                          if (next !== lastLoadedSoRef.current) lastLoadedSoRef.current = "";
+                        }}
+                        onBlur={() => {
+                          const v = String(form.getValues("soNumber") || "").trim();
+                          if (v) void loadSalesOrderByRef(v);
+                        }}
+                        className="h-11 rounded-xl border-[#E2E8F0] bg-white shadow-none focus-visible:ring-[#3B82F6]/25"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
                 <FormField control={form.control} name="paymentTerms" render={({ field }) => (
                   <FormItem className="min-w-0"><FormLabel>Payment Terms</FormLabel>
                     <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
-                <FormField control={form.control} name="poRefNo" render={({ field }) => (
-                  <FormItem className="min-w-0"><FormLabel>Customer PO Reference No.</FormLabel>
-                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
-                )} />
-                <FormField control={form.control} name="soNumber" render={({ field }) => (
+                <FormField control={form.control} name="gstTreatment" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormLabel>Sales Order No.</FormLabel>
-                    <FormControl>
-                      <SalesOrderRefSelect
-                        value={field.value || ""}
-                        disabled={soLookupLoading}
-                        placeholder="Select sales order"
-                        onChange={(value) => {
-                          field.onChange(value);
-                          const next = String(value || "").trim().toUpperCase().replace(/\s+/g, "");
-                          if (next !== lastLoadedSoRef.current) lastLoadedSoRef.current = "";
-                        }}
-                        onSelect={(soNumber) => {
-                          void loadSalesOrderByRef(soNumber);
+                    <FormLabel>GST Treatment</FormLabel>
+                    <Select
+                      value={field.value}
+                      onValueChange={(v) => {
+                        field.onChange(v);
+                        if (v !== "standard_rated") {
+                          form.setValue("gstInclusive", false);
+                          form.setValue("tax", 0);
+                          setIsOverseas(v === "zero_rated");
+                        } else {
+                          const rate = getEffectiveCompanyGstRate(selectedCompany, settings);
+                          form.setValue("tax", rate);
+                          setIsOverseas(false);
+                        }
+                      }}
+                    >
+                      <FormControl>
+                        <SelectTrigger className="w-full h-11 rounded-xl border-[#E2E8F0] bg-white">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="standard_rated">Standard Rate (SR 9%)</SelectItem>
+                        <SelectItem value="zero_rated">Zero-Rated (ZR 0%)</SelectItem>
+                        <SelectItem value="exempt">Exempt (ES)</SelectItem>
+                        <SelectItem value="out_of_scope">Out of Scope (OS)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <div className="flex items-center gap-2 pt-1">
+                      <Switch
+                        id="gst-inclusive-inv-new"
+                        checked={!!form.watch("gstInclusive") && form.watch("gstTreatment") === "standard_rated"}
+                        onCheckedChange={(on) => {
+                          form.setValue("gstInclusive", on);
+                          if (on) {
+                            form.setValue("gstTreatment", "standard_rated");
+                            form.setValue("tax", getEffectiveCompanyGstRate(selectedCompany, settings));
+                            setIsOverseas(false);
+                          }
                         }}
                       />
-                    </FormControl>
+                      <FormLabel htmlFor="gst-inclusive-inv-new" className="cursor-pointer font-normal text-sm">Inclusive of all taxes</FormLabel>
+                    </div>
                     <FormMessage />
                   </FormItem>
                 )} />
@@ -1350,7 +1377,7 @@ export default function InvoiceNew() {
                   if (addrs.length === 0 || (addrs.length === 1 && addrs[0] === "")) addrs[0] = "";
                   return (
                     <FormItem>
-                      <FormLabel>Ship To Address <span className="text-muted-foreground text-xs font-normal">(optional)</span></FormLabel>
+                      <FormLabel>Ship To Address <OptionalMark className="text-xs" /></FormLabel>
                       <div className="space-y-2">
                         {addrs.map((addr, idx) => (
                           <div key={idx} className="group relative">
@@ -1400,30 +1427,49 @@ export default function InvoiceNew() {
           <Card>
             <CardHeader className="pb-4"><CardTitle className="text-lg">Invoice Details</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="issueDate" render={({ field }) => (
                   <FormItem className="min-w-0">
                     <FormControl>
-                      <IssueDateField value={field.value || ""} onChange={field.onChange} label="Invoice Date" />
+                      <IssueDateField value={field.value || ""} onChange={field.onChange} label="Invoice Date" hideHints />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
+                <FormField control={form.control} name="poRefNo" render={({ field }) => (
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Customer PO Ref No.</FormLabel>
+                    <FormControl><Input value={field.value ?? ""} onChange={field.onChange} /></FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+                <FormField control={form.control} name="soNumber" render={({ field }) => (
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Sales Order Ref No.</FormLabel>
+                    <FormControl>
+                      <Input
+                        value={field.value || ""}
+                        onChange={(e) => {
+                          field.onChange(e.target.value);
+                          const next = String(e.target.value || "").trim().toUpperCase().replace(/\s+/g, "");
+                          if (next !== lastLoadedSoRef.current) lastLoadedSoRef.current = "";
+                        }}
+                        onBlur={() => {
+                          const v = String(form.getValues("soNumber") || "").trim();
+                          if (v) void loadSalesOrderByRef(v);
+                        }}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+              </div>
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <FormField control={form.control} name="paymentTerms" render={({ field }) => (
                   <FormItem className="min-w-0">
                     <FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
                     <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl>
                     <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="isPrivate" render={({ field }) => (
-                  <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
-                    <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3">
-                      <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
-                      <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
-                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
-                    </div>
                   </FormItem>
                 )} />
                 <FormField control={form.control} name="deliveryDate" render={({ field }) => (
@@ -1435,46 +1481,14 @@ export default function InvoiceNew() {
                     <FormMessage />
                   </FormItem>
                 )} />
-                <FormField control={form.control} name="poRefNo" render={({ field }) => (
+                <FormField control={form.control} name="isPrivate" render={({ field }) => (
                   <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Customer PO Reference No.</FormLabel>
-                    <FormControl><Input placeholder="Enter customer PO reference" value={field.value ?? ""} onChange={field.onChange} /></FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="soNumber" render={({ field }) => (
-                  <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Sales Order</FormLabel>
-                    <FormControl>
-                      <SalesOrderRefSelect
-                        value={field.value || ""}
-                        disabled={soLookupLoading}
-                        placeholder="Select sales order"
-                        onChange={(value) => {
-                          field.onChange(value);
-                          const next = String(value || "").trim().toUpperCase().replace(/\s+/g, "");
-                          if (next !== lastLoadedSoRef.current) lastLoadedSoRef.current = "";
-                        }}
-                        onSelect={(soNumber) => { void loadSalesOrderByRef(soNumber); }}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="salesPerson" render={({ field }) => (
-                  <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Sales Person</FormLabel>
-                    <FormControl>
-                      <Select value={field.value || undefined} onValueChange={field.onChange}>
-                        <SelectTrigger className="w-full"><SelectValue placeholder="Select Sales Person" /></SelectTrigger>
-                        <SelectContent>
-                          {salesPersons.map((sp) => (
-                            <SelectItem key={sp.id} value={sp.name}>{sp.name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </FormControl>
-                    <FormMessage />
+                    <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
+                    <div className="flex h-11 items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-3 focus-within:border-[#2B7BE8] focus-within:ring-1 focus-within:ring-[#3B82F6]/25">
+                      <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                      <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
+                      <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                    </div>
                   </FormItem>
                 )} />
               </div>
@@ -1516,38 +1530,43 @@ export default function InvoiceNew() {
 
           {isManpower ? (
             <>
-              <ManpowerCustomerBillingRatesCard control={form.control} />
-              <Card>
-                <div className="p-4 flex justify-end bg-muted/20">
-                  {(() => {
-                    const mpTaxable =
-                      ((form.watch("manpowerDetails.customerBillingRates") as any[]) || []).reduce(
-                        (sum, r) => sum
-                          + (Number(r?.workers) || 0)
-                          * (r?.hours === "" || r?.hours == null ? 1 : Number(r.hours) || 0)
-                          * (Number(r?.rate) || 0),
-                        0,
-                      ) || subtotal;
-                    const mpGst = mpTaxable * (taxPercent / 100);
-                    const mpTotal = mpTaxable + mpGst;
-                    return (
-                      <div className="w-72 space-y-2 text-sm">
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground">Taxable</span>
-                          <span>{fmt(mpTaxable)}</span>
+              <ManpowerCustomerBillingRatesCard
+                control={form.control}
+                overseas={{
+                  checked: isOverseas,
+                  taxPercent,
+                  onCheckedChange: (v) => {
+                    setIsOverseas(v);
+                    form.setValue("tax", v ? 0 : getEffectiveCompanyGstRate(selectedCompany, settings));
+                  },
+                }}
+              />
+              <Card className="overflow-hidden">
+                <CardContent className="p-0">
+                  <div className="bg-muted/20 p-4 flex justify-end">
+                    {(() => {
+                      const mpSubtotal =
+                        ((form.watch("manpowerDetails.customerBillingRates") as any[]) || []).reduce(
+                          (sum, r) => sum
+                            + (Number(r?.workers) || 0)
+                            * (r?.hours === "" || r?.hours == null ? 1 : Number(r.hours) || 0)
+                            * (Number(r?.rate) || 0),
+                          0,
+                        ) || subtotal;
+                      const mpGst = taxPercent > 0 && gstInclusive
+                        ? +(mpSubtotal * taxPercent / (100 + taxPercent)).toFixed(2)
+                        : mpSubtotal * (taxPercent / 100);
+                      const mpTotal = taxPercent > 0 && gstInclusive ? mpSubtotal : mpSubtotal + mpGst;
+                      return (
+                        <div className="w-72 space-y-2 text-sm">
+                          <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{fmt(mpSubtotal)}</span></div>
+                          <div className="flex justify-between"><span className="text-muted-foreground">GST ({taxPercent}%)</span><span>{fmt(mpGst)}</span></div>
+                          <div className="flex justify-between font-semibold text-base border-t pt-2"><span>Total</span><span>{fmt(mpTotal)}</span></div>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground">GST ({taxPercent}%)</span>
-                          <span>{fmt(mpGst)}</span>
-                        </div>
-                        <div className="flex justify-between font-semibold text-base border-t pt-2">
-                          <span>Total</span>
-                          <span>{fmt(mpTotal)}</span>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
+                      );
+                    })()}
+                  </div>
+                </CardContent>
               </Card>
             </>
           ) : (
@@ -1559,14 +1578,17 @@ export default function InvoiceNew() {
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: isManpower ? "Hourly" : "", unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, selectedSerials: [], selectedSerialIds: [], itemImage: "" })}>
                     <Plus className="h-3 w-3" /> {isManpower ? "Add Row" : "Add Item"}
                   </Button>
-                  {!isManpower && (
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, selectedSerials: [], selectedSerialIds: [], itemImage: "" })}>
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
-                  )}
                   {!isManpower && (
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/30 hover:bg-primary/5" onClick={() => setImportPOOpen(true)}>
                     <FileInput className="h-3 w-3" /> Import from PO
+                  </Button>
+                  )}
+                  {!isManpower && (
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportExcelOpen(true)}>
+                    <Upload className="h-3 w-3" /> Import from PDF / Excel
                   </Button>
                   )}
                 </div>
@@ -1720,15 +1742,7 @@ export default function InvoiceNew() {
                           <td className="px-2 py-2">
                             <FormField control={form.control} name={`items.${index}.qty`} render={({ field }) => (
                               <FormItem><FormControl>
-                                <Input
-                                  type="number"
- inputMode="decimal"
- min="0"
- step="any"
- className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background"
-                                  {...field}
-                                    onChange={(event) => field.onChange(event.target.value === "" ? "" : Number(event.target.value))}
-                                />
+                                <FormQtyInput value={field.value} onChange={(v) => field.onChange(v)} />
                               </FormControl></FormItem>
                             )} />
                           </td>
@@ -1760,7 +1774,7 @@ export default function InvoiceNew() {
                           </td>
                           <td className="px-2 py-2">
                             <FormField control={form.control} name={`items.${index}.unitPrice`} render={({ field }) => (
-                              <FormItem><FormControl><Input inputMode="decimal" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" placeholder="0" {...field} /></FormControl></FormItem>
+                              <FormItem><FormControl><FormAmountInput value={field.value} onChange={(v) => field.onChange(v)} /></FormControl></FormItem>
                             )} />
                           </td>
                           <td className="px-2 py-2">
@@ -1883,47 +1897,31 @@ export default function InvoiceNew() {
           </Card>
           )}
 
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              {!isManpower ? (
-                <>
-                  <FormField control={form.control} name="notes" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Internal Notes</FormLabel>
-                      <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                  <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
-                    <FormField control={form.control} name="customerNote" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Customer Note</FormLabel>
-                        <FormControl><Textarea value={field.value ?? ""} onChange={field.onChange} rows={4} className="min-h-[110px] resize-y bg-[#F8FAFC]" /></FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={form.control} name="deliveryInstructions" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Delivery Instructions</FormLabel>
-                        <FormControl><Textarea value={field.value ?? ""} onChange={field.onChange} rows={4} className="min-h-[110px] resize-y bg-[#F8FAFC]" /></FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                    <FormField control={form.control} name="termsAndConditions" render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Terms &amp; Conditions</FormLabel>
-                        <FormControl><Textarea value={field.value ?? ""} onChange={field.onChange} rows={4} className="min-h-[110px] resize-y bg-[#F8FAFC]" /></FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )} />
-                  </div>
-                </>
-              ) : (
-                <DocumentAdditionalInfoFields control={form.control} />
-              )}
-            </CardContent>
-          </Card>
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-stretch">
+            <Card className="min-w-0 flex-1">
+              <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+              <CardContent>
+                <FormField control={form.control} name="notes" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Internal Notes</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        value={field.value ?? ""}
+                        onChange={field.onChange}
+                        placeholder=""
+                        className="min-h-[140px] resize-y bg-white"
+                        rows={5}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+              </CardContent>
+            </Card>
+            <div className="w-full max-w-xl shrink-0 lg:self-stretch [&>div]:h-full [&>div]:max-w-none">
+              {attachment.node}
+            </div>
+          </div>
 
           {!isManpower && (
             <div className="flex justify-end px-1">
@@ -2051,10 +2049,18 @@ export default function InvoiceNew() {
  onApply={handleAiApply}
       />
 
-      <CustomerPoUploadDialog
- open={poUploadOpen}
- onOpenChange={setPoUploadOpen}
- onApply={handlePoExtracted}
+      <ImportItemsDialog
+ open={importExcelOpen}
+ onClose={() => setImportExcelOpen(false)}
+ onImport={(imported, replace) => {
+          const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", description: "", qty: 1, hours: "", uom: "", unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, selectedSerials: [] as string[], selectedSerialIds: [] as number[], itemImage: "" };
+          const newItems = imported.map((it) => ({ ...blankItem, partNumber: it.partNumber, description: it.description, qty: it.qty, uom: it.uom, unitPrice: it.unitPrice }));
+          if (replace) {
+            form.setValue("items", newItems);
+          } else {
+            for (const item of newItems) append(item);
+          }
+        }}
       />
 
       <ImportFromPODialog

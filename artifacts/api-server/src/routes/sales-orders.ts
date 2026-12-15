@@ -123,7 +123,7 @@ router.post("/sales-orders", async (req, res): Promise<void> => {
   const {
     qtId, qtNumber, customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, deliveryDate, paymentTerms, notes, items, tax,
-    currency, discountAmount, isPrivate, status,
+    currency, discountAmount, isPrivate, status, customerPoRef, poRefNo,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
     manpowerDetails,
   } = req.body;
@@ -136,6 +136,7 @@ router.post("/sales-orders", async (req, res): Promise<void> => {
   const taxableAmount = subtotal - docDiscount;
   const taxAmt = typeof tax === "number" ? (taxableAmount * tax) / 100 : 0;
   const totalAmount = taxableAmount + taxAmt;
+  const poRef = String(customerPoRef ?? poRefNo ?? "").trim() || null;
 
   let soNumber: string | undefined;
   let salesOrderId: number | undefined;
@@ -156,6 +157,7 @@ router.post("/sales-orders", async (req, res): Promise<void> => {
       issueDate: issueDate || new Date().toISOString().split("T")[0],
       deliveryDate,
       paymentTerms,
+      customerPoRef: poRef,
       notes,
       items,
       currency: currency || "SGD",
@@ -234,7 +236,7 @@ router.put("/sales-orders/:id", async (req, res): Promise<void> => {
   const {
     qtId, qtNumber, customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, deliveryDate, paymentTerms, notes, items, tax, status,
-    currency, discountAmount, isPrivate,
+    currency, discountAmount, isPrivate, customerPoRef, poRefNo,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
     manpowerDetails,
   } = req.body;
@@ -259,6 +261,9 @@ router.put("/sales-orders/:id", async (req, res): Promise<void> => {
   if (qtNumber !== undefined) updateData.qtNumber = qtNumber || null;
   if (currency !== undefined) updateData.currency = currency;
   if (isPrivate !== undefined) updateData.isPrivate = isPrivate === true;
+  if (customerPoRef !== undefined || poRefNo !== undefined) {
+    updateData.customerPoRef = String(customerPoRef ?? poRefNo ?? "").trim() || null;
+  }
   if (status) updateData.status = status;
   const [existingSo] = await db.select({ attachmentPath: salesOrdersTable.attachmentPath }).from(salesOrdersTable).where(eq(salesOrdersTable.id, id));
   Object.assign(updateData, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.salesOrder, existingSo?.attachmentPath));

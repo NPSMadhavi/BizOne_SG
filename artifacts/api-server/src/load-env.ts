@@ -124,7 +124,10 @@ export function loadLocalEnv(): void {
         key === "VEDA_API_KEY" ||
         key === "VEDA_LLM_MODEL" ||
         key === "VEDA_MODEL" ||
-        key === "VEDA_STT_ENGINE";
+        key === "VEDA_STT_ENGINE" ||
+        key === "AGENT_ENGINE_URL" ||
+        key === "AGENT_ENGINE_API_KEY" ||
+        key === "AGENT_ENGINE_TIMEOUT_MS";
       if (
         fileWins ||
         current === undefined ||
@@ -166,6 +169,8 @@ export function loadLocalEnv(): void {
   const apiKey = pick("VEDA_API_KEY", "BIZONE_API_KEY", "GATEWAY_API_KEY");
   const model = pick("VEDA_LLM_MODEL", "VEDA_MODEL", "QWEN_MODEL", "VEDA_LLM_MODE", "LLM_MODEL");
   const sttEngine = pick("VEDA_STT_ENGINE", "STT_ENGINE", "WHISPER_ENGINE");
+  const agentEngineUrl = pick("AGENT_ENGINE_URL", "BIZONE_AGENT_ENGINE_URL");
+  const agentEngineKey = pick("AGENT_ENGINE_API_KEY", "BIZONE_AGENT_ENGINE_API_KEY");
   if (gateway) process.env.VEDA_GATEWAY_URL = gateway.replace(/\/$/, "");
   if (apiKey) process.env.VEDA_API_KEY = apiKey;
   if (model) {
@@ -173,6 +178,9 @@ export function loadLocalEnv(): void {
     process.env.VEDA_MODEL = model;
   }
   if (sttEngine) process.env.VEDA_STT_ENGINE = sttEngine;
+  // Prefer path-based Tailscale proxy (/agent) over a direct :8100 that may be unreachable.
+  if (agentEngineUrl) process.env.AGENT_ENGINE_URL = agentEngineUrl.replace(/\/$/, "");
+  if (agentEngineKey) process.env.AGENT_ENGINE_API_KEY = agentEngineKey;
 }
 
 loadLocalEnv();

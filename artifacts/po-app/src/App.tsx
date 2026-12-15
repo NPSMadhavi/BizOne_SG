@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/operations-8june/lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Component, lazy, Suspense, useEffect, type ReactNode } from "react";
+import { lazy as reactLazy, Suspense, useEffect, type ComponentType } from "react";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
 import { AiAssistantProvider } from "@/contexts/ai-assistant-context";
 import { DateRangeProvider } from "@/contexts/date-range-context";
@@ -11,6 +11,44 @@ import { TxnModeProvider } from "@/contexts/txn-mode-context";
 import { hasPosChannelAccess, POS_CHANNEL_MODULES, type AppModule } from "@/contexts/auth-modules";
 import { Shell } from "@/components/layout/shell";
 import { MaintenanceGuard } from "@/components/maintenance-guard";
+
+const CHUNK_RELOAD_KEY = "bizone:chunk-reload";
+
+function isChunkLoadError(error: unknown): boolean {
+  const msg = String((error as { message?: string })?.message || error || "");
+  return /Failed to fetch dynamically imported module|Loading chunk|Importing a module script failed|error loading dynamically imported module|ChunkLoadError/i.test(
+    msg,
+  );
+}
+
+/** After deploy, old tabs can request removed JS chunks — soft-reload once instead of showing an error page. */
+function softReloadForStaleChunk(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === "1") {
+      sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      return false;
+    }
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, "1");
+    window.location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function lazy<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T } | { [key: string]: any }>,
+) {
+  return reactLazy(() =>
+    factory().catch((error) => {
+      if (isChunkLoadError(error) && softReloadForStaleChunk()) {
+        return new Promise(() => undefined) as Promise<{ default: T }>;
+      }
+      throw error;
+    }),
+  );
+}
 
 // ── Eagerly-loaded shells (tiny, always needed) ────────────────────────────
 import NotFound from "@/pages/not-found";
@@ -189,7 +227,7 @@ const SupplierDeploymentForm = lazy(() => import("@/pages/manpower/employee-depl
 // ── Route title map ────────────────────────────────────────────────────────
 const ROUTE_TITLES: Record<string, string> = {
   "/dashboard": "Dashboard",
-  "/manpower/suppliers/quotations": "Supplier Quotation",
+  "/manpower/suppliers/quotations": "Vendor Quotation",
   "/manpower/suppliers/purchase-orders": "Supplier Purchase Order",
   "/manpower/suppliers/timesheets/new": "New Timesheet",
   "/manpower/customers/timesheets/new": "New Timesheet",
@@ -205,7 +243,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/manpower/customers/credit-notes": "Credit Note",
   "/purchase-quotations": "Purchase Quotations",
   "/purchase-orders": "Purchase Orders",
-  "/quotations": "Quotations",
+  "/quotations": "Sales Quotations",
   "/sales-orders": "Sales Orders",
   "/invoices": "Invoices",
   "/proforma-invoices": "Proforma Invoices",
@@ -369,26 +407,6 @@ function getFirstAccessiblePath(hasModuleAccess: (m: any) => boolean): string {
   return "/dashboard";
 }
 
-class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <section role="alert" className="space-y-3 rounded-lg border bg-white p-6">
-        <h1 className="text-lg font-semibold">This page couldn't load</h1>
-        <button type="button" className="rounded border px-3 py-2" onClick={() => window.location.reload()}>
-          Reload page
-        </button>
-      </section>
-    );
-  }
-}
-
 function ProtectedRoute({ component: Page, adminOnly = false, module, anyOf }: ProtectedRouteProps) {
   const [location] = useLocation();
   const { user, isLoading, isAdmin, selectedCompany, hasModuleAccess } = useAuth();
@@ -418,7 +436,7 @@ function ProtectedRoute({ component: Page, adminOnly = false, module, anyOf }: P
 
   if (anyOf && !anyOf.some((m) => hasModuleAccess(m)) && !vedaUnlock) return openAllowedModule();
 
-  return <PageErrorBoundary key={location}><Page /></PageErrorBoundary>;
+  return <Page key={location} />;
 }
 
 function PointOfSaleRoute() {
@@ -775,6 +793,19 @@ function Router() {
 }
 
 function App() {
+  // After a successful boot, clear the one-shot deploy recovery flag (delayed
+  // so a still-failing chunk cannot loop reloads).
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      } catch {
+        /* ignore */
+      }
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>

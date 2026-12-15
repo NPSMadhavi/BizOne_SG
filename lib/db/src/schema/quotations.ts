@@ -15,6 +15,8 @@ export const quotationsTable = pgTable("quotations", {
   deliveryDate: text("delivery_date"),
   salesPerson: text("sales_person"),
   paymentTerms: text("payment_terms"),
+  /** Customer / buyer PO reference (optional). */
+  customerPoRef: text("customer_po_ref"),
   notes: text("notes"),
   isPrivate: boolean("is_private").default(false).notNull(),
   items: jsonb("items").notNull().default([]),

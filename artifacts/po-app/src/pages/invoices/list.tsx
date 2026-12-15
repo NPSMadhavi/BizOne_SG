@@ -18,7 +18,6 @@ import { useGetSettings, getGetSettingsQueryKey } from "@workspace/api-client-re
 import { useBulkPartyEmail } from "@/hooks/use-bulk-party-email";
 import { BulkEmailBar, BulkSelectHeader, BulkSelectCell, ListBulkEmailDialog, markDocsSent, fetchDocJson } from "@/components/bulk-email-bar";
 import { generateInvoice_PDF } from "@/lib/pdf";
-import { generateInvoicePdfSmart } from "@/lib/report-designer/api";
 import { deliveryOrderAttachmentNames, deliveryOrderPdfAttachments, deliveryOrdersForInvoice, markDeliveryOrdersSent } from "@/lib/invoice-delivery-order-email";
 import { formatCurrency as formatCurrencySafe } from "@/lib/currencies";
 import { isoInBounds } from "@/lib/date-range";
@@ -215,7 +214,7 @@ export default function InvoiceList() {
   return (
     <>
       <ManagementPageHeader
-        title={manpowerScope ? "Tax Invoice" : "Invoices"}
+        title="Tax Invoice"
         action={
           <Link href={href("/invoices/new")}>
             <Button
@@ -223,7 +222,7 @@ export default function InvoiceList() {
               style={createButtonStyle}
             >
               <Plus className="mr-2 h-4 w-4" />
-              {manpowerScope ? "Create Tax Invoice" : "Create Invoice"}
+              Create Tax Invoice
             </Button>
           </Link>
         }
@@ -490,11 +489,10 @@ export default function InvoiceList() {
           const attachments: { filename: string; content: string }[] = [];
           for (const doc of bulk.selectedDocs) {
             const full = await fetchDocJson("invoices", doc.id).catch(() => doc);
-            const content = await generateInvoicePdfSmart(
-              doc.id,
-              () => generateInvoice_PDF(full, selectedCompany, settings as any, { returnBase64: true }),
-              { returnBase64: true, filename: `${doc.invNumber}.pdf` },
-            );
+            const content = await generateInvoice_PDF(full, selectedCompany, settings as any, {
+              returnBase64: true,
+              numberLabel: "Invoice Number",
+            });
             if (typeof content !== "string" || !content) throw new Error(`Could not generate PDF for ${doc.invNumber}.`);
             attachments.push({ filename: `${doc.invNumber}.pdf`, content });
             const deliveryOrders = await deliveryOrderPdfAttachments(full, selectedCompany);

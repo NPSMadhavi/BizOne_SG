@@ -83,27 +83,8 @@ export default function QuotationView() {
   const [converting, setConverting] = useState<"pi" | "tax" | "so" | null>(null);
   const qc = useQueryClient();
 
-  const handleConvertToSo = async () => {
-    setConverting("so");
-    try {
-      const res = await fetch(`/api/quotations/${id}/mark-converted-to-so`, {
-        method: "POST",
-        credentials: "include",
-      });
-      if (!res.ok) { const e = await res.json(); throw new Error(e.error || "Failed"); }
-
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: getGetQuotationQueryKey(id) }),
-        qc.invalidateQueries({ queryKey: getListQuotationsQueryKey() }),
-      ]);
-
-      toast({ title: "Marked as Converted", description: "Opening new Sales Order…" });
-      setLocation(`/sales-orders/new?quotationId=${id}`);
-    } catch (err: any) {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
-    } finally {
-      setConverting(null);
-    }
+  const handleConvertToSo = () => {
+    setLocation(`/sales-orders/new?quotationId=${id}`);
   };
 
   const handleConvertToInvoice = async () => {
@@ -357,6 +338,12 @@ export default function QuotationView() {
               </div>
             )}
             {doc.paymentTerms && <div className="flex justify-between"><span className="text-muted-foreground">Payment Terms</span><span>{doc.paymentTerms}</span></div>}
+            {((doc as any).customerPoRef || (doc as any).poRefNo) && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">PO Ref No.</span>
+                <span className="font-mono">{(doc as any).customerPoRef || (doc as any).poRefNo}</span>
+              </div>
+            )}
             {doc.notes && <div><span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Notes</span><div className="mt-1 text-sm prose prose-sm max-w-none [&_p]:my-1 [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5" dangerouslySetInnerHTML={{ __html: (doc as any).notes || "" }} /></div>}
           </CardContent>
         </Card>

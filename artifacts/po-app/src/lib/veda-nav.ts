@@ -28,7 +28,7 @@ export const NAV_ROUTES: NavRouteEntry[] = [
 
   // Transactions
   { key: "invoices", label: "Invoices", path: "/invoices", newPath: "/invoices/new", aliases: ["invoice", "invoices", "tax invoice", "tax invoices", "inv"], module: "invoices", group: "transactions" },
-  { key: "quotations", label: "Quotations", path: "/quotations", newPath: "/quotations/new", aliases: ["quotation", "quotations", "quote", "quotes", "qt"], module: "quotations", group: "transactions" },
+  { key: "quotations", label: "Sales Quotations", path: "/quotations", newPath: "/quotations/new", aliases: ["quotation", "quotations", "quote", "quotes", "qt", "sales quotation", "sales quotations"], module: "quotations", group: "transactions" },
   { key: "sales_orders", label: "Sales Orders", path: "/sales-orders", newPath: "/sales-orders/new", aliases: ["sales order", "sales orders", "so"], module: "sales_orders", group: "transactions" },
   { key: "proforma_invoices", label: "Proforma Invoices", path: "/proforma-invoices", newPath: "/proforma-invoices/new", aliases: ["proforma invoice", "proforma invoices", "proforma", "pi"], module: "proforma_invoices", group: "transactions" },
   { key: "credit_notes", label: "Credit Notes", path: "/credit-notes", newPath: "/credit-notes/new", aliases: ["credit note", "credit notes", "cn"], module: "credit_notes", group: "transactions" },
@@ -122,7 +122,7 @@ export const NAV_ROUTES: NavRouteEntry[] = [
   { key: "manpower_cust_timesheets", label: "Manpower Customer Timesheets", path: "/manpower/customers/timesheets", aliases: ["manpower customer timesheets"], group: "manpower" },
   { key: "manpower_cust_ts_report", label: "Manpower Customer Timesheet Report", path: "/manpower/customers/timesheets/report", aliases: ["manpower customer timesheet report"], group: "manpower" },
   { key: "manpower_cust_tax_invoices", label: "Manpower Customer Tax Invoices", path: "/manpower/customers/tax-invoices", aliases: ["manpower customer tax invoices"], group: "manpower" },
-  { key: "manpower_supp_quotations", label: "Manpower Supplier Quotations", path: "/manpower/suppliers/quotations", aliases: ["manpower supplier quotations"], group: "manpower" },
+  { key: "manpower_supp_quotations", label: "Manpower Vendor Quotations", path: "/manpower/suppliers/quotations", aliases: ["manpower vendor quotations", "manpower supplier quotations", "vendor quotation", "vendor quotations"], group: "manpower" },
   { key: "manpower_supp_po", label: "Manpower Supplier Purchase Orders", path: "/manpower/suppliers/purchase-orders", aliases: ["manpower supplier purchase orders"], group: "manpower" },
   { key: "manpower_supp_timesheets", label: "Manpower Supplier Timesheets", path: "/manpower/suppliers/timesheets", aliases: ["manpower supplier timesheets", "timesheets"], group: "manpower" },
   { key: "manpower_supp_ts_report", label: "Manpower Supplier Timesheet Report", path: "/manpower/suppliers/timesheets/report", aliases: ["manpower supplier timesheet report", "timesheet report"], group: "manpower" },

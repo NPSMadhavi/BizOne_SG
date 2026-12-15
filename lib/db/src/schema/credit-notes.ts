@@ -13,6 +13,8 @@ export const creditNotesTable = pgTable("credit_notes", {
   soNumber: text("so_number"),
   reason: text("reason"),
   issueDate: text("issue_date"),
+  /** Issue date of the referenced tax invoice (display / audit). */
+  invoiceIssueDate: text("invoice_issue_date"),
   currency: text("currency").notNull().default("SGD"),
   paymentTerms: text("payment_terms"),
   notes: text("notes"),
@@ -32,6 +34,8 @@ export const creditNotesTable = pgTable("credit_notes", {
   authorisedSignature: text("authorised_signature"),
   manpowerDetails: jsonb("manpower_details"),
   createdBy: integer("created_by").notNull(),
+  attachmentPath: text("attachment_path"),
+  attachmentName: text("attachment_name"),
   /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
   isDeleted: smallint("is_deleted").notNull().default(0),
 

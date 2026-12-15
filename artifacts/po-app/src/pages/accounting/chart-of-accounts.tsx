@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -586,7 +587,7 @@ export default function ChartOfAccounts() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="acc-desc" className={coaFieldLabelClass}>
-                Description <span className="font-normal text-[#94A3B8]">(optional)</span>
+                Description <OptionalMark />
               </Label>
               <Textarea
                 id="acc-desc"

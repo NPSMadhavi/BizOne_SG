@@ -300,42 +300,42 @@ function EditorCore({
   return (
     <>
       <div className={cn("rounded-md border bg-background", disabled && "opacity-60 pointer-events-none", className)}>
-        {!disabled && <div className="flex items-center border-b px-1 py-1 gap-0.5 flex-wrap shrink-0">
-          <Toggle size="sm" pressed={editor.isActive("bold")} onPressedChange={() => editor.chain().focus().toggleBold().run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Bold"><Bold className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive("italic")} onPressedChange={() => editor.chain().focus().toggleItalic().run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Italic"><Italic className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive("underline")} onPressedChange={() => editor.chain().focus().toggleUnderline().run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Underline"><UnderlineIcon className="h-3 w-3" /></Toggle>
-          <div className="w-px h-4 bg-border mx-0.5" />
-          <Toggle size="sm" pressed={editor.isActive("bulletList")} onPressedChange={() => smartToggleList("bulletList")} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Bullet list"><List className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive("orderedList")} onPressedChange={() => smartToggleList("orderedList")} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Numbered list (type '1. ' at line start to auto-convert)"><ListOrdered className="h-3 w-3" /></Toggle>
-          <div className="w-px h-4 bg-border mx-0.5" />
-          <Toggle size="sm" pressed={editor.isActive({ textAlign: "left" }) || !editor.isActive({ textAlign: "center" }) && !editor.isActive({ textAlign: "right" }) && !editor.isActive({ textAlign: "justify" })} onPressedChange={() => editor.chain().focus().setTextAlign("left").run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Align left"><AlignLeft className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive({ textAlign: "center" })} onPressedChange={() => editor.chain().focus().setTextAlign("center").run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Align center"><AlignCenter className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive({ textAlign: "right" })} onPressedChange={() => editor.chain().focus().setTextAlign("right").run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Align right"><AlignRight className="h-3 w-3" /></Toggle>
-          <Toggle size="sm" pressed={editor.isActive({ textAlign: "justify" })} onPressedChange={() => editor.chain().focus().setTextAlign("justify").run()} className="h-6 w-6 p-0 data-[state=on]:bg-muted" title="Justify"><AlignJustify className="h-3 w-3" /></Toggle>
-          <div className="w-px h-4 bg-border mx-0.5" />
+        {!disabled && <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b px-1 py-1 shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <Toggle size="sm" pressed={editor.isActive("bold")} onPressedChange={() => editor.chain().focus().toggleBold().run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Bold"><Bold className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive("italic")} onPressedChange={() => editor.chain().focus().toggleItalic().run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Italic"><Italic className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive("underline")} onPressedChange={() => editor.chain().focus().toggleUnderline().run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Underline"><UnderlineIcon className="h-3 w-3" /></Toggle>
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+          <Toggle size="sm" pressed={editor.isActive("bulletList")} onPressedChange={() => smartToggleList("bulletList")} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Bullet list"><List className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive("orderedList")} onPressedChange={() => smartToggleList("orderedList")} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Numbered list (type '1. ' at line start to auto-convert)"><ListOrdered className="h-3 w-3" /></Toggle>
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+          <Toggle size="sm" pressed={editor.isActive({ textAlign: "left" }) || !editor.isActive({ textAlign: "center" }) && !editor.isActive({ textAlign: "right" }) && !editor.isActive({ textAlign: "justify" })} onPressedChange={() => editor.chain().focus().setTextAlign("left").run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Align left"><AlignLeft className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive({ textAlign: "center" })} onPressedChange={() => editor.chain().focus().setTextAlign("center").run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Align center"><AlignCenter className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive({ textAlign: "right" })} onPressedChange={() => editor.chain().focus().setTextAlign("right").run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Align right"><AlignRight className="h-3 w-3" /></Toggle>
+          <Toggle size="sm" pressed={editor.isActive({ textAlign: "justify" })} onPressedChange={() => editor.chain().focus().setTextAlign("justify").run()} className="h-6 w-6 shrink-0 p-0 data-[state=on]:bg-muted" title="Justify"><AlignJustify className="h-3 w-3" /></Toggle>
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-border" />
           <Select value={currentFontSize} onValueChange={(size) => editor.chain().focus().setFontSize(size).run()}>
-            <SelectTrigger className="h-6 w-20 text-xs px-1.5 py-0 border-0 bg-transparent hover:bg-muted focus:ring-0"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-6 w-[4.75rem] shrink-0 border-0 bg-transparent px-1.5 py-0 text-xs hover:bg-muted focus:ring-0"><SelectValue /></SelectTrigger>
             <SelectContent>{FONT_SIZES.map((s) => <SelectItem key={s.value} value={s.value} className="text-xs">{s.label}</SelectItem>)}</SelectContent>
           </Select>
-          <div className="w-px h-4 bg-border mx-0.5" />
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-border" />
           <button
             type="button"
             disabled={formatting}
             onClick={() => autoFormat(editor.getHTML(), (html) => { editor.commands.setContent(html); onChange(html); })}
             title="AI Auto-Format"
-            className="flex items-center gap-1 h-6 px-1.5 rounded text-xs font-medium text-violet-600 hover:bg-violet-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-xs font-medium text-violet-600 transition-colors hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {formatting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-            <span className="hidden sm:inline">Format</span>
+            <span>Format</span>
           </button>
           {expandable && (
             <>
-              <div className="w-px h-4 bg-border mx-0.5" />
+              <div className="mx-0.5 h-4 w-px shrink-0 bg-border" />
               <button
                 type="button"
                 onClick={openExpanded}
                 title="Expand editor"
-                className="h-6 w-6 flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 <Maximize2 className="h-3 w-3" />
               </button>

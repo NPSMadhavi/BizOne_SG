@@ -696,6 +696,7 @@ async function ensureAssetsSchema(): Promise<void> {
     `ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposal_date TEXT`,
     `ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposal_type TEXT`,
     `ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposal_journal_id INTEGER`,
+    `ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposal_sale_amount NUMERIC`,
   ]) {
     await pool.query(stmt).catch(() => undefined);
   }
@@ -862,9 +863,8 @@ router.post("/assets/:id/dispose", async (req, res): Promise<void> => {
       return;
     }
 
-    const isWriteOff = String(disposalType) === "write_off";
-    const sale = isWriteOff ? 0 : Math.max(0, Number(saleAmount) || 0);
-    if (String(disposalType) === "sale" && sale <= 0) {
+    const enteredSale = Math.max(0, Number(saleAmount) || 0);
+    if (String(disposalType) === "sale" && enteredSale <= 0) {
       res.status(400).json({ error: "Sale amount is required for a sale disposal." });
       return;
     }
@@ -876,19 +876,17 @@ router.post("/assets/:id/dispose", async (req, res): Promise<void> => {
       assetId: id,
       disposalDate,
       disposalType: String(disposalType),
-      saleAmount: sale,
+      saleAmount: enteredSale,
       remarks: remarks ? String(remarks) : undefined,
     });
 
     const noteParts = [
       `Disposed on ${disposalDate}`,
       `Type: ${String(disposalType).replace(/_/g, " ")}`,
-      !isWriteOff && sale > 0 ? `Sale amount: S$ ${sale.toFixed(2)}` : null,
+      `Sale amount: S$ ${enteredSale.toFixed(2)}`,
       `NBV: S$ ${posted.books.nbv.toFixed(2)}`,
       `Acc. Dep: S$ ${posted.books.accDep.toFixed(2)}`,
-      isWriteOff
-        ? `Write-off expense: S$ ${posted.books.nbv.toFixed(2)}`
-        : `${posted.gainLoss >= 0 ? "Gain" : "Loss"}: S$ ${Math.abs(posted.gainLoss).toFixed(2)}`,
+      `${posted.gainLoss >= 0 ? "Gain" : "Loss"}: S$ ${Math.abs(posted.gainLoss).toFixed(2)}`,
       remarks?.trim() ? `Remarks: ${String(remarks).trim()}` : null,
       posted.journalEntryId ? `JE#${posted.journalEntryId}` : null,
     ].filter(Boolean);
@@ -899,14 +897,16 @@ router.post("/assets/:id/dispose", async (req, res): Promise<void> => {
          disposal_date = $1,
          disposal_type = $2,
          disposal_journal_id = $3,
-         description = $4,
+         disposal_sale_amount = $4,
+         description = $5,
          assigned_to = NULL
-       WHERE id = $5 AND company_id = $6
+       WHERE id = $6 AND company_id = $7
        RETURNING *`,
       [
         disposalDate,
         String(disposalType),
         posted.journalEntryId || null,
+        enteredSale,
         noteParts.join(" · "),
         id,
         companyId,
@@ -961,6 +961,7 @@ async function handleReverseDisposal(req: any, res: any): Promise<void> {
          disposal_date = NULL,
          disposal_type = NULL,
          disposal_journal_id = NULL,
+         disposal_sale_amount = NULL,
          description = CASE
            WHEN description IS NULL OR description = '' THEN 'Disposal reversed'
            ELSE description || ' · Disposal reversed on ' || $1
@@ -1018,13 +1019,15 @@ router.put("/assets/:id/dispose", async (req, res): Promise<void> => {
     const row = existing.rows[0];
     if (!row) { res.status(404).json({ error: "Asset not found" }); return; }
 
-    const isWriteOff = String(disposalType) === "write_off";
-    const sale = isWriteOff ? 0 : Math.max(0, Number(saleAmount) || 0);
+    const enteredSale = Math.max(0, Number(saleAmount) || 0);
+    if (String(disposalType) === "sale" && enteredSale <= 0) {
+      res.status(400).json({ error: "Sale amount is required for a sale disposal." });
+      return;
+    }
 
-    // Reverse previous disposal JE if one existed
+    // Reverse previous disposal JE if one existed, then force a fresh JE with the new amounts
     await reverseAssetDisposalJE({ companyId, userId, assetId: id, reversalDate: disposalDate }).catch(() => undefined);
 
-    // Re-post disposal JE
     const posted = await postAssetDisposalJE({
       companyId,
       userId,
@@ -1032,19 +1035,18 @@ router.put("/assets/:id/dispose", async (req, res): Promise<void> => {
       assetId: id,
       disposalDate,
       disposalType: String(disposalType),
-      saleAmount: sale,
+      saleAmount: enteredSale,
       remarks: remarks ? String(remarks) : undefined,
+      forceNew: true,
     });
 
     const noteParts = [
       `Disposed on ${disposalDate}`,
       `Type: ${String(disposalType).replace(/_/g, " ")}`,
-      !isWriteOff && sale > 0 ? `Sale amount: S$ ${sale.toFixed(2)}` : null,
+      `Sale amount: S$ ${enteredSale.toFixed(2)}`,
       `NBV: S$ ${posted.books.nbv.toFixed(2)}`,
       `Acc. Dep: S$ ${posted.books.accDep.toFixed(2)}`,
-      isWriteOff
-        ? `Write-off expense: S$ ${posted.books.nbv.toFixed(2)}`
-        : `${posted.gainLoss >= 0 ? "Gain" : "Loss"}: S$ ${Math.abs(posted.gainLoss).toFixed(2)}`,
+      `${posted.gainLoss >= 0 ? "Gain" : "Loss"}: S$ ${Math.abs(posted.gainLoss).toFixed(2)}`,
       remarks?.trim() ? `Remarks: ${String(remarks).trim()}` : null,
       posted.journalEntryId ? `JE#${posted.journalEntryId}` : null,
     ].filter(Boolean);
@@ -1055,13 +1057,15 @@ router.put("/assets/:id/dispose", async (req, res): Promise<void> => {
          disposal_date = $1,
          disposal_type = $2,
          disposal_journal_id = $3,
-         description = $4
-       WHERE id = $5 AND company_id = $6
+         disposal_sale_amount = $4,
+         description = $5
+       WHERE id = $6 AND company_id = $7
        RETURNING *`,
       [
         disposalDate,
         String(disposalType),
         posted.journalEntryId || null,
+        enteredSale,
         noteParts.join(" · "),
         id,
         companyId,

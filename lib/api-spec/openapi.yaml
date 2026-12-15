@@ -1581,8 +1581,15 @@ components:
           type: string
         deliveryAddress:
           type: string
+        supplierQuoteRef:
+          type: string
+        customerId:
+          type: integer
         issueDate:
           type: string
+        validUntil:
+          type: string
+          description: Quotation Validity Date (YYYY-MM-DD). Past dates auto-cancel the quotation.
         deliveryDate:
           type: string
         paymentTerms:
@@ -1635,8 +1642,15 @@ components:
           type: string
         deliveryAddress:
           type: string
+        supplierQuoteRef:
+          type: string
+        customerId:
+          type: integer
         issueDate:
           type: string
+        validUntil:
+          type: string
+          description: Quotation Validity Date (YYYY-MM-DD). Past dates auto-cancel the quotation.
         deliveryDate:
           type: string
         paymentTerms:

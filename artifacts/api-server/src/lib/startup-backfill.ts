@@ -522,7 +522,9 @@ export async function runStartupMigrations(): Promise<void> {
           vendor_contact text,
           vendor_contact_email text,
           delivery_address text,
+          supplier_quote_ref text,
           issue_date text,
+          valid_until text,
           delivery_date text,
           payment_terms text,
           notes text,
@@ -595,6 +597,10 @@ export async function runStartupMigrations(): Promise<void> {
       sql: sql`ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
     },
     {
+      name: "sales_orders.customer_po_ref",
+      sql: sql`ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS customer_po_ref text`,
+    },
+    {
       name: "invoices.so_id",
       sql: sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS so_id integer`,
     },
@@ -615,6 +621,18 @@ export async function runStartupMigrations(): Promise<void> {
       sql: sql`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
     },
     {
+      name: "purchase_quotations.supplier_quote_ref",
+      sql: sql`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS supplier_quote_ref text`,
+    },
+    {
+      name: "purchase_quotations.valid_until",
+      sql: sql`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS valid_until text`,
+    },
+    {
+      name: "purchase_quotations.customer_id",
+      sql: sql`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS customer_id integer`,
+    },
+    {
       name: "purchase_orders.manpower_details",
       sql: sql`ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
     },
@@ -633,6 +651,10 @@ export async function runStartupMigrations(): Promise<void> {
     {
       name: "quotations.manpower_details",
       sql: sql`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+    },
+    {
+      name: "quotations.customer_po_ref",
+      sql: sql`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_po_ref text`,
     },
     {
       name: "delivery_orders.so_id",
@@ -657,6 +679,10 @@ export async function runStartupMigrations(): Promise<void> {
     {
       name: "debit_notes.so_number",
       sql: sql`ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS so_number text`,
+    },
+    {
+      name: "debit_notes.vendor_invoice_date",
+      sql: sql`ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS vendor_invoice_date text`,
     },
     {
       name: "clear orphan sales_orders.inv links",

@@ -37,6 +37,7 @@ import {
   formatAssetDateShort,
   formatAssetRegisterId,
   formatSgd,
+  resolveAssetRegisterStatus,
 } from "@/operations-8june/lib/asset-depreciation";
 import { resolveAssetImageSrc } from "@/operations-8june/lib/asset-attachments";
 import { usePagination } from "@/hooks/use-pagination";
@@ -142,7 +143,7 @@ export default function AssetRegisterPage() {
           "Cost (SGD)": Number(books.cost || 0),
           "Acc. Dep. (SGD)": Number(books.accDep || 0),
           "NBV (SGD)": Number(books.nbv || 0),
-          Status: String(asset.status || "available").replace(/\b\w/g, (c) => c.toUpperCase()),
+          Status: resolveAssetRegisterStatus(asset).label,
         }));
         const worksheet = XLSX.utils.json_to_sheet(data);
         worksheet["!cols"] = [
@@ -193,7 +194,7 @@ export default function AssetRegisterPage() {
             formatSgd(books.cost),
             formatSgd(books.accDep),
             formatSgd(books.nbv),
-            String(asset.status || "available").replace(/\b\w/g, (c) => c.toUpperCase()),
+            resolveAssetRegisterStatus(asset).label,
           ]),
           headStyles: {
             fillColor: [37, 99, 235],
@@ -406,20 +407,16 @@ export default function AssetRegisterPage() {
                     </TableCell>
                     <TableCell className="px-4 py-3.5">
                       {(() => {
-                        const status = String(asset.status || "available").toLowerCase();
-                        const label = status.replace(/\b\w/g, (c) => c.toUpperCase());
-                        const isDisposed = status === "disposed" || status === "retired";
-                        return (
-                          <span
-                            className={
-                              isDisposed
-                                ? "inline-flex rounded-full bg-[#FDE8E8] px-2.5 py-0.5 text-xs font-medium text-[#E02424]"
-                                : "inline-flex rounded-full bg-[#DEF7EC] px-2.5 py-0.5 text-xs font-medium text-[#057A55]"
-                            }
-                          >
-                            {isDisposed ? label : status === "available" || status === "assigned" ? "Active" : label}
-                          </span>
-                        );
+                        const resolved = resolveAssetRegisterStatus(asset);
+                        const className =
+                          resolved.tone === "sale"
+                            ? "inline-flex rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-xs font-medium text-[#1D4ED8]"
+                            : resolved.tone === "disposed"
+                              ? "inline-flex rounded-full bg-[#FDE8E8] px-2.5 py-0.5 text-xs font-medium text-[#E02424]"
+                              : resolved.tone === "active"
+                                ? "inline-flex rounded-full bg-[#DEF7EC] px-2.5 py-0.5 text-xs font-medium text-[#057A55]"
+                                : "inline-flex rounded-full bg-[#F3F4F6] px-2.5 py-0.5 text-xs font-medium text-[#6B7280]";
+                        return <span className={className}>{resolved.label}</span>;
                       })()}
                     </TableCell>
                     <TableCell className="w-px whitespace-nowrap px-4 py-3.5">

@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from "react";
+import { OptionalMark } from "@/components/optional-mark";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -53,6 +54,8 @@ import {
   Calendar,
   Settings,
   Info,
+  CloudUpload,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formFieldBoxClass } from "@/lib/form-ui";
@@ -77,6 +80,43 @@ import {
   DialogHeader as TypeDialogHeader,
   DialogTitle as TypeDialogTitle,
 } from "@/components/ui/dialog";
+import {
+  formatFileSize,
+  readFileAsDataUrl,
+} from "@/operations-8june/lib/asset-attachments";
+
+type LicenseDocument = {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  dataUrl: string;
+};
+
+const LICENSE_DOC_PREFIX = "license-attachments-";
+
+function loadLicenseDocuments(licenseId?: number | null): LicenseDocument[] {
+  if (licenseId == null) return [];
+  try {
+    const raw = localStorage.getItem(`${LICENSE_DOC_PREFIX}${licenseId}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as LicenseDocument[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLicenseDocuments(licenseId: number, docs: LicenseDocument[]) {
+  try {
+    if (docs.length === 0) {
+      localStorage.removeItem(`${LICENSE_DOC_PREFIX}${licenseId}`);
+      return;
+    }
+    localStorage.setItem(`${LICENSE_DOC_PREFIX}${licenseId}`, JSON.stringify(docs));
+  } catch {
+    /* quota — keep in-session only */
+  }
+}
 
 const formLabelClass = "text-base font-semibold text-[#334155]";
 const fieldLabelClass = cn("flex h-6 items-center gap-1.5", formLabelClass);
@@ -244,6 +284,10 @@ export default function LicenseForm({
   const [typeMenuOpen, setTypeMenuOpen] = useState(false);
   const [typeDialogOpen, setTypeDialogOpen] = useState(false);
   const [newTypeName, setNewTypeName] = useState("");
+  const [documents, setDocuments] = useState<LicenseDocument[]>(() =>
+    loadLicenseDocuments(license?.id),
+  );
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Fetch all assets for the asset selection
   const { data: assets = [] } = useQuery<Asset[]>({
@@ -312,6 +356,10 @@ export default function LicenseForm({
     });
   }, [license?.notes]);
 
+  useEffect(() => {
+    setDocuments(loadLicenseDocuments(license?.id));
+  }, [license?.id]);
+
   // Update form validation when hasLicenseKey changes
   useEffect(() => {
     // Clear license key when toggle is turned off
@@ -327,13 +375,54 @@ export default function LicenseForm({
     }
   };
 
+  const handleDocumentsSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const next: LicenseDocument[] = [];
+      for (const file of Array.from(files)) {
+        if (file.size > 5 * 1024 * 1024) {
+          toast({
+            title: "File too large",
+            description: `${file.name} exceeds 5 MB.`,
+            variant: "destructive",
+          });
+          continue;
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        next.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          size: file.size,
+          type: file.type || "application/octet-stream",
+          dataUrl,
+        });
+      }
+      if (next.length === 0) return;
+      setDocuments((current) => [...current, ...next]);
+      toast({
+        title: next.length === 1 ? "Document attached" : "Documents attached",
+        description: `${next.map((d) => d.name).join(", ")} ready to save.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: "Upload failed",
+        description: err?.message || "Could not read the selected file.",
+        variant: "destructive",
+      });
+    }
+  };
+
   // Create license mutation
   const createMutation = useMutation({
     mutationFn: async (values: LicenseFormValues) => {
       const res = await apiRequest("POST", "/api/licenses", values);
       return await res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
+      const createdId = Number(data?.id ?? data?.data?.id);
+      if (Number.isFinite(createdId) && createdId > 0) {
+        saveLicenseDocuments(createdId, documents);
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/licenses"] });
       toast({
         title: "License created",
@@ -361,6 +450,7 @@ export default function LicenseForm({
       return await res.json();
     },
     onSuccess: () => {
+      if (license?.id) saveLicenseDocuments(license.id, documents);
       queryClient.invalidateQueries({ queryKey: ["/api/licenses"] });
       toast({
         title: "License updated",
@@ -926,6 +1016,70 @@ export default function LicenseForm({
                             </FormItem>
                           )}
                         />
+
+                        {/* Upload Documents (optional) — compact label */}
+                        <div className={fieldItemClass}>
+                          <div className="flex h-6 items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#0F172A]">
+                              Upload Documents
+                            </span>
+                            <OptionalMark className="text-[11px]" />
+                          </div>
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,application/pdf,image/jpeg,image/png"
+                            className="hidden"
+                            onChange={(event) => {
+                              void handleDocumentsSelected(event.target.files);
+                              event.target.value = "";
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className={cn(
+                              formFieldBoxClass,
+                              "flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFC] px-3 text-xs text-[#64748B] transition-colors hover:border-[#93C5FD] hover:bg-[#F8FBFF]",
+                            )}
+                          >
+                            <CloudUpload className="h-4 w-4 text-[#2563EB]" strokeWidth={1.7} />
+                            <span>
+                              Drag &amp; drop or{" "}
+                              <span className="font-semibold text-[#2563EB]">click to upload</span>
+                            </span>
+                          </button>
+                          {documents.length > 0 ? (
+                            <ul className="space-y-1.5">
+                              {documents.map((doc) => (
+                                <li
+                                  key={doc.id}
+                                  className="flex items-center justify-between gap-2 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5"
+                                >
+                                  <span className="min-w-0 truncate text-xs font-medium text-[#334155]">
+                                    {doc.name}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-[#94A3B8]">
+                                    {formatFileSize(doc.size)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDocuments((current) =>
+                                        current.filter((item) => item.id !== doc.id),
+                                      )
+                                    }
+                                    className="shrink-0 rounded p-0.5 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626]"
+                                    aria-label={`Remove ${doc.name}`}
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
 
                       {form.watch("renewalCycle") === "custom" ? (
                         <div className="space-y-4 rounded-xl border border-[#E0E7FF] bg-[#F8FAFF] p-4 sm:col-span-2 lg:col-span-4">

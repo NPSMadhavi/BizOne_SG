@@ -351,7 +351,7 @@ export default function DebitNoteList() {
                       "cursor-pointer border-b border-[#E8EDF5] hover:bg-[#F8FAFC]",
                       note.status === "void" ? "opacity-60" : "",
                     )}
-                    onClick={() => setLocation(`/debit-notes/${note.id}/edit`)}
+                    onClick={() => setLocation(`/debit-notes/${note.id}`)}
                   >
                     <BulkSelectCell
                       checked={bulk.selectedIds.has(note.id)}

@@ -115,13 +115,20 @@ export async function postAssetDisposalJE(params: {
   disposalType: string;
   saleAmount: number;
   remarks?: string;
+  /** When editing a disposal, reverse/repost even if a prior disposal JE still exists. */
+  forceNew?: boolean;
 }): Promise<{ journalEntryId: number; books: ReturnType<typeof calcAssetBooksAsOf>; gainLoss: number }> {
-  const { companyId, userId, asset, assetId, disposalDate, disposalType, saleAmount, remarks } = params;
+  const { companyId, userId, asset, assetId, disposalDate, disposalType, saleAmount, remarks, forceNew } = params;
 
   await ensureAccountsSeeded(companyId);
 
   const existing = await findExistingDisposalJE(companyId, assetId);
-  if (existing) {
+  if (existing && forceNew) {
+    await db
+      .update(journalEntriesTable)
+      .set({ status: "reversed" })
+      .where(eq(journalEntriesTable.id, existing.id));
+  } else if (existing) {
     const books = calcAssetBooksAsOf(asset, disposalDate);
     return {
       journalEntryId: existing.id,

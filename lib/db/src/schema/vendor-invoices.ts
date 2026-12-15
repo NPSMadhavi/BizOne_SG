@@ -15,6 +15,7 @@ export const vendorInvoicesTable = pgTable("vendor_invoices", {
   vendorName: text("vendor_name").notNull(),
   poIds: jsonb("po_ids").notNull().default([]),
   poNumbers: text("po_numbers"),
+  customerPoRef: text("customer_po_ref"),
   currency: text("currency").notNull().default("SGD"),
   totalAmount: decimal("total_amount", { precision: 15, scale: 2 }).notNull().default("0"),
   paidAmount: decimal("paid_amount", { precision: 15, scale: 2 }).notNull().default("0"),

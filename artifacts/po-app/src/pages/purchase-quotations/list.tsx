@@ -98,7 +98,7 @@ export default function PurchaseQuotationList() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: getListPurchaseQuotationsQueryKey() });
-      toast({ title: "Purchase quotation confirmed." });
+      toast({ title: manpowerScope ? "Vendor quotation confirmed." : "Purchase quotation confirmed." });
     },
     onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -181,14 +181,14 @@ export default function PurchaseQuotationList() {
   return (
     <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <ManagementPageHeader
-        title="Purchase Quotations"
+        title={manpowerScope ? "Vendor Quotations" : "Purchase Quotations"}
         action={
           <Link href={href("/purchase-quotations/new")}>
             <Button
               className="h-10 rounded-xl border-0 px-4 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] hover:opacity-95"
               style={createButtonStyle}
             >
-              <Plus className="mr-2 h-4 w-4" /> Create Purchase Quotation
+              <Plus className="mr-2 h-4 w-4" /> {manpowerScope ? "Create Vendor Quotation" : "Create Purchase Quotation"}
             </Button>
           </Link>
         }
@@ -220,7 +220,7 @@ export default function PurchaseQuotationList() {
         )}
         {filterMode !== "all" && (
           <span className="ml-1 text-xs text-[#64748B]">
-            {filteredByDate.length} purchase quotation{filteredByDate.length !== 1 ? "s" : ""}
+            {filteredByDate.length} {manpowerScope ? "vendor quotation" : "purchase quotation"}{filteredByDate.length !== 1 ? "s" : ""}
             {filterMode !== "custom" ? ` in ${filterMode.toUpperCase()} ${filterYear}` : ""}
           </span>
         )}
@@ -245,8 +245,8 @@ export default function PurchaseQuotationList() {
           </div>
         ) : filtered.length === 0 ? (
           <ManagementEmptyState
-            title="No purchase quotations found."
-            description={searchTerm ? "Try adjusting your search." : "Create your first purchase quotation to get started."}
+            title={manpowerScope ? "No vendor quotations found." : "No purchase quotations found."}
+            description={searchTerm ? "Try adjusting your search." : (manpowerScope ? "Create your first vendor quotation to get started." : "Create your first purchase quotation to get started.")}
             action={searchTerm ? <Button variant="link" onClick={() => setSearchTerm("")}>Clear search</Button> : undefined}
           />
         ) : (
@@ -259,7 +259,7 @@ export default function PurchaseQuotationList() {
                     someSelected={someSelected}
                     disabled={sendable.length === 0}
                     onToggle={(checked) => bulk.toggleSelectAll(filtered, checked)}
-                    label="Select all purchase quotations"
+                    label={manpowerScope ? "Select all vendor quotations" : "Select all purchase quotations"}
                   />
                   <th className={thClass()}>PQ Number</th>
                   <th className={thClass()}>Date</th>
@@ -340,7 +340,7 @@ export default function PurchaseQuotationList() {
         partyName={bulk.partyFilter !== "all" ? bulk.partyFilter : (bulk.selectedDocs[0]?.vendorName || "vendor")}
         contactName={bulk.selectedDocs.find((d) => d.vendorContact)?.vendorContact || "Sir/Madam"}
         email={bulk.selectedDocs.find((d) => (d as any).vendorContactEmail)?.vendorContactEmail || ""}
-        docLabel="Purchase Quotations"
+        docLabel={manpowerScope ? "Vendor Quotations" : "Purchase Quotations"}
         numbers={bulk.selectedDocs.map((d) => d.pqNumber)}
         generateAttachments={async () => {
           const attachments: { filename: string; content: string }[] = [];

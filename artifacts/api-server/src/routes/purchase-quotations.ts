@@ -21,6 +21,9 @@ const router: IRouter = Router();
 async function ensureManpowerDetails(): Promise<void> {
   try {
     await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+    await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS supplier_quote_ref text`);
+    await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS valid_until text`);
+    await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS customer_id integer`);
   } catch (error: any) {
     if (error?.code === "42P01") return;
     throw error;
@@ -124,18 +127,97 @@ function calculate(body: any) {
   return { subtotal, discountAmount, tax, totalAmount: taxable + tax };
 }
 
+/** Singapore calendar date as YYYY-MM-DD (matches app UI dates). */
+function todaySg(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Singapore" });
+}
+
+/** Parse stored validity to YYYY-MM-DD for comparison. */
+function normalizeValidityDate(raw: unknown): string | null {
+  const v = String(raw || "").trim();
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return null;
+}
+
+function isValidityExpired(validUntil: unknown, today = todaySg()): boolean {
+  const vu = normalizeValidityDate(validUntil);
+  return Boolean(vu && vu < today);
+}
+
+/**
+ * Cancel purchase quotations whose Quotation Validity Date has passed.
+ * Uses raw SQL so tenant DBs still expire even if Drizzle mapping is stale.
+ */
+async function expireOverduePurchaseQuotations(companyId?: number | null) {
+  try {
+    await pool.query(`ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS valid_until text`);
+  } catch {
+    /* table may not exist yet on brand-new tenants */
+  }
+  const today = todaySg();
+  const params: unknown[] = [today];
+  let companySql = "";
+  if (companyId) {
+    params.push(companyId);
+    companySql = ` AND company_id = $2`;
+  }
+  try {
+    await pool.query(
+      `
+      UPDATE purchase_quotations
+      SET status = 'cancelled'
+      WHERE COALESCE(is_deleted, 0) = 0
+        AND status IS DISTINCT FROM 'cancelled'
+        AND status IS DISTINCT FROM 'converted_to_po'
+        AND valid_until IS NOT NULL
+        AND btrim(valid_until::text) <> ''
+        AND (
+          CASE
+            WHEN valid_until::text ~ '^\\d{4}-\\d{2}-\\d{2}'
+              THEN left(valid_until::text, 10)::date
+            WHEN valid_until::text ~ '^\\d{2}/\\d{2}/\\d{4}$'
+              THEN to_date(valid_until::text, 'DD/MM/YYYY')
+            ELSE NULL
+          END
+        ) < $1::date
+        ${companySql}
+      `,
+      params,
+    );
+  } catch (err) {
+    console.error("[purchase-quotations] expireOverduePurchaseQuotations failed:", err);
+  }
+}
+
+/** Apply expired status on a loaded row (response safety net if UPDATE lagged). */
+function applyExpiryToDoc<T extends { status?: string; validUntil?: unknown }>(doc: T): T {
+  if (!doc) return doc;
+  if (doc.status === "converted_to_po" || doc.status === "cancelled") return doc;
+  if (isValidityExpired(doc.validUntil)) {
+    return { ...doc, status: "cancelled" };
+  }
+  return doc;
+}
+
 router.get("/purchase-quotations/stats", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const companyId = req.session.companyId;
   try {
+    await ensureManpowerDetails();
+    await expireOverduePurchaseQuotations(companyId);
     const all = await withDocumentSchemaRetry(() =>
       companyId
         ? db.select().from(purchaseQuotationsTable).where(and(eq(purchaseQuotationsTable.companyId, companyId), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`))
         : db.select().from(purchaseQuotationsTable).where(sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`),
     );
-    const visible = all.filter((doc) =>
-      canSee(doc, req.session.userId!, req.session.isAdmin ?? false, req.session.userRole === "external"),
-    );
+    const visible = all
+      .filter((doc) =>
+        canSee(doc, req.session.userId!, req.session.isAdmin ?? false, req.session.userRole === "external"),
+      )
+      .map((doc) => applyExpiryToDoc(doc));
     res.json({
       total: visible.length,
       confirmed: visible.filter((doc) => doc.status === "confirmed").length,
@@ -153,6 +235,7 @@ router.get("/purchase-quotations", async (req, res): Promise<void> => {
   await ensureManpowerDetails();
   const companyId = req.session.companyId;
   try {
+    await expireOverduePurchaseQuotations(companyId);
     const docs = await withDocumentSchemaRetry(() =>
       companyId
         ? db
@@ -164,7 +247,7 @@ router.get("/purchase-quotations", async (req, res): Promise<void> => {
     );
     const visible = docs
       .filter((doc) => canSee(doc, req.session.userId!, req.session.isAdmin ?? false, req.session.userRole === "external"))
-      .map(parseDoc);
+      .map((doc) => applyExpiryToDoc(parseDoc(doc)));
     res.json(await withUsernames(visible));
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load purchase quotations" });
@@ -174,8 +257,8 @@ router.get("/purchase-quotations", async (req, res): Promise<void> => {
 router.post("/purchase-quotations", async (req, res): Promise<void> => {
   if (!requireAuth(req, res) || !requireCompany(req, res)) return;
   await ensureManpowerDetails();
-  const { vendorName, vendorAddress, vendorContact, vendorContactEmail, deliveryAddress, issueDate,
-    deliveryDate, paymentTerms, notes, items, currency, isPrivate, status } = req.body;
+  const { vendorName, vendorAddress, vendorContact, vendorContactEmail, deliveryAddress, supplierQuoteRef, customerId, issueDate,
+    validUntil, deliveryDate, paymentTerms, notes, items, currency, isPrivate, status } = req.body;
   if (!vendorName || !Array.isArray(items)) {
     res.status(400).json({ error: "vendorName and items are required" });
     return;
@@ -186,6 +269,11 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
     const totals = calculate(req.body);
     const pqNumber = await nextDocNumber("pq", req.session.companyId!);
     const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.purchaseQuotation);
+    const today = todaySg();
+    let createdStatus = status || "draft";
+    if (isValidityExpired(validUntil, today) && createdStatus !== "converted_to_po") {
+      createdStatus = "cancelled";
+    }
     const [doc] = await withDocumentSchemaRetry(() =>
       db.insert(purchaseQuotationsTable).values({
         pqNumber,
@@ -195,7 +283,10 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
         vendorContact,
         vendorContactEmail,
         deliveryAddress,
-        issueDate: issueDate || new Date().toISOString().slice(0, 10),
+        supplierQuoteRef: supplierQuoteRef || null,
+        customerId: customerId != null && customerId !== "" ? Number(customerId) : null,
+        issueDate: issueDate || today,
+        validUntil: normalizeValidityDate(validUntil) || validUntil || null,
         deliveryDate,
         paymentTerms,
         notes,
@@ -206,7 +297,7 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
         discountAmount: totals.discountAmount.toFixed(2),
         tax: totals.tax.toFixed(2),
         totalAmount: totals.totalAmount.toFixed(2),
-        status: status || "draft",
+        status: createdStatus,
         manpowerDetails: req.body.manpowerDetails && typeof req.body.manpowerDetails === "object" ? req.body.manpowerDetails : null,
         ...attachment,
         createdBy: req.session.userId!,
@@ -214,7 +305,7 @@ router.post("/purchase-quotations", async (req, res): Promise<void> => {
     );
     await upsertVendor(req.session.companyId!, vendorName, vendorAddress, vendorContact, vendorContactEmail).catch(() => undefined);
     logAudit({ req, action: "create", entityType: "purchase_quotation", entityId: doc.id, entityLabel: doc.pqNumber });
-    res.status(201).json(parseDoc(doc));
+    res.status(201).json(applyExpiryToDoc(parseDoc(doc)));
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create purchase quotation" });
   }
@@ -243,8 +334,14 @@ router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: "Invalid ID" });
     return;
   }
+  const [existing] = await db.select().from(purchaseQuotationsTable).where(and(eq(purchaseQuotationsTable.id, id), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`));
+  if (!existing || (req.session.companyId && existing.companyId !== req.session.companyId)) {
+    res.status(404).json({ error: "Purchase quotation not found" });
+    return;
+  }
+  await expireOverduePurchaseQuotations(existing.companyId);
   const [doc] = await db.select().from(purchaseQuotationsTable).where(and(eq(purchaseQuotationsTable.id, id), sql`COALESCE(${purchaseQuotationsTable.isDeleted}, 0) = 0`));
-  if (!doc || (req.session.companyId && doc.companyId !== req.session.companyId)) {
+  if (!doc) {
     res.status(404).json({ error: "Purchase quotation not found" });
     return;
   }
@@ -252,7 +349,7 @@ router.get("/purchase-quotations/:id", async (req, res): Promise<void> => {
     res.status(403).json({ error: "Access denied" });
     return;
   }
-  res.json(parseDoc(doc));
+  res.json(applyExpiryToDoc(parseDoc(doc)));
 });
 
 router.put("/purchase-quotations/:id", async (req, res): Promise<void> => {
@@ -278,7 +375,10 @@ router.put("/purchase-quotations/:id", async (req, res): Promise<void> => {
     vendorContact: req.body.vendorContact,
     vendorContactEmail: req.body.vendorContactEmail,
     deliveryAddress: req.body.deliveryAddress,
+    supplierQuoteRef: req.body.supplierQuoteRef || null,
+    customerId: req.body.customerId != null && req.body.customerId !== "" ? Number(req.body.customerId) : null,
     issueDate: req.body.issueDate,
+    validUntil: req.body.validUntil || null,
     deliveryDate: req.body.deliveryDate,
     paymentTerms: req.body.paymentTerms,
     notes: req.body.notes,
@@ -290,16 +390,30 @@ router.put("/purchase-quotations/:id", async (req, res): Promise<void> => {
   };
   if (req.body.currency !== undefined) data.currency = req.body.currency;
   if (req.body.isPrivate !== undefined) data.isPrivate = req.body.isPrivate === true;
-  if (req.body.status) data.status = req.body.status;
   data.manpowerDetails = req.body.manpowerDetails !== undefined
     ? (req.body.manpowerDetails && typeof req.body.manpowerDetails === "object" ? req.body.manpowerDetails : null)
     : existing.manpowerDetails ?? null;
+
+  const today = todaySg();
+  const vu = req.body.validUntil || null;
+  const vuNorm = normalizeValidityDate(vu);
+  if (existing.status === "converted_to_po") {
+    data.status = "converted_to_po";
+  } else if (isValidityExpired(vu, today)) {
+    data.status = "cancelled";
+  } else if (vuNorm && vuNorm >= today && existing.status === "cancelled") {
+    data.status = "confirmed";
+  } else if (req.body.status) {
+    data.status = req.body.status;
+  }
+  data.validUntil = vuNorm || vu || null;
+
   Object.assign(data, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.purchaseQuotation, existing.attachmentPath));
   const [updated] = await db.update(purchaseQuotationsTable).set(data)
     .where(eq(purchaseQuotationsTable.id, id)).returning();
   await upsertVendor(req.session.companyId!, data.vendorName, data.vendorAddress, data.vendorContact, data.vendorContactEmail);
   logAudit({ req, action: data.status ? `status:${data.status}` : "update", entityType: "purchase_quotation", entityId: id, entityLabel: updated.pqNumber });
-  res.json(parseDoc(updated));
+  res.json(applyExpiryToDoc(parseDoc(updated)));
 });
 
 router.post("/purchase-quotations/:id/mark-sent", async (req, res): Promise<void> => {

@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useCallback, useEffect } from "react";
 import { useLocation, useParams } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -522,7 +523,7 @@ export default function ExpenseEdit() {
                 <Textarea rows={3} {...register("notes")} />
               </div>
               <div className="space-y-1.5">
-                <Label>Replace Receipt (optional)</Label>
+                <Label>Replace Receipt <OptionalMark /></Label>
                 <label className="flex h-[88px] items-center gap-2 border-2 border-dashed rounded-lg p-4 cursor-pointer hover:bg-muted/30 transition-colors">
                   <Upload className="h-4 w-4 text-muted-foreground shrink-0" />
                   <span className="text-sm text-muted-foreground">{receiptFileName ?? "Click to upload new receipt (PDF, PNG, JPG)"}</span>

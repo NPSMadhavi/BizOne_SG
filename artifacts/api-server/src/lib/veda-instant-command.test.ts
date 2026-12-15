@@ -65,7 +65,7 @@ assert.equal(instantReply(parse("edit INV13")!, "INV13"), "Opening INV13 for edi
 assert.equal(instantReply({ kind: "back" }), "Going back.");
 
 // Tabs on screen (Settings): "open ai assistant" is the AI Assistant tab, never Veda herself.
-const settingsTabs = ["Running Numbers", "Email", "Companies", "Documents", "Profile", "Account", "Maintenance", "AI Assistant", "Letters"];
+const settingsTabs = ["Running Numbers", "Email", "Companies", "Documents", "Profile", "Account", "Maintenance", "AI Assistant", "Letters", "CPF %"];
 const onSettings = (t: string) => parseInstantCommand(t, [...pages, { path: "/settings/ai-assistant", label: "AI Assistant" }], ["Nova"], settingsTabs);
 assert.deepEqual(onSettings("open ai assistant"), { kind: "tab", label: "AI Assistant" });
 assert.deepEqual(onSettings("Veda, go to the email tab"), { kind: "tab", label: "Email" });

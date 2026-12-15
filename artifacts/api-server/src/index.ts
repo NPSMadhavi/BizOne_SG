@@ -16,6 +16,7 @@ import {
 } from "./lib/startup-backfill.js";
 import { startBackupScheduler } from "./lib/accounting-backup.js";
 import { logGatewayStatus } from "./lib/veda-gateway.js";
+import { logAgentEngineStatus } from "./lib/agent-engine-client.js";
 import { ensureUploadDirectories } from "./lib/ensure-uploads.js";
 import { pool } from "@workspace/db";
 
@@ -264,6 +265,7 @@ if (isMigrateOnly()) {
         );
         startBackupScheduler();
         void logGatewayStatus(logger);
+        void logAgentEngineStatus(logger);
       });
     })
     .catch((err) => {

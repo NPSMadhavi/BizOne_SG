@@ -4,6 +4,7 @@ import { eq, desc, inArray, ilike, and, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { softDeleteById } from "../lib/soft-delete.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
 
 declare module "express-session" {
   interface SessionData {
@@ -107,6 +108,7 @@ router.post("/delivery-orders", async (req, res): Promise<void> => {
   if (!customerName || !items) { res.status(400).json({ error: "customerName and items are required" }); return; }
 
   const doNumber = await nextDocNumber("do", companyId);
+  const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.deliveryOrder);
 
   const [doc] = await db.insert(deliveryOrdersTable).values({
     doNumber, companyId: req.session.companyId!, customerName, customerAddress, customerContact,
@@ -116,6 +118,7 @@ router.post("/delivery-orders", async (req, res): Promise<void> => {
     customerNote: customerNote || null,
     isPrivate: isPrivate === true,
     status: status || "draft", createdBy: req.session.userId!,
+    ...attachment,
   }).returning();
   await upsertCustomerByName(companyId, customerName, customerAddress, customerContact);
   logAudit({ req, action: "create", entityType: "delivery_order", entityId: doc.id, entityLabel: doc.doNumber });
@@ -143,6 +146,15 @@ router.get("/delivery-orders/:id", async (req, res): Promise<void> => {
   res.json(parseDoc(doc));
 });
 
+router.get("/delivery-orders/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(deliveryOrdersTable).where(and(eq(deliveryOrdersTable.id, id), sql`COALESCE(${deliveryOrdersTable.isDeleted}, 0) = 0`));
+  if (!doc) { res.status(404).json({ error: "Delivery order not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.deliveryOrder, doc.attachmentName);
+});
+
 router.put("/delivery-orders/:id", async (req, res): Promise<void> => {
   if (!requireAuth(req, res)) return;
   const id = parseInt(req.params.id);
@@ -159,6 +171,7 @@ router.put("/delivery-orders/:id", async (req, res): Promise<void> => {
 
   const [existing] = await db.select().from(deliveryOrdersTable).where(eq(deliveryOrdersTable.id, id));
   if (!existing) { res.status(404).json({ error: "Delivery order not found" }); return; }
+  Object.assign(updateData, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.deliveryOrder, existing.attachmentPath));
 
   const [updated] = await db.update(deliveryOrdersTable).set(updateData).where(eq(deliveryOrdersTable.id, id)).returning();
   if (!updated) { res.status(404).json({ error: "Delivery order not found" }); return; }

@@ -29,6 +29,8 @@ import {
   getLastCompletedPayPeriod,
   normalizePayPeriodFromDate,
   payPeriodForFinancialYear,
+  isPayPeriodEligibleForProcessing,
+  PAYROLL_CURRENT_MONTH_ERROR,
 } from "@/operations-8june/lib/payroll-batch-utils";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import {
@@ -586,6 +588,15 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
   });
 
   const onSubmit = (data: ProcessPayrollFormData) => {
+    if (!isPayPeriodEligibleForProcessing(data.payPeriodStart, data.payPeriodEnd)) {
+      toast({
+        title: "Month not ready",
+        description: PAYROLL_CURRENT_MONTH_ERROR,
+        variant: "destructive",
+      });
+      return;
+    }
+
     if (Number(data.employeeId) === ALL_EMPLOYEES_ID) {
       const status = resolveBatchPayrollStatus(
         scopedConfigs,

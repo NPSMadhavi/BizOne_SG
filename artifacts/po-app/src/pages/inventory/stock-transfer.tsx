@@ -395,9 +395,6 @@ export default function StockTransferPage() {
             </span>
           </button>
         </div>
-        <p className="text-xs text-[#6B7280]">
-          Last refreshed: <span className="font-medium text-[#111827]">{refreshedLabel}</span>
-        </p>
       </div>
 
       <div className="space-y-6">
@@ -405,7 +402,6 @@ export default function StockTransferPage() {
         {(activeView === "all" || activeView === "transfers") && (
           <InventorySectionCard
             title="Stock Transfers"
-            subtitle="Records of all inventory transfers between warehouses."
           >
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
               <Select value={transferWarehouseFilter} onValueChange={setTransferWarehouseFilter}>
@@ -425,7 +421,7 @@ export default function StockTransferPage() {
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
                 <Input
                   className={cn("pl-10", inventoryFieldClass)}
-                  placeholder="Search transfer #, warehouse, item, or remarks..."
+                  placeholder="Search"
                   value={transferSearch}
                   onChange={(e) => setTransferSearch(e.target.value)}
                 />
@@ -524,7 +520,6 @@ export default function StockTransferPage() {
         {(activeView === "all" || activeView === "inventory") && (
           <InventorySectionCard
             title="Item Inventory"
-            subtitle="Per-warehouse qty from warehouse_stock (updated when Tax Invoice or Transfer is saved)."
           >
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
               <Select value={warehouseFilter} onValueChange={setWarehouseFilter}>
@@ -611,15 +606,30 @@ export default function StockTransferPage() {
 
       {/* Popup Modal / Dialog for Create Stock Transfer */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-[#132d52] flex items-center gap-2">
-              <ArrowLeftRight className="h-5 w-5 text-[#1265d8]" />
-              Create Stock Transfer
-            </DialogTitle>
-          </DialogHeader>
+        <DialogContent className="flex flex-col overflow-hidden rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] sm:max-w-[540px] [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]">
+          <div className="relative shrink-0 overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-3.5 pt-4">
+            <div
+              className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+              aria-hidden
+            />
+            <DialogHeader className="relative space-y-0 text-left">
+              <div className="flex items-start gap-3 pr-10">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                  <ArrowLeftRight className="h-5 w-5" strokeWidth={2.1} />
+                </span>
+                <div className="min-w-0 pt-0.5">
+                  <DialogTitle className="text-[21px] font-bold tracking-tight text-[#0F172A]">
+                    Create Stock Transfer
+                  </DialogTitle>
+                  <p className="mt-1 text-[14px] text-[#64748B]">
+                    Transfer stock items between warehouses
+                  </p>
+                </div>
+              </div>
+            </DialogHeader>
+          </div>
 
-          <div className="space-y-4 py-2 text-xs">
+          <div className="space-y-3 px-6 py-4 text-xs">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Transfer Date</Label>
               <Input
@@ -746,21 +756,27 @@ export default function StockTransferPage() {
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setDialogOpen(false)} disabled={saving}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                className={cn("gap-2", inventoryCreateButtonClass)}
-                style={inventoryCreateButtonStyle}
-                onClick={() => void handleTransfer()}
-                disabled={saving}
-              >
-                <Send className="h-3.5 w-3.5" />
-                {saving ? "Transferring…" : "Save"}
-              </Button>
-            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-row items-center justify-end gap-3 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDialogOpen(false)}
+              disabled={saving}
+              className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[15px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleTransfer()}
+              disabled={saving}
+              className={cn("h-10 rounded-xl px-6 text-[15px] font-semibold", inventoryCreateButtonClass)}
+              style={inventoryCreateButtonStyle}
+            >
+              {saving ? "Transferring…" : "Save"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

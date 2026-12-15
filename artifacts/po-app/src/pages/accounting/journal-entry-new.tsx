@@ -1,4 +1,5 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, type ReactNode } from "react";
+import { OptionalMark } from "@/components/optional-mark";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -293,15 +294,24 @@ export default function JournalEntryNew() {
           <table className="w-full min-w-[720px] border-collapse">
             <thead>
               <tr className="border-0">
-                {[
+                {(
+                  [
                   { label: "Account", align: "left" as const },
-                  { label: "Note (optional)", align: "left" as const },
+                  {
+                    label: (
+                      <>
+                        Note <OptionalMark className="text-xs" />
+                      </>
+                    ),
+                    align: "left" as const,
+                  },
                   { label: "Debit (SGD)", align: "right" as const },
                   { label: "Credit (SGD)", align: "right" as const },
                   { label: "", align: "right" as const },
-                ].map((col, index, arr) => (
+                ] as { label: ReactNode; align: "left" | "right" }[]
+                ).map((col, index, arr) => (
                   <th
-                    key={`${col.label}-${index}`}
+                    key={index}
                     className={acctThClass({
                       align: col.align,
                       first: index === 0,

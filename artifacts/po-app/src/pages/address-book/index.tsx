@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -285,7 +286,7 @@ export default function AddressBookPage() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label>Display Name (optional)</Label>
+              <Label>Display Name <OptionalMark /></Label>
               <Input value={addName} onChange={(e) => setAddName(e.target.value)} placeholder="John Smith" />
             </div>
             <div className="space-y-1.5">
@@ -332,7 +333,7 @@ export default function AddressBookPage() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label>Display Name (optional)</Label>
+              <Label>Display Name <OptionalMark /></Label>
               <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="John Smith" />
             </div>
             <div className="space-y-1.5">

@@ -14,7 +14,10 @@ export interface CreatePurchaseQuotationBody {
   vendorContact?: string;
   vendorContactEmail?: string;
   deliveryAddress?: string;
+  supplierQuoteRef?: string;
+  customerId?: number | null;
   issueDate?: string;
+  validUntil?: string;
   deliveryDate?: string;
   paymentTerms?: string;
   notes?: string;

@@ -1,3 +1,5 @@
+import { OptionalMark } from "@/components/optional-mark";
+import { FormAmountInput, FormQtyInput } from "@/components/form-qty-input";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useForm, useFieldArray, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,7 +11,7 @@ import { invalidateDocumentList } from "@/lib/invalidate-document-lists";
 import { ContactAutocomplete } from "@/components/contact-autocomplete";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
-import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
+import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
@@ -106,6 +108,12 @@ export default function VendorProformaInvoiceEdit() {
       return res.json();
     },
     enabled: !!id,
+  });
+
+  const attachment = useVoucherAttachment({
+    storedPath: (doc as any)?.attachmentPath,
+    storedName: (doc as any)?.attachmentName,
+    viewHref: id ? `/api/vendor-proforma-invoices/${id}/attachment` : undefined,
   });
 
   const { data: docSettings } = useGetSettings({ query: { queryKey: getGetSettingsQueryKey() } });
@@ -297,6 +305,7 @@ export default function VendorProformaInvoiceEdit() {
       status: newStatus,
       deliveryAddress: cleanAddress || null,
       items: itemsWithAmount,
+      ...attachment.payload,
     } as any, {
       onSuccess: async (data) => {
         if (data?.status) form.setValue("status", data.status as any);
@@ -437,7 +446,7 @@ export default function VendorProformaInvoiceEdit() {
                   }
                   return (
                     <FormItem>
-                      <FormLabel>Ship To Address <span className="text-muted-foreground text-xs font-normal">(optional)</span></FormLabel>
+                      <FormLabel>Ship To Address <OptionalMark className="text-xs" /></FormLabel>
                       <div className="space-y-2">
                         {addrs.map((addr, idx) => (
                           <div key={idx} className="relative group">
@@ -506,6 +515,19 @@ export default function VendorProformaInvoiceEdit() {
                   <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">Payment Terms</FormLabel>
                     <FormControl><PaymentTermsSelect value={field.value} onChange={field.onChange} /></FormControl><FormMessage /></FormItem>
                 )} />
+                <FormField control={form.control} name="pqRefNo" render={({ field }) => (
+                  <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">PO Ref No</FormLabel>
+                    <FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
+                )} />
+                </div>
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                  <FormItem className="min-w-0">
+                    <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                    <FormControl><DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} /></FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
                 <FormField control={form.control} name="isPrivate" render={({ field }) => (
                   <FormItem className="min-w-0">
                     <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
@@ -515,17 +537,6 @@ export default function VendorProformaInvoiceEdit() {
                       <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
                     </div>
                   </FormItem>
-                )} />
-                <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                  <FormItem className="min-w-0">
-                    <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
-                    <FormControl><DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} /></FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-                <FormField control={form.control} name="pqRefNo" render={({ field }) => (
-                  <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">PQ Ref No.</FormLabel>
-                    <FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
                 )} />
                 <FormField control={form.control} name="status" render={({ field }) => (
                   <FormItem className="min-w-0"><FormLabel className="text-base font-semibold text-[#334155]">Status</FormLabel>
@@ -552,7 +563,7 @@ export default function VendorProformaInvoiceEdit() {
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/30 hover:bg-primary/5" onClick={() => setImportExcelOpen(true)}>
-                    <FileInput className="h-3 w-3" /> Import from Excel / PDF
+                    <FileInput className="h-3 w-3" /> Import from PDF / Excel
                   </Button>
                 </div>
                 <div className="flex items-center gap-4 flex-wrap">
@@ -670,7 +681,7 @@ export default function VendorProformaInvoiceEdit() {
                             <FormItem><FormControl><ItemImageField value={field.value} onChange={field.onChange} /></FormControl></FormItem>
                           )} /></div></td>
                           <td className="px-2 py-2"><FormField control={form.control} name={`items.${index}.qty`} render={({ field }) => (
-                            <FormItem><FormControl><Input inputMode="numeric" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" {...field} /></FormControl></FormItem>
+                            <FormItem><FormControl><FormQtyInput value={field.value} onChange={(v) => field.onChange(v)} /></FormControl></FormItem>
                           )} /></td>
                           <td className="px-2 py-2"><FormField control={form.control} name={`items.${index}.uom`} render={({ field }) => (
                             <FormItem><FormControl>
@@ -697,7 +708,7 @@ export default function VendorProformaInvoiceEdit() {
                             </FormControl></FormItem>
                           )} /></td>
                           <td className="px-2 py-2"><FormField control={form.control} name={`items.${index}.unitPrice`} render={({ field }) => (
-                            <FormItem><FormControl><Input inputMode="decimal" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" placeholder="0.00" {...field} /></FormControl></FormItem>
+                            <FormItem><FormControl><FormAmountInput value={field.value} onChange={(v) => field.onChange(v)} /></FormControl></FormItem>
                           )} /></td>
                           <td className="px-2 py-2"><FormField control={form.control} name={`items.${index}.discount`} render={({ field }) => (
                             <FormItem><FormControl><Input inputMode="decimal" className="h-8 text-sm text-right border-0 bg-transparent focus:bg-background" placeholder="0" {...field} onChange={e => field.onChange(parseFloat(e.target.value) || 0)} value={field.value || ""} /></FormControl></FormItem>
@@ -777,20 +788,31 @@ export default function VendorProformaInvoiceEdit() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              
-              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
-            </CardContent>
-          </Card>
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-stretch">
+            <Card className="min-w-0 flex-1">
+              <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+              <CardContent>
+                <FormField control={form.control} name="notes" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Internal Notes</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        value={field.value ?? ""}
+                        onChange={field.onChange}
+                        placeholder=""
+                        className="min-h-[140px] resize-y bg-white"
+                        rows={5}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+              </CardContent>
+            </Card>
+            <div className="w-full max-w-xl shrink-0 lg:self-stretch [&>div]:h-full [&>div]:max-w-none">
+              {attachment.node}
+            </div>
+          </div>
 
           <FormStickyActions className="justify-between">
             <div>

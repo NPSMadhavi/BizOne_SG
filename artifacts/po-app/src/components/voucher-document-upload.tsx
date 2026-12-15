@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useRef, useState } from "react";
 import { CloudUpload, FileText } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -59,11 +60,11 @@ export function useVoucherAttachment(options?: {
 
   const node = (
     <div className="w-full max-w-xl rounded-xl border border-[#E8EEF5] bg-white p-4 shadow-[0_2px_10px_rgba(15,23,42,0.04)] md:p-5">
-      <div className="mb-3 flex items-start gap-3">
-        <FileText className="mt-0.5 h-5 w-5 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
+      <div className="mb-2 flex items-center gap-2.5">
+        <FileText className="h-5 w-5 shrink-0 text-[#2563EB]" strokeWidth={1.9} />
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-[#0F172A]">
-            Upload Documents <span className="font-normal text-[#64748B]">(optional)</span>
+          <div className="text-sm font-medium leading-5 text-[#0F172A]">
+            Upload Documents <OptionalMark />
           </div>
           <p className="mt-0.5 text-xs leading-relaxed text-[#64748B]">
             Attach a supporting PDF or image for this document.

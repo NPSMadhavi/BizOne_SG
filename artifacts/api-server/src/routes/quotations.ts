@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, pool, quotationsTable, invoicesTable, proformaInvoicesTable, vendorInvoicesTable, usersTable, customersTable, deliveryOrdersTable } from "@workspace/db";
-import { eq, desc, inArray, ilike, and, lt, isNotNull, notInArray, sql } from "drizzle-orm";
+import { eq, desc, inArray, ilike, and, sql } from "drizzle-orm";
 import { nextDocNumber } from "../lib/running-numbers.js";
 import { logAudit } from "../lib/audit.js";
 import { postVendorInvoiceJE } from "../lib/vendor-invoice-auto-post.js";
@@ -19,7 +19,24 @@ const router: IRouter = Router();
 
 async function ensureManpowerDetails(): Promise<void> {
   try {
+    // Heal columns that exist in Drizzle schema but may be missing on older company DBs
     await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_po_ref text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS valid_until text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS sales_person text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS discount_amount numeric(15,2) NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_contact_email text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_address text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_date text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS terms_and_conditions text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_instructions text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_note text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS authorised_signature text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS email_sent_to text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_path text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_name text`);
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS is_deleted smallint NOT NULL DEFAULT 0`);
   } catch (error: any) {
     if (error?.code === "42P01") return;
     throw error;
@@ -63,18 +80,80 @@ function parseDoc(doc: any) {
   };
 }
 
-/** Cancel quotations whose Valid Upto date has passed (from the next calendar day). */
+/** Cancel quotations whose Valid Upto / Validity Date has passed (from the next calendar day). */
+/** Singapore calendar date as YYYY-MM-DD (matches app UI dates). */
+function todaySg(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Singapore" });
+}
+
+/** Parse stored validity to YYYY-MM-DD for comparison. */
+function normalizeValidityDate(raw: unknown): string | null {
+  const v = String(raw || "").trim();
+  if (!v) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return null;
+}
+
+function isValidityExpired(validUntil: unknown, today = todaySg()): boolean {
+  const vu = normalizeValidityDate(validUntil);
+  return Boolean(vu && vu < today);
+}
+
+/**
+ * Cancel sales quotations whose Validity Date has passed.
+ * Raw SQL + SG calendar date (same approach as purchase quotations).
+ */
 async function expireOverdueQuotations(companyId?: number | null) {
-  const today = new Date().toISOString().split("T")[0];
-  const conditions = [
-    isNotNull(quotationsTable.validUntil),
-    lt(quotationsTable.validUntil, today),
-    notInArray(quotationsTable.status, ["cancelled", "converted_to_so"]),
-  ];
-  if (companyId) conditions.push(eq(quotationsTable.companyId, companyId));
-  await db.update(quotationsTable)
-    .set({ status: "cancelled" })
-    .where(and(...conditions));
+  try {
+    await pool.query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS valid_until text`);
+  } catch {
+    /* table may not exist yet */
+  }
+  const today = todaySg();
+  const params: unknown[] = [today];
+  let companySql = "";
+  if (companyId) {
+    params.push(companyId);
+    companySql = ` AND company_id = $2`;
+  }
+  try {
+    await pool.query(
+      `
+      UPDATE quotations
+      SET status = 'cancelled'
+      WHERE COALESCE(is_deleted, 0) = 0
+        AND status IS DISTINCT FROM 'cancelled'
+        AND status IS DISTINCT FROM 'converted_to_so'
+        AND valid_until IS NOT NULL
+        AND btrim(valid_until::text) <> ''
+        AND (
+          CASE
+            WHEN valid_until::text ~ '^\\d{4}-\\d{2}-\\d{2}'
+              THEN left(valid_until::text, 10)::date
+            WHEN valid_until::text ~ '^\\d{2}/\\d{2}/\\d{4}$'
+              THEN to_date(valid_until::text, 'DD/MM/YYYY')
+            ELSE NULL
+          END
+        ) < $1::date
+        ${companySql}
+      `,
+      params,
+    );
+  } catch (err) {
+    console.error("[quotations] expireOverdueQuotations failed:", err);
+  }
+}
+
+/** Response safety net if DB UPDATE lagged. */
+function applyExpiryToDoc<T extends { status?: string; validUntil?: unknown }>(doc: T): T {
+  if (!doc) return doc;
+  if (doc.status === "converted_to_so" || doc.status === "cancelled") return doc;
+  if (isValidityExpired(doc.validUntil)) {
+    return { ...doc, status: "cancelled" };
+  }
+  return doc;
 }
 
 function visibilityFilter(docs: any[], userId: number, isAdmin: boolean, isExternal: boolean) {
@@ -106,7 +185,7 @@ router.get("/quotations/stats", async (req, res): Promise<void> => {
   const all = companyId
     ? await db.select().from(quotationsTable).where(and(eq(quotationsTable.companyId, companyId), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`))
     : await db.select().from(quotationsTable).where(sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`);
-  const visible = visibilityFilter(all, userId, isAdmin, isExternal);
+  const visible = visibilityFilter(all, userId, isAdmin, isExternal).map(applyExpiryToDoc);
   res.json({
     total: visible.length,
     confirmed: visible.filter(x => x.status === "confirmed").length,
@@ -129,7 +208,7 @@ router.get("/quotations", async (req, res): Promise<void> => {
   const docs = companyId
     ? await db.select().from(quotationsTable).where(and(eq(quotationsTable.companyId, companyId), sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`)).orderBy(desc(quotationsTable.createdAt))
     : await db.select().from(quotationsTable).where(sql`COALESCE(${quotationsTable.isDeleted}, 0) = 0`).orderBy(desc(quotationsTable.createdAt));
-  const visible = visibilityFilter(docs, userId, isAdmin, isExternal).map(parseDoc);
+  const visible = visibilityFilter(docs, userId, isAdmin, isExternal).map(parseDoc).map(applyExpiryToDoc);
   res.json(await withUsernames(visible));
 });
 
@@ -141,7 +220,7 @@ router.post("/quotations", async (req, res): Promise<void> => {
   const {
     customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, validUntil, deliveryDate, paymentTerms, salesPerson, notes, items, tax,
-    currency, discountAmount, isPrivate, status,
+    currency, discountAmount, isPrivate, status, customerPoRef, poRefNo,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
     manpowerDetails,
   } = req.body;
@@ -154,10 +233,11 @@ router.post("/quotations", async (req, res): Promise<void> => {
   const taxableAmount = subtotal - docDiscount;
   const taxAmt = typeof tax === "number" ? (taxableAmount * tax) / 100 : 0;
   const totalAmount = taxableAmount + taxAmt;
+  const poRef = String(customerPoRef ?? poRefNo ?? "").trim() || null;
 
-  const today = new Date().toISOString().split("T")[0];
+  const today = todaySg();
   let createdStatus = status || "draft";
-  if (validUntil && String(validUntil) < today && createdStatus !== "converted_to_so") {
+  if (isValidityExpired(validUntil, today) && createdStatus !== "converted_to_so") {
     createdStatus = "cancelled";
   }
 
@@ -169,8 +249,9 @@ router.post("/quotations", async (req, res): Promise<void> => {
       qtNumber, companyId: req.session.companyId!, customerName, customerAddress, customerContact,
       customerContactEmail, deliveryAddress,
       issueDate: issueDate || today,
-      validUntil: validUntil || null,
+      validUntil: normalizeValidityDate(validUntil) || validUntil || null,
       deliveryDate, paymentTerms, salesPerson: salesPerson || null, notes, items,
+      customerPoRef: poRef,
       currency: currency || "SGD",
       isPrivate: isPrivate === true,
       subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2), tax: taxAmt.toFixed(2),
@@ -184,7 +265,7 @@ router.post("/quotations", async (req, res): Promise<void> => {
       ? await db.select({ quotationTerms: customersTable.quotationTerms }).from(customersTable).where(and(eq(customersTable.companyId, companyId), ilike(customersTable.name, customerName)))
       : [];
     logAudit({ req, action: "create", entityType: "quotation", entityId: doc.id, entityLabel: doc.qtNumber });
-    res.status(201).json({ ...parseDoc(doc), customerQuotationTerms: custQt?.quotationTerms || null });
+    res.status(201).json({ ...applyExpiryToDoc(parseDoc(doc)), customerQuotationTerms: custQt?.quotationTerms || null });
   } catch (error: any) {
     console.error("Error creating quotation:", error);
     res.status(500).json({ error: error.message || "Failed to create quotation" });
@@ -234,7 +315,7 @@ router.get("/quotations/:id", async (req, res): Promise<void> => {
     customerQuotationTerms = cust?.quotationTerms || null;
   }
 
-  res.json({ ...parseDoc(doc), customerQuotationTerms });
+  res.json({ ...applyExpiryToDoc(parseDoc(doc)), customerQuotationTerms });
 });
 
 router.put("/quotations/:id", async (req, res): Promise<void> => {
@@ -249,7 +330,7 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
   const {
     customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, validUntil, deliveryDate, paymentTerms, salesPerson, notes, items, tax, status,
-    currency, discountAmount, isPrivate,
+    currency, discountAmount, isPrivate, customerPoRef, poRefNo,
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
     manpowerDetails,
   } = req.body;
@@ -260,10 +341,11 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
   const taxAmt = typeof tax === "number" ? (taxableAmount * tax) / 100 : 0;
   const totalAmount = taxableAmount + taxAmt;
 
+  const vuNorm = normalizeValidityDate(validUntil);
   const updateData: any = {
     customerName, customerAddress, customerContact, customerContactEmail,
     deliveryAddress, issueDate, deliveryDate, paymentTerms, salesPerson: salesPerson || null, notes, items,
-    validUntil: validUntil || null,
+    validUntil: vuNorm || validUntil || null,
     subtotal: subtotal.toFixed(2), discountAmount: docDiscount.toFixed(2),
     tax: taxAmt.toFixed(2), totalAmount: totalAmount.toFixed(2),
     termsAndConditions, deliveryInstructions, customerNote, authorisedSignature,
@@ -273,9 +355,12 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
   };
   if (currency !== undefined) updateData.currency = currency;
   if (isPrivate !== undefined) updateData.isPrivate = isPrivate === true;
+  if (customerPoRef !== undefined || poRefNo !== undefined) {
+    updateData.customerPoRef = String(customerPoRef ?? poRefNo ?? "").trim() || null;
+  }
 
-  const today = new Date().toISOString().split("T")[0];
-  const vu = validUntil || null;
+  const today = todaySg();
+  const vu = vuNorm || normalizeValidityDate(validUntil) || null;
 
   if (existing.status === "converted_to_so") {
     updateData.status = "converted_to_so";
@@ -297,7 +382,7 @@ router.put("/quotations/:id", async (req, res): Promise<void> => {
     ? await db.select({ quotationTerms: customersTable.quotationTerms }).from(customersTable).where(and(eq(customersTable.companyId, updated.companyId), ilike(customersTable.name, updated.customerName)))
     : [];
   logAudit({ req, action: updateData.status ? `status:${updateData.status}` : "update", entityType: "quotation", entityId: id, entityLabel: updated.qtNumber });
-  res.json({ ...parseDoc(updated), customerQuotationTerms: custQt?.quotationTerms || null });
+  res.json({ ...applyExpiryToDoc(parseDoc(updated)), customerQuotationTerms: custQt?.quotationTerms || null });
 });
 
 router.post("/quotations/:id/mark-sent", async (req, res): Promise<void> => {

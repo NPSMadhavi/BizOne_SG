@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
@@ -252,7 +253,7 @@ function BulkVendorPaymentDialog({ open, onClose, vendorName, onSuccess }: BulkV
             </div>
           )}
           <div className="space-y-1.5">
-            <Label>Notes (optional)</Label>
+            <Label>Notes <OptionalMark /></Label>
             <Input placeholder="Internal notes" value={payNotes} onChange={e => setPayNotes(e.target.value)} />
           </div>
 

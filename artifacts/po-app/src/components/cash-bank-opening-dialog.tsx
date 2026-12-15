@@ -196,21 +196,33 @@ export function CashBankOpeningDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-[#1E3A5F]">
-            <Landmark className="h-5 w-5 text-blue-600" />
-            Opening Balances &amp; Reconciliation
-          </DialogTitle>
-          <DialogDescription>
-            Enter previous year&apos;s closing balances directly into their respective Balance Sheet
-            ledgers (Cash, Bank, Fixed Assets, Debtors, Creditors, Liabilities, Capital, and
-            Retained Earnings). Total Opening Debit must equal Total Opening Credit — Retained
-            Earnings is never overwritten as a balancing plug.
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] sm:max-w-3xl [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]">
+        <div className="relative shrink-0 overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-4 pt-5">
+          <div
+            className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+            aria-hidden
+          />
+          <DialogHeader className="relative space-y-0 text-left">
+            <div className="flex items-start gap-3 pr-10">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                <Landmark className="h-5 w-5" strokeWidth={2.1} />
+              </span>
+              <div className="min-w-0 pt-0.5">
+                <DialogTitle className="text-[21px] font-bold tracking-tight text-[#0F172A]">
+                  Opening Balances &amp; Reconciliation
+                </DialogTitle>
+                <DialogDescription className="mt-1 text-[13px] text-[#64748B]">
+                  Enter previous year&apos;s closing balances directly into their respective Balance Sheet
+                  ledgers (Cash, Bank, Fixed Assets, Debtors, Creditors, Liabilities, Capital, and
+                  Retained Earnings). Total Opening Debit must equal Total Opening Credit — Retained
+                  Earnings is never overwritten as a balancing plug.
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+        </div>
 
-        <div className="space-y-3 py-1">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex items-end gap-3">
               <div className="space-y-1">
@@ -347,11 +359,21 @@ export function CashBankOpeningDialog({
           )}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+        <DialogFooter className="flex shrink-0 flex-row items-center justify-end gap-3 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-3 sm:justify-end sm:space-x-0">
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+            className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[15px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+          >
             Cancel
           </Button>
-          <Button onClick={() => void handleSave()} disabled={loading || saving || accounts.length === 0}>
+          <Button
+            onClick={() => void handleSave()}
+            disabled={loading || saving || accounts.length === 0}
+            className="h-10 rounded-xl px-6 text-[15px] font-semibold text-white hover:opacity-95"
+            style={{ background: "linear-gradient(135deg, #0D2E6E 0%, #1B64E0 100%)", boxShadow: "0 4px 14px rgba(13, 46, 110, 0.28)" }}
+          >
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
             Save Opening Balances
           </Button>

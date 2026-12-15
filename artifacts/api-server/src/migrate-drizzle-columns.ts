@@ -194,6 +194,8 @@ export const DRIZZLE_TABLE_CREATES: string[] = [
     delivery_instructions text,
     customer_note text,
     authorised_signature text,
+    attachment_path text,
+    attachment_name text,
     created_by integer NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
   )`,
@@ -237,7 +239,9 @@ export const DRIZZLE_TABLE_CREATES: string[] = [
     vendor_contact text,
     vendor_contact_email text,
     delivery_address text,
+    supplier_quote_ref text,
     issue_date text,
+    valid_until text,
     delivery_date text,
     payment_terms text,
     notes text,
@@ -542,6 +546,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS do_id integer`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS do_number text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS customer_po_ref text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS terms_and_conditions text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS delivery_instructions text`,
   `ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS customer_note text`,
@@ -586,6 +591,8 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_instructions text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS customer_note text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS authorised_signature text`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_amount numeric(15,2) NOT NULL DEFAULT 0`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS customer_contact_email text`,
   `ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_address text`,
@@ -604,6 +611,8 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_address text`,
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_date text`,
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS customer_po_ref text`,
+  `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false`,
 
   // ── delivery_orders ───────────────────────────────────────────────────────
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS so_id integer`,
@@ -615,6 +624,8 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS delivery_instructions text`,
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS customer_note text`,
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS authorised_signature text`,
+  `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE delivery_orders ADD COLUMN IF NOT EXISTS payment_terms text`,
 
   // ── credit_notes ──────────────────────────────────────────────────────────
@@ -630,7 +641,10 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS tax_rate numeric(5,2) NOT NULL DEFAULT 9`,
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS contact_person text`,
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS contact_email text`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS invoice_issue_date text`,
   `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS manpower_details jsonb`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS attachment_name text`,
 
   // ── debit_notes ───────────────────────────────────────────────────────────
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS so_id integer`,
@@ -645,6 +659,7 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS tax_rate numeric(5,2) NOT NULL DEFAULT 9`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS contact_person text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS contact_email text`,
+  `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS vendor_invoice_date text`,
 
   // ── proforma_invoices ─────────────────────────────────────────────────────
   `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS email_sent_to text`,
@@ -658,6 +673,8 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS delivery_address text`,
   `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS delivery_date text`,
   `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE proforma_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
 
   // ── vendor_proforma_invoices ───────────────────────────────────────────────
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS email_sent_to text`,
@@ -671,6 +688,8 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS delivery_address text`,
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS delivery_date text`,
   `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE vendor_proforma_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS vpi_prefix text DEFAULT 'VPI'`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_prefix text DEFAULT 'DEP'`,
   `ALTER TABLE settings ADD COLUMN IF NOT EXISTS dep_counter integer NOT NULL DEFAULT 0`,
@@ -728,6 +747,9 @@ export const DRIZZLE_COLUMN_MIGRATIONS: string[] = [
   `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS converted_po_number text`,
   `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS email_sent_to text`,
   `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS discount_amount numeric(15,2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS supplier_quote_ref text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS valid_until text`,
+  `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS customer_id integer`,
 
   // ── customers ─────────────────────────────────────────────────────────────
   `ALTER TABLE customers ADD COLUMN IF NOT EXISTS quotation_terms text`,
@@ -956,6 +978,8 @@ export const SALES_POS_SCHEMA_SQL: string[] = [
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_path text`,
   `ALTER TABLE debit_notes ADD COLUMN IF NOT EXISTS attachment_name text`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS attachment_path text`,
+  `ALTER TABLE credit_notes ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_path text`,
   `ALTER TABLE purchase_quotations ADD COLUMN IF NOT EXISTS attachment_name text`,
   `ALTER TABLE quotations ADD COLUMN IF NOT EXISTS attachment_path text`,

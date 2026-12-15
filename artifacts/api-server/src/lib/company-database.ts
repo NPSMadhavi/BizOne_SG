@@ -34,7 +34,7 @@ const inventorySchemaHealed = new Set<string>();
 /**
  * Bump when adding document tables (PQ/SO/VI/GRN/…) so fast-path tenants re-create missing relations.
  */
-const DOCUMENT_HEAL_VERSION = 4; // +expenses, income_records.exchange_rate, income_attachments
+const DOCUMENT_HEAL_VERSION = 9; // +quotations.customer_po_ref / is_private heal
 const documentSchemaHealed = new Set<string>();
 
 function quoteIdent(name: string): string {

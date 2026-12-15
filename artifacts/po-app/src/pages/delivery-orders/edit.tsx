@@ -1,3 +1,4 @@
+import { FormQtyInput } from "@/components/form-qty-input";
 import { useState, useEffect, useRef } from "react";
 import { useForm, useFieldArray } from "react-hook-form";
 import type { FieldErrors } from "react-hook-form";
@@ -9,7 +10,7 @@ import { useGetDeliveryOrder, useUpdateDeliveryOrder, getGetDeliveryOrderQueryKe
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { FormStickyActions } from "@/components/form-sticky-actions";
-import { DocumentAdditionalInfoFields } from "@/components/document-additional-info-fields";
+import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -74,6 +75,12 @@ export default function DeliveryOrderEdit() {
 
   const { data: doc } = useGetDeliveryOrder(id, {
     query: { queryKey: getGetDeliveryOrderQueryKey(id), enabled: !!id },
+  });
+
+  const attachment = useVoucherAttachment({
+    storedPath: (doc as any)?.attachmentPath,
+    storedName: (doc as any)?.attachmentName,
+    viewHref: id ? `/api/delivery-orders/${id}/attachment` : undefined,
   });
 
   const form = useForm<z.infer<typeof schema>>({
@@ -183,7 +190,7 @@ export default function DeliveryOrderEdit() {
     }
     const isCancelled = values.status === "cancelled";
     const newStatus = isCancelled ? "cancelled" : openPreview ? "confirmed" : values.status;
-    updateMutation.mutate({ id, data: { ...values, status: newStatus, items: filledItems as any } }, {
+    updateMutation.mutate({ id, data: { ...values, status: newStatus, items: filledItems as any, ...attachment.payload } }, {
       onSuccess: async () => {
         await queryClient.refetchQueries({ queryKey: getGetDeliveryOrderQueryKey(id) });
         await queryClient.invalidateQueries({ queryKey: getListDeliveryOrdersQueryKey() });
@@ -296,7 +303,7 @@ export default function DeliveryOrderEdit() {
                   <FormField control={form.control} name="issueDate" render={({ field }) => (
                     <FormItem className="min-w-0">
                       <FormControl>
-                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="Document Date" />
+                        <IssueDateField value={field.value || ""} onChange={field.onChange} label="DO Date" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -309,13 +316,20 @@ export default function DeliveryOrderEdit() {
                     </FormItem>
                   )} />
                   <div className="min-w-0">
-                    <p className="mb-1.5 text-base font-semibold text-[#334155]">Sales Order</p>
+                    <p className="mb-1.5 text-base font-semibold text-[#334155]">Sales Order Ref No</p>
                     <p className="h-11 flex items-center px-3 rounded-xl border border-[#E2E8F0] bg-white text-sm font-mono text-[#94A3B8]">
                       {(doc as any).soNumber || "—"}
                     </p>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
+                    <FormItem className="min-w-0">
+                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
+                      <FormControl><DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
                   <FormField control={form.control} name="isPrivate" render={({ field }) => (
                     <FormItem className="min-w-0">
                       <FormLabel className="text-base font-semibold text-[#334155]">Private Document</FormLabel>
@@ -324,13 +338,6 @@ export default function DeliveryOrderEdit() {
                         <p className="flex-1 text-xs text-[#94A3B8]">Only you &amp; admins</p>
                         <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
                       </div>
-                    </FormItem>
-                  )} />
-                  <FormField control={form.control} name="deliveryDate" render={({ field }) => (
-                    <FormItem className="min-w-0">
-                      <FormLabel className="text-base font-semibold text-[#334155]">Delivery Date</FormLabel>
-                      <FormControl><DeliveryDateField value={field.value || ""} onChange={field.onChange} allowCustomText={false} /></FormControl>
-                      <FormMessage />
                     </FormItem>
                   )} />
                   <FormField control={form.control} name="status" render={({ field }) => (
@@ -354,7 +361,7 @@ export default function DeliveryOrderEdit() {
                 <CardTitle className="text-lg">Items to Deliver</CardTitle>
                 <div className="flex gap-2">
                   <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/30 hover:bg-primary/5" onClick={() => setImportExcelOpen(true)}>
-                    <FileInput className="h-3 w-3" /> Import from Excel / PDF
+                    <FileInput className="h-3 w-3" /> Import from PDF / Excel
                   </Button>
                 </div>
               </div>
@@ -398,7 +405,7 @@ export default function DeliveryOrderEdit() {
                         </td>
                         <td className="px-4 py-2 align-top">
                           <FormField control={form.control} name={`items.${index}.qty`} render={({ field }) => (
-                            <FormItem><FormControl><Input inputMode="numeric" className="h-8 text-sm text-right" {...field} /></FormControl></FormItem>
+                            <FormItem><FormControl><FormQtyInput value={field.value} onChange={(v) => field.onChange(v)} className="border-0 focus:bg-background" /></FormControl></FormItem>
                           )} />
                         </td>
                         <td className="px-4 py-2 align-top">
@@ -421,20 +428,31 @@ export default function DeliveryOrderEdit() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <FormField control={form.control} name="notes" render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Internal Notes</FormLabel>
-                  <FormControl><RichTextEditor value={field.value ?? ""} onChange={field.onChange} className="min-h-[96px]" /></FormControl>
-                  <FormMessage />
-                </FormItem>
-              )} />
-              
-              <DocumentAdditionalInfoFields control={form.control} showDocumentNotes />
-            </CardContent>
-          </Card>
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-stretch">
+            <Card className="min-w-0 flex-1">
+              <CardHeader className="pb-4"><CardTitle className="text-lg">Additional Information</CardTitle></CardHeader>
+              <CardContent>
+                <FormField control={form.control} name="notes" render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Internal Notes</FormLabel>
+                    <FormControl>
+                      <Textarea
+                        value={field.value ?? ""}
+                        onChange={field.onChange}
+                        placeholder=""
+                        className="min-h-[140px] resize-y bg-white"
+                        rows={5}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )} />
+              </CardContent>
+            </Card>
+            <div className="w-full max-w-xl shrink-0 lg:self-stretch [&>div]:h-full [&>div]:max-w-none">
+              {attachment.node}
+            </div>
+          </div>
 
           <FormStickyActions>
             <Button type="button" variant="outline" onClick={() => setLocation(`/delivery-orders/${id}`)}>Cancel</Button>

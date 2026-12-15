@@ -362,7 +362,11 @@ export interface PurchaseQuotation {
   vendorContact?: string;
   vendorContactEmail?: string;
   deliveryAddress?: string;
+  supplierQuoteRef?: string;
+  customerId?: number;
   issueDate?: string;
+  /** Quotation Validity Date (YYYY-MM-DD). Past dates auto-cancel. */
+  validUntil?: string;
   deliveryDate?: string;
   paymentTerms?: string;
   notes?: string;
@@ -397,7 +401,11 @@ export interface CreatePurchaseQuotationBody {
   vendorContact?: string;
   vendorContactEmail?: string;
   deliveryAddress?: string;
+  supplierQuoteRef?: string;
+  customerId?: number;
   issueDate?: string;
+  /** Quotation Validity Date (YYYY-MM-DD). Past dates auto-cancel. */
+  validUntil?: string;
   deliveryDate?: string;
   paymentTerms?: string;
   notes?: string;

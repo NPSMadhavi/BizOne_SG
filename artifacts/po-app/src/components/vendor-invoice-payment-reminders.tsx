@@ -36,21 +36,22 @@ export function VendorInvoicePaymentReminders({
   }
 
   return (
-    <div className="space-y-3 border-t pt-3">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <p className="text-sm font-medium">Payment reminders</p>
-          <p className="text-xs text-muted-foreground">Daily reminders begin after the selected day.</p>
+    <div className="space-y-2">
+      <div className="space-y-1.5">
+        <Label>Payment reminders</Label>
+        <div className="flex h-11 items-center justify-between gap-3 rounded-md border border-input bg-background px-3">
+          <p className="text-xs text-muted-foreground">After due date day</p>
+          <Switch checked={enabled} onCheckedChange={onEnabledChange} />
         </div>
-        <Switch checked={enabled} onCheckedChange={onEnabledChange} />
       </div>
       {enabled && (
-        <div className="grid grid-cols-1 items-end gap-4 md:grid-cols-[180px_minmax(0,1fr)]">
-          <div className="space-y-1.5">
-            <Label>Remind after (days)</Label>
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[140px_minmax(0,1fr)]">
+          <div className="space-y-1">
+            <Label className="text-xs">Remind after (days)</Label>
             <Input
               type="number"
               min={0}
+              className="h-9"
               value={startAfterDay}
               onChange={(e) => {
                 const n = Number(e.target.value);
@@ -58,11 +59,12 @@ export function VendorInvoicePaymentReminders({
               }}
             />
           </div>
-          <div className="space-y-1.5">
-            <Label>Additional email addresses</Label>
+          <div className="space-y-1">
+            <Label className="text-xs">Additional emails</Label>
             <div className="flex gap-2">
               <Input
                 type="email"
+                className="h-9"
                 value={draft}
                 placeholder="name@company.com"
                 onChange={(e) => setDraft(e.target.value)}
@@ -73,8 +75,8 @@ export function VendorInvoicePaymentReminders({
                   }
                 }}
               />
-              <Button type="button" variant="outline" className="shrink-0" onClick={addEmail}>
-                Add email
+              <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={addEmail}>
+                Add
               </Button>
             </div>
             {emails.length > 0 && (

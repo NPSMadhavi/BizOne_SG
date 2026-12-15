@@ -10,8 +10,13 @@ export const VOUCHER_UPLOAD_FOLDERS = {
   purchaseQuotation: "purchase quotation",
   vendorInvoice: "vendor invoice",
   debitNote: "debit note",
+  creditNote: "credit note",
   salesOrder: "sales order",
   salesQuotation: "sales quotation",
+  proformaInvoice: "proforma invoice",
+  vendorProformaInvoice: "vendor proforma invoice",
+  taxInvoice: "tax invoice",
+  deliveryOrder: "delivery order",
 } as const;
 
 const bundledDir = path.dirname(fileURLToPath(import.meta.url));

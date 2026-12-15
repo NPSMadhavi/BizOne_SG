@@ -27,6 +27,8 @@ export const vendorProformaInvoicesTable = pgTable("vendor_proforma_invoices", {
   deliveryInstructions: text("delivery_instructions"),
   customerNote: text("customer_note"),
   authorisedSignature: text("authorised_signature"),
+  attachmentPath: text("attachment_path"),
+  attachmentName: text("attachment_name"),
   createdBy: integer("created_by").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

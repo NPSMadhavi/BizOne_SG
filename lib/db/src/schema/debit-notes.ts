@@ -13,6 +13,8 @@ export const debitNotesTable = pgTable("debit_notes", {
   soNumber: text("so_number"),
   reason: text("reason"),
   issueDate: text("issue_date"),
+  /** Date of the referenced vendor invoice (optional). */
+  vendorInvoiceDate: text("vendor_invoice_date"),
   currency: text("currency").notNull().default("SGD"),
   paymentTerms: text("payment_terms"),
   notes: text("notes"),

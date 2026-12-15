@@ -27,6 +27,8 @@ export const proformaInvoicesTable = pgTable("proforma_invoices", {
   deliveryInstructions: text("delivery_instructions"),
   customerNote: text("customer_note"),
   authorisedSignature: text("authorised_signature"),
+  attachmentPath: text("attachment_path"),
+  attachmentName: text("attachment_name"),
   createdBy: integer("created_by").notNull(),
   /** Soft delete: 0 = visible in app, 1 = hidden (row kept in DB). */
   isDeleted: smallint("is_deleted").notNull().default(0),

@@ -18,16 +18,16 @@ export type PageSection = {
 };
 
 export const SETTINGS_TABS: PageSection[] = [
-  { value: "tax", label: "Tax", aliases: ["tax", "gst", "gst rate", "tax rate", "tax settings", "gst settings"] },
   { value: "running-numbers", label: "Running Numbers", aliases: ["running numbers", "running number", "document numbers", "document numbering", "numbering", "number series", "prefixes"], standalone: true },
   { value: "email", label: "Email", aliases: ["email", "e mail", "mail", "smtp", "email settings", "smtp settings"] },
-  { value: "companies", label: "Companies", aliases: ["companies", "company", "company settings"], adminOnly: true },
+  { value: "companies", label: "Companies", aliases: ["companies", "company", "company settings", "tax", "gst", "gst rate", "tax rate", "tax settings", "gst settings"], adminOnly: true },
   { value: "documents", label: "Documents", aliases: ["documents", "document", "document settings", "terms and conditions", "terms", "footer"] },
   { value: "profile", label: "Profile", aliases: ["profile", "my profile"] },
   { value: "account", label: "Account", aliases: ["account", "my account", "password", "change password", "account settings"] },
   { value: "maintenance", label: "Maintenance", aliases: ["maintenance", "maintenance mode"], adminOnly: true },
   { value: "ai-assistant", label: "AI Assistant", aliases: ["ai assistant", "assistant", "ai", "ai agent", "agent", "voice assistant", "voice", "voice recording", "voice settings", "wake word", "assistant settings", "ai settings", "agent settings"], standalone: true },
   { value: "letters", label: "Letters", aliases: ["letters", "letter", "letter templates"] },
+  { value: "cpf", label: "CPF %", aliases: ["cpf", "cpf percent", "cpf percentage", "cpf rates", "cpf rate", "cpf rate management"], adminOnly: true, standalone: true },
 ];
 
 type SectionPage = { path: string; names: string[]; param: string; sections: PageSection[] };

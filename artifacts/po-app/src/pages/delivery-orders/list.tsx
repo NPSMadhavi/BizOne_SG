@@ -207,7 +207,7 @@ export default function DeliveryOrderList() {
             <thead>
               <tr>
                 <BulkSelectHeader allSelected={allSelected} someSelected={someSelected} disabled={sendable.length === 0} onToggle={(checked) => bulk.toggleSelectAll(filtered, checked)} label="Select all delivery orders" />
-                {["DO Number", "Sales Order", "Date", "Customer", "Delivery Date", "Status", "Sent To", "Actions"].map((label, index, arr) => (
+                {["DO Number", "Sales Order Ref No", "Date", "Customer", "Delivery Date", "Status", "Sent To", "Actions"].map((label, index, arr) => (
                   <th
                     key={label}
                     className={cn(

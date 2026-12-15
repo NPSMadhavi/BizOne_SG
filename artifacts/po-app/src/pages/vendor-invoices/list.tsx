@@ -36,6 +36,7 @@ function statusBadge(status: string) {
   switch (status) {
     case "paid": return <Badge className="bg-emerald-600 hover:bg-emerald-700">Paid</Badge>;
     case "partial": return <Badge className="bg-amber-500 hover:bg-amber-600 text-white">Partial</Badge>;
+    case "draft": return <Badge variant="secondary">Draft</Badge>;
     default: return <Badge variant="outline" className="text-orange-600 border-orange-300">Pending</Badge>;
   }
 }

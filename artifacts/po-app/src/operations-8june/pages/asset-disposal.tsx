@@ -27,13 +27,14 @@ import {
   calcAssetBookValues,
   formatAssetRegisterId,
   formatSgd,
+  resolveAssetDisposalTypeKey,
 } from "@/operations-8june/lib/asset-depreciation";
 import { apiRequest, parseApiResponse } from "@/operations-8june/lib/queryClient";
 
 const DISPOSAL_TYPES = [
   { value: "sale", label: "Sale" },
   { value: "scrap", label: "Scrap" },
-  { value: "write_off", label: "Write-off" },
+  { value: "write_off", label: "Damaged" },
   { value: "donation", label: "Donation" },
 ] as const;
 
@@ -62,22 +63,64 @@ function toIsoDate(d: Date | undefined) {
   return `${y}-${m}-${day}`;
 }
 
+function parseIsoToDate(value?: string | null): Date | undefined {
+  const s = String(value || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+  const d = new Date(`${s}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+function parseMoneyFromDesc(desc: string, label: string): number | null {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = [
+    new RegExp(`${escaped}:\\s*S\\$\\s*([\\d,]+(?:\\.\\d+)?)`, "i"),
+    new RegExp(`${escaped}:\\s*SGD\\s*([\\d,]+(?:\\.\\d+)?)`, "i"),
+    new RegExp(`${escaped}:\\s*([\\d,]+(?:\\.\\d+)?)`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = desc.match(re);
+    if (!m) continue;
+    const n = parseFloat(m[1].replace(/,/g, ""));
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function parseRemarksFromDesc(desc: string): string {
+  const m = String(desc || "").match(/Remarks:\s*(.+?)(?:\s*·\s*JE#|$)/i);
+  return m?.[1]?.trim() || "";
+}
+
+function parseUrlSaleAmount(raw: string | null): string {
+  if (raw == null || raw === "") return "";
+  const n = parseFloat(String(raw).replace(/,/g, ""));
+  return Number.isFinite(n) ? n.toFixed(2) : "";
+}
+
 export default function AssetDisposalPage() {
   const search = useSearch();
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const initialId = Number(params.get("assetId") || "") || null;
+  const isEditMode = params.get("mode") === "edit";
+  const urlDisposalDate = params.get("disposalDate");
+  const urlDisposalType = params.get("disposalType");
+  const urlSaleAmount = params.get("saleAmount");
+  const urlRemarks = params.get("remarks");
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { selectedCompany, isLoading: authLoading } = useAuth();
 
   const [assetId, setAssetId] = useState<number | null>(initialId);
-  const [disposalDate, setDisposalDate] = useState<Date | undefined>(todayDate);
-  const [disposalType, setDisposalType] = useState("sale");
-  const [saleAmount, setSaleAmount] = useState("");
-  const [remarks, setRemarks] = useState("");
+  const [disposalDate, setDisposalDate] = useState<Date | undefined>(
+    () => parseIsoToDate(urlDisposalDate) || todayDate(),
+  );
+  const [disposalType, setDisposalType] = useState(() => urlDisposalType || "sale");
+  const [saleAmount, setSaleAmount] = useState(() => parseUrlSaleAmount(urlSaleAmount));
+  const [remarks, setRemarks] = useState(() => urlRemarks || "");
   const [reportOpen, setReportOpen] = useState(false);
-  const [saleEdited, setSaleEdited] = useState(false);
+  const [saleEdited, setSaleEdited] = useState(() => Boolean(parseUrlSaleAmount(urlSaleAmount)));
+  const [editPrefillDone, setEditPrefillDone] = useState(false);
 
   const { data: assets = [], isLoading } = useQuery<Asset[]>({
     queryKey: ["/api/assets"],
@@ -101,11 +144,72 @@ export default function AssetDisposalPage() {
   }, [assets]);
 
   const selected = useMemo(() => {
+    const list = Array.isArray(assets) ? assets : [];
     if (assetId != null) {
-      return activeAssets.find((a) => a.id === assetId) || activeAssets[0] || null;
+      const found = list.find((a) => a.id === assetId);
+      if (found) return found;
     }
+    if (isEditMode) return disposedAssets[0] || null;
     return activeAssets[0] || null;
-  }, [activeAssets, assetId]);
+  }, [assets, activeAssets, disposedAssets, assetId, isEditMode]);
+
+  const selectableAssets = useMemo(() => {
+    if (isEditMode && selected) return [selected];
+    return activeAssets;
+  }, [isEditMode, selected, activeAssets]);
+
+  // Keep form in sync when navigating from Disposal Report (query string carries prior values)
+  useEffect(() => {
+    setAssetId(initialId);
+    setEditPrefillDone(false);
+    if (!isEditMode) return;
+
+    const fromUrlSale = parseUrlSaleAmount(urlSaleAmount);
+    if (fromUrlSale) {
+      setSaleAmount(fromUrlSale);
+      setSaleEdited(true);
+    } else {
+      setSaleEdited(false);
+    }
+    if (urlDisposalType) setDisposalType(urlDisposalType);
+    const fromUrlDate = parseIsoToDate(urlDisposalDate);
+    if (fromUrlDate) setDisposalDate(fromUrlDate);
+    if (urlRemarks != null) setRemarks(urlRemarks);
+  }, [initialId, isEditMode, search, urlSaleAmount, urlDisposalType, urlDisposalDate, urlRemarks]);
+
+  // Prefill any missing fields from the disposed asset record
+  useEffect(() => {
+    if (!isEditMode || !selected || editPrefillDone) return;
+    const status = String(selected.status || "").toLowerCase();
+    if (status !== "disposed" && status !== "retired") return;
+
+    const desc = String((selected as any).description || "");
+    const dateRaw =
+      String((selected as any).disposalDate || (selected as any).disposal_date || "").slice(0, 10) ||
+      (desc.match(/Disposed on (\d{4}-\d{2}-\d{2})/i)?.[1] ?? "");
+    const parsedDate = parseIsoToDate(dateRaw);
+    if (parsedDate && !urlDisposalDate) setDisposalDate(parsedDate);
+
+    const typeKey = resolveAssetDisposalTypeKey(selected);
+    if (typeKey && !urlDisposalType) setDisposalType(typeKey);
+
+    const saleFromCol = parseFloat(
+      String((selected as any).disposalSaleAmount ?? (selected as any).disposal_sale_amount ?? ""),
+    );
+    const saleFromDesc = parseMoneyFromDesc(desc, "Sale amount");
+    const resolvedSale = Number.isFinite(saleFromCol)
+      ? saleFromCol
+      : saleFromDesc != null
+        ? saleFromDesc
+        : null;
+    if (resolvedSale != null && !parseUrlSaleAmount(urlSaleAmount)) {
+      setSaleAmount(resolvedSale.toFixed(2));
+      setSaleEdited(true);
+    }
+    const remarksFromDesc = parseRemarksFromDesc(desc);
+    if (remarksFromDesc && !urlRemarks) setRemarks(remarksFromDesc);
+    setEditPrefillDone(true);
+  }, [isEditMode, selected, editPrefillDone, urlDisposalDate, urlDisposalType, urlSaleAmount, urlRemarks]);
 
   const asOf = disposalDate && !Number.isNaN(disposalDate.getTime()) ? disposalDate : new Date();
 
@@ -115,9 +219,9 @@ export default function AssetDisposalPage() {
   );
 
   useEffect(() => {
-    if (!books || saleEdited) return;
+    if (!books || saleEdited || isEditMode) return;
     setSaleAmount(books.nbv > 0 ? books.nbv.toFixed(2) : "");
-  }, [books, selected?.id, saleEdited]);
+  }, [books, selected?.id, saleEdited, isEditMode]);
 
   const schedule = useMemo(
     () => (selected ? buildDepreciationSchedule(selected, asOf) : []),
@@ -198,36 +302,42 @@ export default function AssetDisposalPage() {
       if (!disposalType) throw new Error("Disposal type is required.");
       if (disposalType === "sale" && sale <= 0) throw new Error("Sale amount is required for a sale.");
 
-      const noteParts = [
-        `Disposed on ${toIsoDate(disposalDate)}`,
-        `Type: ${DISPOSAL_TYPES.find((t) => t.value === disposalType)?.label || disposalType}`,
-        sale > 0 ? `Sale amount: ${money(sale)}` : null,
-        `NBV: ${money(nbv)}`,
-        `Acc. Dep: ${money(accDep)}`,
-        `${isGain ? "Gain" : "Loss"}: ${money(gainLossAbs)}`,
-        remarks.trim() ? `Remarks: ${remarks.trim()}` : null,
-      ].filter(Boolean);
-
-      const res = await apiRequest("PUT", `/api/assets/${selected.id}`, {
-        status: "retired",
-        description: noteParts.join(" · "),
+      const method = isEditMode ? "PUT" : "POST";
+      const res = await apiRequest(method, `/api/assets/${selected.id}/dispose`, {
+        disposalDate: toIsoDate(disposalDate),
+        disposalType,
+        saleAmount: sale,
+        remarks: remarks.trim() || undefined,
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json?.error || "Failed to post disposal");
+      if (!res.ok) {
+        throw new Error(json?.error || (isEditMode ? "Failed to update disposal" : "Failed to post disposal"));
+      }
       return parseApiResponse(json);
     },
     onSuccess: () => {
       toast({
-        title: "Disposal posted",
-        description: `${selected?.type || "Asset"} has been removed from the Fixed Asset Register.`,
+        title: isEditMode ? "Disposal updated" : "Disposal posted",
+        description: isEditMode
+          ? `${selected?.type || "Asset"} disposal details have been saved.`
+          : `${selected?.type || "Asset"} status updated on the Fixed Asset Register.`,
       });
       queryClient.invalidateQueries({ queryKey: ["/api/assets"] });
+      if (isEditMode) {
+        setLocation("/assets/disposal-report");
+        return;
+      }
       setSaleAmount("");
       setRemarks("");
       setAssetId(null);
+      setSaleEdited(false);
     },
     onError: (err: Error) => {
-      toast({ title: "Disposal failed", description: err.message, variant: "destructive" });
+      toast({
+        title: isEditMode ? "Update failed" : "Disposal failed",
+        description: err.message,
+        variant: "destructive",
+      });
     },
   });
 
@@ -240,17 +350,18 @@ export default function AssetDisposalPage() {
         </h1>
         <Select
           value={selected ? String(selected.id) : undefined}
+          disabled={isEditMode}
           onValueChange={(v) => {
             setAssetId(Number(v));
             setSaleEdited(false);
             setLocation(`/assets/disposal?assetId=${v}`);
           }}
         >
-          <SelectTrigger className="w-[260px] h-10 rounded-[12px] border-2 border-[#2563EB] bg-[#EEF4FE] text-sm font-semibold text-[#1E3A8A] shadow-[0_0_0_3px_rgba(37,99,235,0.18)] hover:bg-[#E4EDFD] focus:ring-2 focus:ring-[#2563EB]">
-            <SelectValue placeholder="Select asset to dispose" />
+          <SelectTrigger className="w-[260px] h-10 rounded-[12px] border-2 border-[#2563EB] bg-[#EEF4FE] text-sm font-semibold text-[#1E3A8A] shadow-[0_0_0_3px_rgba(37,99,235,0.18)] hover:bg-[#E4EDFD] focus:ring-2 focus:ring-[#2563EB] disabled:opacity-90">
+            <SelectValue placeholder={isEditMode ? "Disposed asset" : "Select asset to dispose"} />
           </SelectTrigger>
           <SelectContent>
-            {activeAssets.map((a) => (
+            {selectableAssets.map((a) => (
               <SelectItem key={a.id} value={String(a.id)}>
                 {a.type} – {formatAssetRegisterId(a)}
               </SelectItem>
@@ -259,54 +370,67 @@ export default function AssetDisposalPage() {
         </Select>
       </div>
 
-      {/* Asset Details — exact 5-column card */}
+      {/* Asset Details — aligned 5-column summary */}
       <section className="overflow-hidden rounded-[16px] border border-[#E2E8F0] bg-white shadow-sm">
-        <div className="flex items-center gap-2 bg-[#EEF4FE] px-5 py-3 border-b border-[#E2E8F0]">
+        <div className="flex items-center gap-2 border-b border-[#E2E8F0] bg-[#EEF4FE] px-5 py-3">
           <Package className="h-4 w-4 text-[#2563EB]" />
           <h2 className="text-sm font-bold text-[#2563EB]">Asset Details</h2>
         </div>
 
         {!selected ? (
           <div className="p-8 text-center text-sm text-[#64748B]">
-            Please select an asset to dispose from the dropdown above.
+            {isEditMode
+              ? "Disposed asset not found. Open Edit again from the Asset Disposal Report."
+              : "Please select an asset to dispose from the dropdown above."}
           </div>
         ) : (
-          <div className="grid grid-cols-1 divide-y divide-[#E5E7EB] lg:grid-cols-[1.4fr_repeat(4,minmax(0,1fr))] lg:divide-y-0 lg:divide-x">
-            {/* Col 1 — identity */}
-            <div className="flex items-center gap-3.5 px-6 py-5 min-w-0">
-              <div className="flex h-12 w-12 items-center justify-center rounded-[12px] bg-[#EEF4FE] border border-[#DCE6FA] text-[#2563EB] shrink-0">
-                <Package className="h-6 w-6 text-[#2563EB]" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(220px,1.35fr)_repeat(4,minmax(0,1fr))]">
+            <div className="flex min-h-[96px] items-center gap-3.5 border-b border-[#E5E7EB] px-5 py-4 sm:border-r lg:border-b-0">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-[#DCE6FA] bg-[#EEF4FE] text-[#2563EB]">
+                <Package className="h-5 w-5 text-[#2563EB]" />
               </div>
               <div className="min-w-0 flex-1">
-                <span className="text-[16px] font-bold text-[#0F172A] truncate block">
+                <p className="truncate text-[15px] font-bold leading-tight text-[#0F172A]">
                   {selected.type} – {formatAssetRegisterId(selected)}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-[#64748B]">
+                  {selected.category || "Office Equipment"}
+                </p>
+                <span
+                  className={cn(
+                    "mt-1.5 inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap",
+                    isEditMode
+                      ? "bg-[#EEF2FF] text-[#4F46E5]"
+                      : "bg-[#EAF8EF] text-[#1E8E3E]",
+                  )}
+                >
+                  {isEditMode ? "Disposed Asset" : "Active Asset"}
                 </span>
-                <p className="mt-0.5 text-xs text-[#64748B] truncate">{selected.category || "Office Equipment"}</p>
-                <div className="mt-1.5">
-                  <span className="inline-flex items-center rounded-full bg-[#EAF8EF] px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8E3E] whitespace-nowrap">
-                    Active Asset
-                  </span>
-                </div>
               </div>
             </div>
 
-            {/* Cols 2–5 — metrics */}
-            <div className="flex flex-col justify-center px-6 py-5">
-              <p className="text-xs text-[#64748B]">Purchase Cost</p>
-              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{money(cost)}</p>
-            </div>
-            <div className="flex flex-col justify-center px-6 py-5">
-              <p className="text-xs text-[#64748B]">Useful Life</p>
-              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{usefulLifeLabel}</p>
-            </div>
-            <div className="flex flex-col justify-center px-6 py-5">
-              <p className="text-xs text-[#64748B]">Residual Value</p>
-              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{money(books?.residual || 0)}</p>
-            </div>
-            <div className="flex flex-col justify-center px-6 py-5">
-              <p className="text-xs text-[#64748B]">Depreciation Method</p>
-              <p className="mt-1 text-[16px] font-bold text-[#0F172A]">{methodLabel}</p>
-            </div>
+            {[
+              { label: "Purchase Cost", value: money(cost) },
+              { label: "Useful Life", value: usefulLifeLabel },
+              { label: "Residual Value", value: money(books?.residual || 0) },
+              { label: "Depreciation Method", value: methodLabel },
+            ].map((item, idx, arr) => (
+              <div
+                key={item.label}
+                className={cn(
+                  "flex min-h-[96px] flex-col justify-center border-[#E5E7EB] px-5 py-4",
+                  "border-b lg:border-b-0",
+                  idx < arr.length - 1 && "lg:border-r",
+                  idx % 2 === 0 && "sm:border-r",
+                  idx === arr.length - 1 && "sm:border-r-0",
+                )}
+              >
+                <p className="text-xs leading-none text-[#64748B]">{item.label}</p>
+                <p className="mt-2 truncate text-[15px] font-bold leading-tight text-[#0F172A]">
+                  {item.value}
+                </p>
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -517,14 +641,14 @@ export default function AssetDisposalPage() {
       <div className="flex w-full items-center justify-end gap-3 pt-2">
         <button
           type="button"
-          onClick={() => setLocation("/assets")}
+          onClick={() => setLocation(isEditMode ? "/assets/disposal-report" : "/assets")}
           className="h-11 rounded-xl border-2 border-[#CBD5E1] bg-white px-6 text-base font-semibold text-[#334155] shadow-sm transition-colors hover:border-[#94A3B8] hover:bg-[#F8FAFC]"
         >
           Cancel
         </button>
         <button
           type="button"
-          disabled={!selected || postMutation.isPending}
+          disabled={!selected || postMutation.isPending || isLoading}
           onClick={() => postMutation.mutate()}
           className="h-11 min-w-[100px] rounded-xl border-0 px-6 text-base font-semibold text-white shadow-[0_6px_16px_rgba(30,58,138,0.28)] transition-opacity hover:opacity-95 disabled:opacity-50"
           style={{

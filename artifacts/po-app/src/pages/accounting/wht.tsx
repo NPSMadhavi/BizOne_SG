@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useEffect, useMemo } from "react";
 import { isoInBounds } from "@/lib/date-range";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
@@ -285,7 +286,7 @@ function FileDialog({ record, open, onClose }: { record: WhtRecord | null; open:
             <Input type="date" value={filedDate} onChange={e => setFiledDate(e.target.value)} className="mt-1" />
           </div>
           <div>
-            <Label>IRAS Reference No. (optional)</Label>
+            <Label>IRAS Reference No. <OptionalMark /></Label>
             <Input value={refNo} onChange={e => setRefNo(e.target.value)} placeholder="Acknowledgment / file ref" className="mt-1" />
           </div>
         </div>

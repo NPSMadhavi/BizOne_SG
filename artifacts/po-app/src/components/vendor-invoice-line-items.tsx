@@ -4,9 +4,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Trash2, Plus, Layers, FileInput, Package, Upload, AlignLeft, AlignCenter } from "lucide-react";
+import { Trash2, Plus, Layers, Package, Upload, AlignLeft, AlignCenter } from "lucide-react";
 import { ImportItemsDialog } from "@/components/import-items-dialog";
-import { ImportFromPODialog, type InvoiceImportItem } from "@/components/import-from-po-dialog";
 import { StockItemPickerDialog, type StockItemSelection } from "@/components/stock-item-picker-dialog";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { cn } from "@/lib/utils";
@@ -19,6 +18,7 @@ import {
   stripHtml,
   type VendorInvoiceLineItem,
 } from "@/lib/vendor-invoice-items";
+import { NumericCellInput } from "@/components/numeric-cell-input";
 
 interface TotalsProps {
   subtotal: number;
@@ -47,83 +47,6 @@ function fmt(n: number) {
   return new Intl.NumberFormat("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 }
 
-interface NumericCellInputProps {
-  value: number;
-  onChange: (val: number) => void;
-  className?: string;
-  placeholder?: string;
-  allowDecimals?: boolean;
-}
-
-function NumericCellInput({
-  value,
-  onChange,
-  className,
-  placeholder = "0.00",
-  allowDecimals = true,
-}: NumericCellInputProps) {
-  const [text, setText] = useState<string>(() => (value === 0 ? "" : String(value)));
-  const isFocusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!isFocusedRef.current) {
-      setText(value === 0 ? "" : String(value));
-    }
-  }, [value]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value;
-
-    if (allowDecimals) {
-      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-    } else {
-      if (raw !== "" && !/^\d*$/.test(raw)) return;
-    }
-
-    setText(raw);
-
-    if (raw === "" || raw === ".") {
-      onChange(0);
-    } else {
-      const parsed = parseFloat(raw);
-      onChange(Number.isFinite(parsed) ? parsed : 0);
-    }
-  };
-
-  const handleFocus = () => {
-    isFocusedRef.current = true;
-  };
-
-  const handleBlur = () => {
-    isFocusedRef.current = false;
-    if (text === "" || text === ".") {
-      setText("");
-      onChange(0);
-    } else {
-      const parsed = parseFloat(text);
-      if (Number.isFinite(parsed)) {
-        onChange(parsed);
-        setText(parsed === 0 ? "" : String(parsed));
-      } else {
-        setText("");
-        onChange(0);
-      }
-    }
-  };
-
-  return (
-    <Input
-      inputMode="decimal"
-      className={className}
-      placeholder={placeholder}
-      value={text}
-      onFocus={handleFocus}
-      onChange={handleChange}
-      onBlur={handleBlur}
-    />
-  );
-}
-
 export function VendorInvoiceLineItems({
   items,
   onChange,
@@ -138,13 +61,8 @@ export function VendorInvoiceLineItems({
   manpower = false,
 }: Props) {
   const [importExcelOpen, setImportExcelOpen] = useState(false);
-  const [importPoOpen, setImportPoOpen] = useState(false);
   const [stockPickerIndex, setStockPickerIndex] = useState<number | null>(null);
-
-  // Discount UI removed — keep invoice discount at 0
-  useEffect(() => {
-    if (discountAmount !== 0) onDiscountAmountChange(0);
-  }, [discountAmount, onDiscountAmountChange]);
+  const [discountPct, setDiscountPct] = useState(0);
 
   useEffect(() => {
     const reopen = sessionStorage.getItem("bizone_stock_picker_reopen");
@@ -226,28 +144,6 @@ export function VendorInvoiceLineItems({
     setImportExcelOpen(false);
   };
 
-  const handlePoImport = (imported: InvoiceImportItem[]) => {
-    const mapped: VendorInvoiceLineItem[] = imported.map((it) => ({
-      ...emptyViLineItem(),
-      partNumber: it.partNumber || "",
-      description: it.description || "",
-      qty: it.qty || 1,
-      unitPrice: it.unitPrice || 0,
-      uom: it.uom || "",
-      discount: it.discount || 0,
-      isFoc: !!it.isFoc,
-      isStockItem: !!it.isStockItem,
-      stockItemId: it.stockItemId,
-      warehouseId: it.warehouseId,
-    }));
-    const kept = itemsRef.current.filter((i) => {
-      if (i.type === "section") return !!i.sectionLabel?.trim();
-      return !!(i.partNumber?.trim() || i.description?.trim() || i.unitPrice);
-    });
-    commitItems([...kept, ...mapped]);
-    setImportPoOpen(false);
-  };
-
   const rowKey = (item: VendorInvoiceLineItem, idx: number) => item.lineId ?? `vi-row-${idx}`;
   // # + (item?) + desc + qty + (hours?) + uom + rate + disc + amount + foc + delete
   const colCount = 10;
@@ -273,11 +169,8 @@ export function VendorInvoiceLineItems({
                 <Layers className="h-3 w-3" /> Add Section
               </Button>
               )}
-              <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportPoOpen(true)}>
-                <FileInput className="h-3 w-3" /> Import from PO
-              </Button>
               <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7 text-primary border-primary/40 hover:bg-primary/5" onClick={() => setImportExcelOpen(true)}>
-                <Upload className="h-3 w-3" /> Import from PDF/Excel
+                <Upload className="h-3 w-3" /> Import from PDF / Excel
               </Button>
             </div>
             <div className="flex items-center gap-4 flex-wrap">
@@ -526,15 +419,52 @@ export function VendorInvoiceLineItems({
             <div className="w-72 space-y-2 text-sm">
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Subtotal</span>
-                <span className="font-mono">{currency} {fmt(totals.subtotal)}</span>
+                <span>{fmt(totals.subtotal)}</span>
               </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground whitespace-nowrap">Discount</span>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative">
+                    <Input
+                      inputMode="decimal"
+                      maxLength={3}
+                      placeholder="0.00"
+                      className="h-7 w-14 text-sm text-center pr-5"
+                      value={discountPct || ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^0-9.]/g, "");
+                        const n = Math.min(parseFloat(raw) || 0, 100);
+                        setDiscountPct(n);
+                        onDiscountAmountChange(parseFloat(((totals.subtotal * n) / 100).toFixed(2)));
+                      }}
+                    />
+                    <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">%</span>
+                  </div>
+                  <Input
+                    inputMode="decimal"
+                    className="h-7 w-24 text-sm text-right"
+                    placeholder=""
+                    value={discountAmount || ""}
+                    onChange={(e) => {
+                      setDiscountPct(0);
+                      onDiscountAmountChange(parseFloat(e.target.value) || 0);
+                    }}
+                  />
+                </div>
+              </div>
+              {discountAmount > 0 && (
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Net Amount</span>
+                  <span>{fmt(totals.taxableAmount)}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground">GST ({taxPercent}%)</span>
-                <span className="font-mono">{currency} {fmt(totals.gstAmount)}</span>
+                <span>{fmt(totals.gstAmount)}</span>
               </div>
               <div className="flex justify-between font-semibold text-base border-t pt-2">
                 <span>Total</span>
-                <span className="font-mono text-primary">{currency} {fmt(totals.totalAmount)}</span>
+                <span>{fmt(totals.totalAmount)}</span>
               </div>
             </div>
           </div>
@@ -542,12 +472,6 @@ export function VendorInvoiceLineItems({
       </Card>
 
       <ImportItemsDialog open={importExcelOpen} onClose={() => setImportExcelOpen(false)} onImport={handleImport} />
-      <ImportFromPODialog
-        open={importPoOpen}
-        onOpenChange={setImportPoOpen}
-        mode="invoice"
-        onImport={(imported) => handlePoImport(imported as InvoiceImportItem[])}
-      />
       <StockItemPickerDialog
         open={stockPickerIndex != null}
         onOpenChange={(open) => { if (!open) setStockPickerIndex(null); }}

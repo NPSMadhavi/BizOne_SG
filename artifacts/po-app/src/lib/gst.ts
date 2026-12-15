@@ -1,5 +1,7 @@
 export function isCompanyGstRegistered(company: any): boolean {
-  return Boolean(company?.gstRegistered) || Boolean(String(company?.gstRegNo || "").trim());
+  // Explicit flag wins so ON without GST no stays ON, and OFF after logout stays OFF.
+  if (typeof company?.gstRegistered === "boolean") return company.gstRegistered;
+  return Boolean(String(company?.gstRegNo || "").trim());
 }
 
 export function getEffectiveCompanyGstRate(company: any, settings: any): number {

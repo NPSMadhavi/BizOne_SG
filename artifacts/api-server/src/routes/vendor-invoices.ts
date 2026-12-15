@@ -34,6 +34,7 @@ const router: IRouter = Router();
 async function ensureManpowerDetails(): Promise<void> {
   try {
     await pool.query(`ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS manpower_details jsonb`);
+    await pool.query(`ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS customer_po_ref text`);
   } catch (error: any) {
     if (error?.code === "42P01") return;
     throw error;
@@ -117,12 +118,15 @@ async function recalcPI(piId: number, companyId: number): Promise<void> {
   const payments = await db.select().from(vendorPaymentsTable)
     .where(and(eq(vendorPaymentsTable.vendorInvoiceId, piId), eq(vendorPaymentsTable.companyId, companyId)));
   const paidAmount = payments.reduce((s, p) => s + parseFloat(p.amount ?? "0"), 0);
-  const [pi] = await db.select({ totalAmount: vendorInvoicesTable.totalAmount })
-    .from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, piId));
+  const [pi] = await db.select({
+    totalAmount: vendorInvoicesTable.totalAmount,
+    status: vendorInvoicesTable.status,
+  }).from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, piId));
   const total = parseFloat(pi?.totalAmount ?? "0");
   let status = "pending";
   if (paidAmount >= total && total > 0) status = "paid";
   else if (paidAmount > 0) status = "partial";
+  else if (pi?.status === "draft") status = "draft";
   await db.update(vendorInvoicesTable)
     .set({ paidAmount: paidAmount.toFixed(2), status, updatedAt: new Date() })
     .where(eq(vendorInvoicesTable.id, piId));
@@ -162,10 +166,12 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
   const companyId = req.session.companyId!;
   const userId = req.session.userId!;
 
-    const { piNumber, piDate, vendorName, poIds, poNumbers, currency, totalAmount, notes, expenseAccountId,
+    const { piNumber, piDate, vendorName, poIds, poNumbers, customerPoRef, currency, totalAmount, notes, expenseAccountId,
       gstTreatment, gstRate, gstAmount, gstInclusive, exchangeRate, paymentTerms, dueDate,
       plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items, manpowerDetails,
-      customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount } = req.body;
+      customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount, status: bodyStatus } = req.body;
+  const saveAsDraft = String(bodyStatus || "").toLowerCase() === "draft";
+  const createStatus = saveAsDraft ? "draft" : "pending";
   if (!vendorName?.trim()) { res.status(400).json({ error: "Vendor name is required" }); return; }
   if (!totalAmount || isNaN(Number(totalAmount)) || Number(totalAmount) <= 0) {
     res.status(400).json({ error: "Valid total amount is required" }); return;
@@ -206,10 +212,11 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
       vendorName: vendorName.trim(),
       poIds: Array.isArray(poIds) ? poIds : [],
       poNumbers: poNumbers || null,
+      customerPoRef: typeof customerPoRef === "string" && customerPoRef.trim() ? customerPoRef.trim() : null,
       currency: currency || "SGD",
       totalAmount: parseFloat(totalAmount).toFixed(2),
       paidAmount: "0",
-      status: "pending",
+      status: createStatus,
       notes: notes || null,
       customerNote: customerNote || null,
       deliveryInstructions: deliveryInstructions || null,
@@ -235,55 +242,58 @@ router.post("/vendor-invoices", async (req, res): Promise<void> => {
 
     // Side-effects must not turn a successful insert into a failed create response
     // (deploy tenants often hit incomplete JE/WMS schema — invoice already exists).
+    // Draft saves skip JE / stock posting until Save & Preview (pending).
     const warnings: string[] = [];
-    try {
-      await postVendorInvoiceJE(
-        {
-          id: doc.id, companyId, piNumber: doc.piNumber, vendorName: doc.vendorName,
-          piDate: doc.piDate, totalAmount: parseFloat(totalAmount),
-          gstAmount: parseFloat(String(gstAmount ?? "0")),
-          gstTreatment: gstTreatment || "standard_rated",
-          expenseAccountId: doc.expenseAccountId,
+    if (!saveAsDraft) {
+      try {
+        await postVendorInvoiceJE(
+          {
+            id: doc.id, companyId, piNumber: doc.piNumber, vendorName: doc.vendorName,
+            piDate: doc.piDate, totalAmount: parseFloat(totalAmount),
+            gstAmount: parseFloat(String(gstAmount ?? "0")),
+            gstTreatment: gstTreatment || "standard_rated",
+            expenseAccountId: doc.expenseAccountId,
+            items: normalizedItems,
+            manpowerDetails: doc.manpowerDetails,
+            currency: doc.currency,
+            exchangeRate: (doc as any).exchangeRate,
+          },
+          userId,
+          req.log,
+        );
+      } catch (jeErr: any) {
+        const msg = jeErr?.message || "Journal entry failed";
+        warnings.push(msg);
+        req.log?.warn?.({ err: jeErr }, "Vendor invoice journal post failed on create");
+      }
+
+      try {
+        await syncVendorInvoiceStock({
+          companyId,
+          vendorInvoiceId: doc.id,
+          piNumber: doc.piNumber,
           items: normalizedItems,
-          manpowerDetails: doc.manpowerDetails,
-          currency: doc.currency,
-          exchangeRate: (doc as any).exchangeRate,
-        },
-        userId,
-        req.log,
-      );
-    } catch (jeErr: any) {
-      const msg = jeErr?.message || "Journal entry failed";
-      warnings.push(msg);
-      req.log?.warn?.({ err: jeErr }, "Vendor invoice journal post failed on create");
-    }
+          poIds: doc.poIds,
+          userId,
+        });
+      } catch (stockErr: any) {
+        const msg = stockErr?.message || "Stock update failed";
+        warnings.push(msg);
+        req.log?.warn?.({ err: stockErr }, "Vendor invoice stock sync failed on create");
+      }
 
-    try {
-      await syncVendorInvoiceStock({
-        companyId,
-        vendorInvoiceId: doc.id,
-        piNumber: doc.piNumber,
-        items: normalizedItems,
-        poIds: doc.poIds,
-        userId,
-      });
-    } catch (stockErr: any) {
-      const msg = stockErr?.message || "Stock update failed";
-      warnings.push(msg);
-      req.log?.warn?.({ err: stockErr }, "Vendor invoice stock sync failed on create");
-    }
-
-    try {
-      await syncVendorInvoicePurchasePrices({
-        companyId,
-        vendorInvoiceId: doc.id,
-        piNumber: doc.piNumber,
-        piDate: doc.piDate || "",
-        items: normalizedItems,
-        userId,
-      });
-    } catch (priceErr: any) {
-      req.log?.warn?.({ err: priceErr }, "Vendor invoice purchase-price sync failed on create");
+      try {
+        await syncVendorInvoicePurchasePrices({
+          companyId,
+          vendorInvoiceId: doc.id,
+          piNumber: doc.piNumber,
+          piDate: doc.piDate || "",
+          items: normalizedItems,
+          userId,
+        });
+      } catch (priceErr: any) {
+        req.log?.warn?.({ err: priceErr }, "Vendor invoice purchase-price sync failed on create");
+      }
     }
 
     const [withStock] = await db.select().from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, doc.id));
@@ -334,10 +344,11 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
   const [existing] = await db.select().from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id));
   if (!existing) { res.status(404).json({ error: "Vendor invoice not found" }); return; }
 
-    const { piNumber, piDate, vendorName, poIds, poNumbers, currency, totalAmount, notes,
+    const { piNumber, piDate, vendorName, poIds, poNumbers, customerPoRef, currency, totalAmount, notes,
       gstTreatment, gstRate, gstAmount, gstInclusive, exchangeRate, paymentTerms, dueDate,
       plannedPaymentDate, remindersEnabled, reminderStartAfterDay, reminderEmails, salesPerson, items, manpowerDetails,
-      customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount, expenseAccountId } = req.body;
+      customerNote, deliveryInstructions, termsAndConditions, authorisedSignature, discountAmount, expenseAccountId,
+      status: bodyStatus } = req.body;
   const existingPeriod = await assertPeriodWritable(existing.companyId, String(existing.piDate || "").slice(0, 10));
   if (!existingPeriod.ok) { res.status(existingPeriod.status).json({ error: existingPeriod.error }); return; }
   if (piDate) {
@@ -356,6 +367,9 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
   if (vendorName !== undefined) updates.vendorName = vendorName.trim();
   if (poIds !== undefined) updates.poIds = poIds;
   if (poNumbers !== undefined) updates.poNumbers = poNumbers;
+  if (customerPoRef !== undefined) {
+    updates.customerPoRef = typeof customerPoRef === "string" && customerPoRef.trim() ? customerPoRef.trim() : null;
+  }
   if (currency !== undefined) updates.currency = currency;
   if (totalAmount !== undefined) updates.totalAmount = parseFloat(totalAmount).toFixed(2);
   if (items !== undefined) updates.items = normalizeViItems(items);
@@ -386,13 +400,47 @@ router.put("/vendor-invoices/:id", async (req, res): Promise<void> => {
       ? null
       : Number(expenseAccountId);
   }
+  const nextStatus = String(bodyStatus || "").toLowerCase();
+  if (nextStatus === "draft" || nextStatus === "pending") {
+    // Don't override paid/partial from the form — only draft ↔ pending.
+    if (existing.status === "draft" || existing.status === "pending" || nextStatus === "draft") {
+      updates.status = nextStatus;
+    }
+  }
   Object.assign(updates, await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.vendorInvoice, existing.attachmentPath));
 
   await db.update(vendorInvoicesTable).set(updates).where(eq(vendorInvoicesTable.id, id));
   await recalcPI(id, existing.companyId);
   const [updated] = await db.select().from(vendorInvoicesTable).where(eq(vendorInvoicesTable.id, id));
 
-  if (items !== undefined && updated) {
+  const postingNow = updated && updated.status !== "draft" && (existing.status === "draft" || nextStatus === "pending");
+  if (postingNow && updated) {
+    try {
+      await postVendorInvoiceJE(
+        {
+          id: updated.id,
+          companyId: existing.companyId,
+          piNumber: updated.piNumber,
+          vendorName: updated.vendorName,
+          piDate: updated.piDate,
+          totalAmount: parseFloat(String(updated.totalAmount ?? "0")),
+          gstAmount: parseFloat(String(updated.gstAmount ?? "0")),
+          gstTreatment: updated.gstTreatment || "standard_rated",
+          expenseAccountId: updated.expenseAccountId,
+          items: (updated.items as any[]) || [],
+          manpowerDetails: updated.manpowerDetails,
+          currency: updated.currency,
+          exchangeRate: (updated as any).exchangeRate,
+        },
+        req.session.userId!,
+        req.log,
+      );
+    } catch (jeErr: any) {
+      req.log?.warn?.({ err: jeErr }, "Vendor invoice journal post failed on update");
+    }
+  }
+
+  if (items !== undefined && updated && updated.status !== "draft") {
     try {
       await syncVendorInvoiceStock({
         companyId: existing.companyId,

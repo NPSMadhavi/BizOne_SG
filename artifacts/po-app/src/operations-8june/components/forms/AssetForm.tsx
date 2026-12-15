@@ -69,8 +69,12 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-const assetFieldGridClass = "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4";
-const formLabelClass = "text-base font-semibold text-[#334155]";
+const assetFieldGridClass =
+  "grid grid-cols-1 items-start gap-x-4 gap-y-6 sm:grid-cols-2 xl:grid-cols-4";
+const formLabelClass =
+  "flex min-h-7 items-center gap-1.5 text-base font-semibold leading-none text-[#334155]";
+const formItemClass = "flex h-full flex-col gap-2 space-y-0";
+const formControlClass = "h-11 w-full";
 
 // Asset types for dropdown
 const assetTypes = [
@@ -1143,12 +1147,18 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="tag"
                         render={({ field }) => (
-                          <FormItem>
-                            <FormLabel className={cn("flex items-center gap-2", formLabelClass)}>
+                          <FormItem className={formItemClass}>
+                            <FormLabel className={formLabelClass}>
                               Asset Tag <span className="text-[#DC2626]">*</span>
                               <Tooltip>
-                                <TooltipTrigger>
-                                  <HelpCircle className="h-4 w-4 text-gray-400" />
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-400"
+                                    aria-label="Asset tag help"
+                                  >
+                                    <HelpCircle className="h-4 w-4" />
+                                  </button>
                                 </TooltipTrigger>
                                 <TooltipContent>
                                   <p>{isEditMode ? "Unique identifier for tracking this asset" : "Auto-generated from Settings → Running Numbers"}</p>
@@ -1158,7 +1168,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                             <FormControl>
                               <Input 
                                 placeholder="Auto-generated" 
-                                className="w-full" 
+                                className={formControlClass}
                                 autoFocus={!isEditMode ? false : true}
                                 readOnly={!isEditMode}
                                 {...field}
@@ -1174,7 +1184,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="type"
                         render={({ field }) => (
-                          <FormItem>
+                          <FormItem className={formItemClass}>
                             <FormLabel className={formLabelClass}>
                               Asset Name <span className="text-[#DC2626]">*</span>
                             </FormLabel>
@@ -1186,7 +1196,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                               value={field.value || undefined}
                             >
                               <FormControl>
-                                <SelectTrigger className="w-full">
+                                <SelectTrigger className={formControlClass}>
                                   <SelectValue placeholder="Select asset name">
                                     {field.value ? capitalizeStart(field.value) : undefined}
                                   </SelectValue>
@@ -1222,7 +1232,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="category"
                         render={({ field }) => (
-                          <FormItem>
+                          <FormItem className={formItemClass}>
                             <FormLabel className={formLabelClass}>
                               Asset Category <span className="text-[#DC2626]">*</span>
                             </FormLabel>
@@ -1234,7 +1244,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                               value={field.value || undefined}
                             >
                               <FormControl>
-                                <SelectTrigger className="w-full">
+                                <SelectTrigger className={formControlClass}>
                                   <SelectValue placeholder="Select asset category">
                                     {field.value ? capitalizeStart(field.value) : undefined}
                                   </SelectValue>
@@ -1270,10 +1280,10 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="serial"
                         render={({ field }) => (
-                          <FormItem>
+                          <FormItem className={formItemClass}>
                             <FormLabel className={formLabelClass}>Serial Number</FormLabel>
                             <FormControl>
-                              <Input placeholder="" className="w-full" {...field} />
+                              <Input placeholder="" className={formControlClass} {...field} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -1284,10 +1294,10 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="model"
                         render={({ field }) => (
-                          <FormItem>
+                          <FormItem className={formItemClass}>
                             <FormLabel className={formLabelClass}>Model Number</FormLabel>
                             <FormControl>
-                              <Input placeholder="" className="w-full" {...field} />
+                              <Input placeholder="" className={formControlClass} {...field} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -1298,7 +1308,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                         control={form.control}
                         name="manufacturer"
                         render={({ field }) => (
-                          <FormItem>
+                          <FormItem className={formItemClass}>
                             <FormLabel className={formLabelClass}>Manufacturer</FormLabel>
                             <Select
                               key={`manufacturer-${assetId ?? "new"}-${field.value}`}
@@ -1308,7 +1318,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                               value={field.value || undefined}
                             >
                               <FormControl>
-                                <SelectTrigger className="w-full">
+                                <SelectTrigger className={formControlClass}>
                                   <SelectValue placeholder="Select manufacturer">
                                     {field.value ? capitalizeStart(field.value) : undefined}
                                   </SelectValue>
@@ -1344,13 +1354,13 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="status"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>
                             Assignment Status <span className="text-[#DC2626]">*</span>
                           </FormLabel>
                           <Select onValueChange={field.onChange} value={field.value || undefined}>
                             <FormControl>
-                              <SelectTrigger className="w-full">
+                              <SelectTrigger className={formControlClass}>
                                 <SelectValue placeholder="" />
                               </SelectTrigger>
                             </FormControl>
@@ -1370,11 +1380,11 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="condition"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Condition</FormLabel>
                           <Select onValueChange={field.onChange} value={field.value || undefined}>
                             <FormControl>
-                              <SelectTrigger className="w-full">
+                              <SelectTrigger className={formControlClass}>
                                 <SelectValue placeholder="Select condition" />
                               </SelectTrigger>
                             </FormControl>
@@ -1405,7 +1415,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                           );
 
                         return (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Assigned To</FormLabel>
                           <Select
                             key={`assigned-${assetId ?? "new"}-${field.value}`}
@@ -1413,7 +1423,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                             value={field.value || undefined}
                           >
                             <FormControl>
-                              <SelectTrigger className="w-full">
+                              <SelectTrigger className={formControlClass}>
                                 <SelectValue placeholder={
                                   isLoadingEmployees 
                                     ? "Loading employees..." 
@@ -1461,7 +1471,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="location"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Location</FormLabel>
                           <Select
                             key={`location-${assetId ?? "new"}-${field.value}`}
@@ -1471,7 +1481,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                             value={field.value || undefined}
                           >
                             <FormControl>
-                              <SelectTrigger className="w-full">
+                              <SelectTrigger className={formControlClass}>
                                 <SelectValue placeholder="Select location">
                                   {field.value ? capitalizeStart(field.value) : undefined}
                                 </SelectValue>
@@ -1507,10 +1517,10 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="vendor"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Vendor</FormLabel>
                           <FormControl>
-                            <Input placeholder="" className="w-full" {...field} />
+                            <Input placeholder="" className={formControlClass} {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -1521,10 +1531,10 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="invoiceNumber"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Invoice Number</FormLabel>
                           <FormControl>
-                            <Input placeholder="" className="w-full" {...field} />
+                            <Input placeholder="" className={formControlClass} {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -1535,7 +1545,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="purchaseDate"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Purchase Date</FormLabel>
                           <FormControl>
                             <DatePicker
@@ -1552,7 +1562,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="cost"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>
                             Purchase Cost <span className="text-red-500">*</span>
                           </FormLabel>
@@ -1562,7 +1572,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                                 S$
                               </span>
                               <Input
-                                className="pl-9"
+                                className={cn(formControlClass, "pl-9")}
                                 inputMode="decimal"
                                 placeholder="0.00"
                                 value={field.value ?? ""}
@@ -1579,7 +1589,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       control={form.control}
                       name="warrantyExpiry"
                       render={({ field }) => (
-                        <FormItem>
+                        <FormItem className={formItemClass}>
                           <FormLabel className={formLabelClass}>Warranty Expiry Date</FormLabel>
                           <FormControl>
                             <DatePicker
@@ -1592,7 +1602,7 @@ export default function AssetForm({ assetId, initialAsset, onSuccess, formId, hi
                       )}
                     />
 
-                    <div className="space-y-1.5">
+                    <div className={formItemClass}>
                       <label className={formLabelClass}>Asset Image</label>
                       <button
                         type="button"

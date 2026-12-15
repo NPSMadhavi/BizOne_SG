@@ -14,10 +14,12 @@ export function AdditionalInfoTextarea({
   value,
   onChange,
   placeholder = "",
+  className,
 }: {
   value?: string | null;
   onChange: (value: string) => void;
   placeholder?: string;
+  className?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -25,7 +27,7 @@ export function AdditionalInfoTextarea({
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.max(38, el.scrollHeight)}px`;
+    el.style.height = `${Math.max(44, el.scrollHeight)}px`;
   }, [value]);
 
   return (
@@ -36,11 +38,11 @@ export function AdditionalInfoTextarea({
         onChange(e.target.value);
         const el = e.currentTarget;
         el.style.height = "auto";
-        el.style.height = `${Math.max(38, el.scrollHeight)}px`;
+        el.style.height = `${Math.max(44, el.scrollHeight)}px`;
       }}
       placeholder={placeholder}
       rows={1}
-      className="min-h-[38px] resize-none overflow-hidden"
+      className={["min-h-[44px] resize-none overflow-hidden", className].filter(Boolean).join(" ")}
     />
   );
 }

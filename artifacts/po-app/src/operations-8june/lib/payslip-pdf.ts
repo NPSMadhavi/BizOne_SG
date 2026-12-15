@@ -14,6 +14,7 @@ export type PayslipPdfData = {
   year: number;
   payPeriodStart: string;
   payPeriodEnd: string;
+  salaryPayDate?: string | null;
   basicRate: number;
   workingDays: number | null;
   basicPay: number;
@@ -42,14 +43,27 @@ function workingDays(value: number | null | undefined): string {
 function monthShort(month: number, year: number): string {
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const safeMonth = month >= 1 && month <= 12 ? month : 1;
-  return `${months[safeMonth - 1]}-${String(year).slice(-2)}`;
+  return `${months[safeMonth - 1]}-${year}`;
 }
 
 function shortDate(isoDate: string): string {
   const normalized = String(isoDate || "").slice(0, 10);
   const [yearStr, monthStr, dayStr] = normalized.split("-");
   if (!yearStr || !monthStr || !dayStr) return normalized;
-  return `${dayStr}.${monthStr}.${yearStr.slice(-2)}`;
+  return `${dayStr}.${monthStr}.${yearStr}`;
+}
+
+function defaultSalaryPayDate(payPeriodEnd: string): string {
+  const normalized = String(payPeriodEnd || "").slice(0, 10);
+  const [yearStr, monthStr] = normalized.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return normalized;
+  }
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextYear = month === 12 ? year + 1 : year;
+  return `${nextYear}-${String(nextMonth).padStart(2, "0")}-05`;
 }
 
 function monthFull(month: number): string {
@@ -69,7 +83,7 @@ export function payslipPdfFilename(employeeName: string, month: number, year: nu
   return `Payslip_${safeName}_${monthFull(month)}_${year}.pdf`;
 }
 
-function setTimes(doc: jsPDF, style: "normal" | "bold" = "normal", size = 11) {
+function setTimes(doc: jsPDF, style: "normal" | "bold" = "normal", size = 10.5) {
   doc.setFont("times", style);
   doc.setFontSize(size);
   doc.setTextColor(0, 0, 0);
@@ -77,25 +91,24 @@ function setTimes(doc: jsPDF, style: "normal" | "bold" = "normal", size = 11) {
 
 function drawBox(doc: jsPDF, x: number, y: number, w: number, h: number) {
   doc.setDrawColor(0, 0, 0);
-  doc.setLineWidth(0.7);
+  doc.setLineWidth(0.85);
   doc.setFillColor(255, 255, 255);
   doc.rect(x, y, w, h, "FD");
 }
 
-function fitText(doc: jsPDF, text: string, maxW: number, startSize: number, minSize = 8): number {
+function fitText(doc: jsPDF, text: string, maxW: number, startSize: number, minSize = 7): number {
   let size = startSize;
   doc.setFontSize(size);
   while (size > minSize && doc.getTextWidth(text) > maxW) {
-    size -= 0.5;
+    size -= 0.4;
     doc.setFontSize(size);
   }
   return size;
 }
 
 /**
- * Same client-side jsPDF download pattern as Purchase Order preview:
- * - `{ returnBase64: true }` for the preview canvas
- * - no options → `doc.save(filename)`
+ * Payslip layout matched to the approved sample image
+ * (thick borders, 3-column header, Salary Pay Date + CPF Deduction).
  */
 export async function generatePayslip_PDF(
   data: PayslipPdfData,
@@ -103,13 +116,13 @@ export async function generatePayslip_PDF(
 ): Promise<string | Blob | void> {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const pageW = doc.internal.pageSize.getWidth();
-  const margin = 12;
-  const tableX = margin;
-  const tableW = pageW - margin * 2;
-  const col1 = tableW * 0.3;
-  const col2 = tableW * 0.3;
+
+  const tableX = 10;
+  const tableW = pageW - 20;
+  const col1 = tableW * 0.2;
+  const col2 = tableW * 0.4;
   const col12 = col1 + col2;
-  const col3 = tableW - col12;
+  const col3 = tableW * 0.4;
   const x2 = tableX + col1;
   const x3 = tableX + col12;
 
@@ -117,148 +130,182 @@ export async function generatePayslip_PDF(
   const companyAddress = data.companyAddress || "";
   const employeeName = data.employeeName || "";
   const period = `${shortDate(data.payPeriodStart)} - ${shortDate(data.payPeriodEnd)}`;
+  const monthLabel = monthShort(data.month, data.year);
+  const salaryPayRaw =
+    data.salaryPayDate && String(data.salaryPayDate).trim()
+      ? String(data.salaryPayDate).slice(0, 10)
+      : defaultSalaryPayDate(data.payPeriodEnd);
+  const salaryPayDate = shortDate(salaryPayRaw);
+  const allowanceDisplay =
+    (Number(data.allowance) || 0) + (Number(data.bonus) || 0) + (Number(data.otherIncome) || 0);
 
-  let y = 16;
-  setTimes(doc, "bold", 18);
+  let y = 14;
+
+  setTimes(doc, "bold", 16.5);
   doc.setTextColor(62, 103, 197);
   const nameLines = doc.splitTextToSize(companyName, tableW) as string[];
   doc.text(nameLines, pageW / 2, y, { align: "center" });
-  y += nameLines.length * 7 + 2;
+  y += nameLines.length * 6.5 + 1.5;
 
-  setTimes(doc, "normal", 12);
+  setTimes(doc, "normal", 11);
   doc.setTextColor(0, 0, 0);
-  const addrLines = doc.splitTextToSize(companyAddress, tableW) as string[];
-  doc.text(addrLines, pageW / 2, y, { align: "center" });
-  y += addrLines.length * 5.4 + 10;
+  if (companyAddress) {
+    const addrLines = doc.splitTextToSize(companyAddress, tableW) as string[];
+    doc.text(addrLines, pageW / 2, y, { align: "center" });
+    y += addrLines.length * 5 + 9;
+  } else {
+    y += 6;
+  }
 
-  const headerH = 10;
+  // Header: PAYSLIP | month ........ period (no middle vertical line)
+  const headerH = 8;
   drawBox(doc, tableX, y, tableW, headerH);
+  doc.setLineWidth(0.85);
   doc.line(x2, y, x2, y + headerH);
-  doc.line(x3, y, x3, y + headerH);
   setTimes(doc, "bold", 12);
-  doc.text("PAYSLIP", tableX + 3, y + 6.6);
-  doc.text(monthShort(data.month, data.year), tableX + col1 + col2 / 2, y + 6.6, { align: "center" });
-  fitText(doc, period, col3 - 4, 11);
-  doc.text(period, tableX + col12 + col3 / 2, y + 6.6, { align: "center" });
+  doc.text("PAYSLIP", tableX + 2.5, y + 5.5);
+  doc.text(monthLabel, x2 + 2.5, y + 5.5);
+  fitText(doc, period, col3 - 4, 12);
+  doc.text(period, tableX + tableW - 3, y + 5.5, { align: "right" });
   y += headerH;
 
-  const empRows: { label: string; value: string; bold?: boolean }[] = [
-    { label: "Name :", value: employeeName, bold: true },
-    { label: "IC NO :", value: data.icNo || "", bold: true },
+  // Employee | Salary Pay Date
+  const empRows: { label: string; value: string; underline?: boolean }[] = [
+    { label: "Name :", value: employeeName, underline: true },
+    { label: "IC NO :", value: data.icNo || "", underline: true },
     { label: "Employee Code :", value: data.employeeCode || "" },
     { label: "Department :", value: data.department || "" },
     { label: "Job Title :", value: data.jobTitle || "" },
   ];
-  const labelW = 38;
-  const valueW = col12 - labelW - 6;
-  let empInnerH = 6;
-  setTimes(doc, "normal", 11);
+  // Align label/value divider with PAYSLIP header line (col1 = 20%)
+  const labelW = col1;
+  const valueW = col12 - labelW - 4;
+  let empInner = 4;
+  setTimes(doc, "normal", 10.5);
   for (const row of empRows) {
     const lines = doc.splitTextToSize(row.value || " ", valueW) as string[];
-    empInnerH += Math.max(6.2, lines.length * 5.2);
+    empInner += Math.max(5.8, lines.length * 4.8);
   }
-  const empH = Math.max(42, empInnerH);
+  const empH = Math.max(32, empInner);
 
+  // Heights matched to sample image (mm)
+  const payDateH = 7.8; // short Salary Pay Date row
+  const otherH = 7.8;
+  const cpfH = Math.max(empH - payDateH, 8) + 61.4; // spans rest of emp + payment body
+  const payBlockH = 61.4 + otherH;
+  const grossH = 7.1;
+  const netH = 25.4; // taller so Net Pay sits near bottom with gap after Employee CPF
+
+  // Left: full employee block
   drawBox(doc, tableX, y, col12, empH);
-  drawBox(doc, x3, y, col3, empH);
+  doc.setLineWidth(0.85);
   doc.line(tableX + labelW, y, tableX + labelW, y + empH);
 
-  let rowY = y + 7;
+  // Right: short Salary Pay Date, then tall CPF
+  drawBox(doc, x3, y, col3, payDateH);
+  drawBox(doc, x3, y + payDateH, col3, cpfH);
+
+  let rowY = y + 5.5;
   for (const row of empRows) {
-    setTimes(doc, "normal", 11);
-    doc.text(row.label, tableX + 3, rowY);
-    setTimes(doc, row.bold ? "bold" : "normal", 11);
+    setTimes(doc, "normal", 10.5);
+    doc.text(row.label, tableX + 2.5, rowY);
+    setTimes(doc, "bold", 10.5);
     const lines = doc.splitTextToSize(row.value || "", valueW) as string[];
-    doc.text(lines, tableX + labelW + 3, rowY);
-    const rowH = Math.max(6.2, lines.length * 5.2);
-    if (row.label === "Name :") {
-      doc.setLineWidth(0.7);
-      doc.line(tableX + labelW, rowY + 2.4, tableX + col12, rowY + 2.4);
+    doc.text(lines, tableX + labelW + 2.5, rowY);
+    const rowH = Math.max(5.8, lines.length * 4.8);
+    if (row.underline) {
+      doc.setLineWidth(0.85);
+      doc.line(tableX + labelW, rowY + 1.8, tableX + col12, rowY + 1.8);
     }
     rowY += rowH;
   }
 
-  setTimes(doc, "normal", 11);
-  doc.text("Deduction", x3 + 3, y + 7);
-  y += empH;
+  setTimes(doc, "bold", 10.5);
+  doc.text(`Salary Pay Date : ${salaryPayDate}`, x3 + 2.5, y + 5.2);
 
-  const payH = 74;
-  const otherH = 8;
-  const leftPayH = payH + otherH;
-  drawBox(doc, tableX, y, col12, leftPayH);
-  drawBox(doc, x3, y, col3, payH);
-  drawBox(doc, x3, y + payH, col3, otherH);
+  const payTop = y + empH;
+  drawBox(doc, tableX, payTop, col12, payBlockH);
+  drawBox(doc, x3, y + payDateH + cpfH, col3, otherH);
 
-  setTimes(doc, "normal", 11);
-  doc.text("Payment :", tableX + 3, y + 8);
+  setTimes(doc, "normal", 10.5);
+  doc.text("Payment :", tableX + 2.5, payTop + 6);
 
-  const payItems: { label: string; value: string; gapBefore?: number }[] = [
+  const topItems = [
     { label: "Basic Rate", value: money(data.basicRate) },
     { label: "Working Days", value: workingDays(data.workingDays) },
     { label: "Basic Pay", value: money(data.basicPay) },
-    { label: "Overtime", value: money(data.overtime), gapBefore: 8 },
-    { label: "Allowance", value: money(data.allowance) },
-    { label: "Bonus", value: money(data.bonus) },
-    { label: "Other Income / Benefits", value: money(data.otherIncome) },
   ];
-  let payY = y + 16;
-  for (const item of payItems) {
-    if (item.gapBefore) payY += item.gapBefore;
-    setTimes(doc, "normal", 11);
-    doc.text(item.label, tableX + 3, payY);
-    doc.text(item.value, tableX + col12 - 3, payY, { align: "right" });
-    payY += 6;
+  let payY = payTop + 18;
+  for (const item of topItems) {
+    setTimes(doc, "normal", 10.5);
+    doc.text(item.label, tableX + 2.5, payY);
+    doc.text(item.value, tableX + col12 - 2.5, payY, { align: "right" });
+    payY += 6.2;
   }
 
-  setTimes(doc, "normal", 11);
-  doc.text(`Employee Amount = SGD ${money(data.employeeCpf)}`, x3 + 3, y + 36);
-  doc.text(`Employer Amount = SGD ${money(data.employerCpf)}`, x3 + 3, y + 43);
-  doc.text(`Other : ${money(data.otherDeductions)}`, x3 + 3, y + payH + 5.6);
-  y += leftPayH;
+  // Large gap; Allowance aligns with Other row
+  const allowY = payTop + 61.4 + 5.5;
+  setTimes(doc, "normal", 10.5);
+  doc.text("Overtime", tableX + 2.5, allowY - 6.2);
+  doc.text(money(data.overtime), tableX + col12 - 2.5, allowY - 6.2, { align: "right" });
+  doc.text("Allowance", tableX + 2.5, allowY);
+  doc.text(money(allowanceDisplay), tableX + col12 - 2.5, allowY, { align: "right" });
 
-  const grossH = 10;
-  drawBox(doc, tableX, y, col12, grossH);
-  drawBox(doc, x3, y, col3, grossH);
-  setTimes(doc, "normal", 11);
-  doc.text("Gross pay", tableX + 3, y + 6.6);
-  doc.text(money(data.grossPay), tableX + col12 - 3, y + 6.6, { align: "right" });
-  setTimes(doc, "bold", 11);
-  doc.text(`Monthly Gross : SGD ${money(data.grossPay)}`, x3 + 3, y + 6.6);
-  y += grossH;
+  // CPF content ~1/3 down the tall CPF cell (matches sample image)
+  const cpfTop = y + payDateH;
+  const cpfTitleY = cpfTop + cpfH * 0.34;
+  setTimes(doc, "bold", 10.5);
+  doc.text("CPF Deduction :", x3 + 2.5, cpfTitleY);
+  setTimes(doc, "normal", 10.5);
+  doc.text(`Employee CPF = SGD ${money(data.employeeCpf)}`, x3 + 2.5, cpfTitleY + 10);
+  doc.text(`Employer CPF = SGD ${money(data.employerCpf)}`, x3 + 2.5, cpfTitleY + 16.2);
 
-  const netH = 22;
-  drawBox(doc, tableX, y, col12, netH);
-  drawBox(doc, x3, y, col3, netH);
-  setTimes(doc, "normal", 11);
-  doc.text("Employee CPF", tableX + 3, y + 7);
-  doc.text(money(data.employeeCpf), tableX + col12 - 3, y + 7, { align: "right" });
-  setTimes(doc, "bold", 11);
-  doc.text("Net Pay", tableX + 3, y + 16.5);
-  doc.text(money(data.netPay), tableX + col12 - 3, y + 16.5, { align: "right" });
-  y += netH;
+  doc.text(`Other : ${money(data.otherDeductions)}`, x3 + 2.5, allowY);
+  y = payTop + payBlockH;
 
-  const sigH = 28;
+  // Gross + Net merged (no line below Gross); Monthly Gross + empty merged
+  drawBox(doc, tableX, y, col12, grossH + netH);
+  drawBox(doc, x3, y, col3, grossH + netH);
+
+  setTimes(doc, "normal", 10.5);
+  doc.text("Gross pay", tableX + 2.5, y + 4.8);
+  doc.text(money(data.grossPay), tableX + col12 - 2.5, y + 4.8, { align: "right" });
+  setTimes(doc, "bold", 10.5);
+  doc.text(`Monthly Gross : SGD ${money(data.grossPay)}`, x3 + 2.5, y + 4.8);
+
+  setTimes(doc, "normal", 10.5);
+  doc.text("Employee CPF", tableX + 2.5, y + grossH + 5.5);
+  doc.text(money(data.employeeCpf), tableX + col12 - 2.5, y + grossH + 5.5, { align: "right" });
+  // Large gap then Net Pay bold at bottom — no line above Net Pay (matches sample)
+  setTimes(doc, "bold", 10.5);
+  doc.text("Net Pay", tableX + 2.5, y + grossH + netH - 4.5);
+  doc.text(money(data.netPay), tableX + col12 - 2.5, y + grossH + netH - 4.5, { align: "right" });
+  y += grossH + netH;
+
+  // Signature — Employee left, name left, company left
+  const sigH = 25.4; // 72pt
   drawBox(doc, tableX, y, col1, sigH);
   drawBox(doc, x2, y, col2, sigH);
   drawBox(doc, x3, y, col3, sigH);
-  setTimes(doc, "normal", 11);
-  doc.text("Employee", tableX + col1 - 3, y + sigH - 6, { align: "right" });
 
-  const lineY = y + sigH - 12;
-  doc.setLineWidth(0.7);
-  doc.line(x2 + 2, lineY, x2 + col2 - 2, lineY);
-  doc.line(x3 + 2, lineY, x3 + col3 - 2, lineY);
+  setTimes(doc, "normal", 10.5);
+  doc.text("Employee", tableX + 2.5, y + sigH - 4, { align: "left" });
 
-  setTimes(doc, "bold", 11);
-  const empSigSize = fitText(doc, employeeName, col2 - 6, 11, 8);
+  const lineY = y + sigH - 10;
+  doc.setLineWidth(0.85);
+  doc.line(x2 + 1.5, lineY, x2 + col2 - 1.5, lineY);
+  doc.line(x3 + 1.5, lineY, x3 + col3 - 1.5, lineY);
+
+  setTimes(doc, "bold", 10.5);
+  const empSigSize = fitText(doc, employeeName, col2 - 5, 10.5, 7);
   doc.setFontSize(empSigSize);
-  doc.text(employeeName, x2 + 3, lineY + 6);
-  const coSigSize = fitText(doc, companyName, col3 - 6, 11, 8);
+  doc.text(employeeName, x2 + 2.5, lineY + 5, { align: "left" });
+  const coSigSize = fitText(doc, companyName, col3 - 5, 10.5, 7);
   doc.setFontSize(coSigSize);
-  doc.text(companyName, x3 + 3, lineY + 6);
+  doc.text(companyName, x3 + 2.5, lineY + 5, { align: "left" });
 
-  y += sigH + 10;
-  setTimes(doc, "bold", 11);
+  y += sigH + 8;
+  setTimes(doc, "bold", 10.5);
   doc.text("***Computer Generated Payslip, No Signature Required***", pageW / 2, y, {
     align: "center",
   });
@@ -267,8 +314,6 @@ export async function generatePayslip_PDF(
   if (options?.returnBase64) return doc.output("datauristring").split(",")[1];
   if (options?.returnBlob) return doc.output("blob");
 
-  // Prefer blob + <a download> over doc.save() so downloads still work after async
-  // fetches (browsers often block doc.save() once the user-gesture token expires).
   const blob = doc.output("blob");
   const url = window.URL.createObjectURL(blob);
   const anchor = document.createElement("a");

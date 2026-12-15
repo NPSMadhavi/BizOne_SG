@@ -1,3 +1,4 @@
+import { OptionalMark } from "@/components/optional-mark";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -760,7 +761,7 @@ export default function CustomersPage() {
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>
                   Quotation Terms &amp; Conditions{" "}
-                  <span className="text-xs font-normal text-[#64748B]">(optional)</span>
+                  <OptionalMark className="text-xs" />
                 </Label>
                 <Textarea
                   value={form.quotationTerms || ""}
@@ -776,7 +777,7 @@ export default function CustomersPage() {
               <div className={fieldItemClass}>
                 <Label className={formLabelClass}>
                   Invoice Terms &amp; Conditions{" "}
-                  <span className="text-xs font-normal text-[#64748B]">(optional)</span>
+                  <OptionalMark className="text-xs" />
                 </Label>
                 <Textarea
                   value={form.invoiceTerms || ""}

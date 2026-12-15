@@ -308,8 +308,8 @@ export default function WarehousesPage() {
       </ManagementTableCard>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className={cn(whModalShellClass, "sm:max-w-[560px]")}>
-          <div className="relative overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-5 pt-6">
+        <DialogContent className={cn(whModalShellClass, "flex flex-col overflow-hidden sm:max-w-[560px]")}>
+          <div className="relative shrink-0 overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-3.5 pt-4">
             <div
               className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
               aria-hidden
@@ -333,7 +333,7 @@ export default function WarehousesPage() {
             </DialogHeader>
           </div>
 
-          <div className="space-y-4 px-6 py-5">
+          <div className="space-y-3 px-6 py-3.5">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className={whFieldLabelClass}>
@@ -463,7 +463,7 @@ export default function WarehousesPage() {
             </div>
           </div>
 
-          <DialogFooter className="gap-2 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-4 sm:justify-end sm:space-x-0 sm:gap-2">
+          <DialogFooter className="flex shrink-0 flex-row items-center justify-end gap-3 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-3 sm:justify-end sm:space-x-0">
             <Button
               type="button"
               variant="outline"
@@ -493,7 +493,7 @@ export default function WarehousesPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete}>Delete</AlertDialogAction>
+            <AlertDialogAction onClick={handleDelete} className="bg-red-600 text-white hover:bg-red-700">Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

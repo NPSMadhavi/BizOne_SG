@@ -60,7 +60,7 @@ const PAGES: PageEntry[] = [
   { label: "Vendor Invoices", href: "/vendor-invoices", keywords: ["pi", "bill", "payable"], category: "Transactions", path: ["Purchases", "Vendor Invoices"], module: "vendor_invoices" },
   { label: "Debit Notes", href: "/debit-notes", keywords: ["dn", "debit"], category: "Transactions", path: ["Purchases", "Debit Notes"], module: "debit_notes" },
 
-  { label: "Quotations", href: "/quotations", keywords: ["quote", "sales quotation"], category: "Transactions", path: ["Sales", "Quotations"], module: "quotations" },
+  { label: "Sales Quotations", href: "/quotations", keywords: ["quote", "sales quotation", "quotations"], category: "Transactions", path: ["Sales", "Sales Quotations"], module: "quotations" },
   { label: "Sales Orders", href: "/sales-orders", keywords: ["so", "order"], category: "Transactions", path: ["Sales", "Sales Orders"], module: "sales_orders" },
   { label: "Proforma Invoices", href: "/proforma-invoices", keywords: ["proforma"], category: "Transactions", path: ["Sales", "Proforma Invoices"], module: "proforma_invoices" },
   { label: "Tax Invoices", href: "/invoices", keywords: ["invoice", "sales invoice", "bill"], category: "Transactions", path: ["Sales", "Tax Invoices"], module: "invoices" },
@@ -114,6 +114,7 @@ const PAGES: PageEntry[] = [
   { label: "User Management", href: "/admin", keywords: ["users", "roles"], category: "System", path: ["User Management"], module: "user_management" },
   { label: "Audit Log", href: "/audit-log", keywords: ["audit"], category: "System", path: ["Audit Log"], module: "audit_log" },
   { label: "Settings", href: "/settings", keywords: ["config"], category: "System", path: ["Settings"], module: "settings" },
+  { label: "CPF %", href: "/settings?tab=cpf", keywords: ["cpf", "cpf rates", "cpf percent", "contribution rates"], category: "System", path: ["Settings", "CPF %"], module: "settings" },
   { label: "Backup & Restore", href: "/settings/backups", keywords: ["backup", "restore"], category: "System", path: ["Backup & Restore"], module: "settings", singaporeOnly: true },
   { label: "Year End Process", href: "/settings/year-end", keywords: ["financial year", "close year", "year end"], category: "System", path: ["Year End Process"], module: "settings", singaporeOnly: true },
   { label: "Report Design", href: "/report-templates", keywords: ["report templates", "template"], category: "System", path: ["Report Design"], module: "report_templates" },
@@ -122,7 +123,7 @@ const PAGES: PageEntry[] = [
 /** Map API document types → module breadcrumb prefix */
 const DOC_PATH: Record<string, { category: string; path: string[] }> = {
   invoice: { category: "Transactions", path: ["Sales", "Tax Invoices"] },
-  quotation: { category: "Transactions", path: ["Sales", "Quotations"] },
+  quotation: { category: "Transactions", path: ["Sales", "Sales Quotations"] },
   sales_order: { category: "Transactions", path: ["Sales", "Sales Orders"] },
   delivery_order: { category: "Transactions", path: ["Sales", "Delivery Orders"] },
   credit_note: { category: "Transactions", path: ["Sales", "Credit Notes"] },

@@ -12,8 +12,9 @@ import { useToast } from "@/hooks/use-toast";
 import { useVedaFormActions } from "@/hooks/useVedaFormActions";
 import { useAuth } from "@/contexts/auth-context";
 import { useParams } from "wouter";
-import { Check, AlertTriangle, RefreshCw, Plus, ArrowLeft, Eye, BookOpen } from "lucide-react";
+import { Check, AlertTriangle, RefreshCw, Plus, ArrowLeft, Eye, BookOpen, Save } from "lucide-react";
 import { VendorCreateDialog } from "@/components/vendor-create-dialog";
+import { FormStickyActions } from "@/components/form-sticky-actions";
 import { useVoucherAttachment } from "@/components/voucher-document-upload";
 import { isInternationalParty } from "@/lib/countries";
 import { PdfPreviewModal } from "@/components/pdf-preview-modal";
@@ -23,6 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { isGeneralParty, isManpowerParty } from "@/lib/party-usage";
+import { filterDocsByManpowerScope } from "@/lib/doc-manpower";
 import { withReturnTo } from "@/lib/return-to";
 import { CURRENCIES, formatExchangeRate } from "@/lib/currencies";
 import { CurrencySelect } from "@/components/currency-select";
@@ -85,6 +87,7 @@ export default function VendorInvoiceEdit() {
   const [remindersEnabled, setRemindersEnabled] = useState(false);
   const [reminderStartAfterDay, setReminderStartAfterDay] = useState(15);
   const [reminderEmails, setReminderEmails] = useState<string[]>([]);
+  const [customerPoRef, setCustomerPoRef] = useState("");
   const [vendorSearch, setVendorSearch] = useState("");
   const [selectedVendor, setSelectedVendor] = useState<any>(null);
   const [vendorFromPo, setVendorFromPo] = useState(false);
@@ -139,12 +142,14 @@ export default function VendorInvoiceEdit() {
   });
 
   const { data: pos = [] } = useQuery<any[]>({
-    queryKey: ["purchase-orders-confirmed-edit", selectedCompany?.id],
+    queryKey: ["purchase-orders-confirmed-edit", selectedCompany?.id, isManpower],
     queryFn: async () => {
       const res = await fetch("/api/purchase-orders?status=confirmed", { credentials: "include" });
       if (!res.ok) return [];
       const all = await res.json();
-      return all.filter((p: any) => p.status === "confirmed" || p.status === "sent");
+      const confirmed = all.filter((p: any) => p.status === "confirmed" || p.status === "sent");
+      // Purchase VI → general POs only; Manpower VI → manpower POs only
+      return filterDocsByManpowerScope(confirmed, isManpower);
     },
   });
 
@@ -181,6 +186,7 @@ export default function VendorInvoiceEdit() {
     setRemindersEnabled(!!pi.remindersEnabled);
     setReminderStartAfterDay(pi.reminderStartAfterDay != null && pi.reminderStartAfterDay !== "" ? Number(pi.reminderStartAfterDay) : 15);
     setReminderEmails(Array.isArray(pi.reminderEmails) ? pi.reminderEmails.map(String) : []);
+    setCustomerPoRef(pi.customerPoRef || "");
     setVendorSearch(pi.vendorName || "");
     setSelectedVendor(null);
     setSelectedPoIds(Array.isArray(pi.poIds) ? pi.poIds.map(Number) : []);
@@ -488,6 +494,7 @@ export default function VendorInvoiceEdit() {
       ? selectedPoIds.filter(x => x !== po.id)
       : [...selectedPoIds, po.id];
     setSelectedPoIds(newIds);
+    setPoPickerOpen(false);
 
     const newSelectedPos = pos.filter((p: any) => newIds.includes(p.id));
     if (newIds.length > 0) loadPoItems(newSelectedPos);
@@ -540,7 +547,7 @@ export default function VendorInvoiceEdit() {
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (openPreview = true) => {
     if (!piNumber.trim()) { toast({ title: "Error", description: "Vendor PI number is required", variant: "destructive" }); return; }
     if (!vendorName) {
       toast({
@@ -564,6 +571,7 @@ export default function VendorInvoiceEdit() {
           vendorName,
           poIds: selectedPoIds,
           poNumbers: poNumbers || null,
+          customerPoRef: customerPoRef.trim() || null,
           currency,
           totalAmount: computedTotal,
           items: normalizeViItemsForApi(lineItems),
@@ -586,6 +594,7 @@ export default function VendorInvoiceEdit() {
           authorisedSignature: authorisedSignature || null,
           discountAmount,
           salesPerson: salesPerson || null,
+          status: openPreview ? "pending" : "draft",
           manpowerDetails: isManpower
             ? {
                 workLocation,
@@ -602,7 +611,7 @@ export default function VendorInvoiceEdit() {
         throw new Error(err.error || "Failed to update");
       }
       const updated = await res.json();
-      toast({ title: "Vendor PI Updated" });
+      toast({ title: openPreview ? "Vendor PI Updated" : "Draft Saved" });
       qc.setQueryData(["vendor-invoices"], (old: any) =>
         Array.isArray(old)
           ? old.map((d: any) => (d.id === updated.id ? { ...d, ...updated } : d))
@@ -612,8 +621,12 @@ export default function VendorInvoiceEdit() {
       await qc.invalidateQueries({ queryKey: ["vendor-invoices"] });
       await qc.invalidateQueries({ queryKey: ["vendor-invoice", id] });
       await invalidateInventoryQueries(qc);
-      setSavedDoc(updated);
-      setShowPreview(true);
+      if (openPreview) {
+        setSavedDoc(updated);
+        setShowPreview(true);
+      } else {
+        setLocation("/vendor-invoices");
+      }
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally {
@@ -622,9 +635,9 @@ export default function VendorInvoiceEdit() {
   };
 
   useVedaFormActions({
-    onSave: () => { void handleSave(); },
-    onPreview: () => { void handleSave(); },
-    onDownload: () => { void handleSave(); },
+    onSave: () => { void handleSave(false); },
+    onPreview: () => { void handleSave(true); },
+    onDownload: () => { void handleSave(true); },
   });
 
   if (isLoading || (pi && !initialized.current)) {
@@ -657,7 +670,7 @@ export default function VendorInvoiceEdit() {
           <CardTitle className="text-lg">Invoice Details</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 items-start">
             <div className="space-y-1.5">
               <Label>Vendor Invoice Number <span className="text-destructive">*</span></Label>
               <Input
@@ -668,6 +681,17 @@ export default function VendorInvoiceEdit() {
             <div className="space-y-1.5">
               <Label>Vendor Invoice Date</Label>
               <SyncBridgeDatePicker value={piDate} onChange={setPiDate} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>
+                Customer PO Ref No.{" "}
+                <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Input
+                value={customerPoRef}
+                onChange={(e) => setCustomerPoRef(e.target.value)}
+                placeholder=""
+              />
             </div>
             <div className="space-y-1.5">
               <Label className="flex items-center gap-1.5">
@@ -727,36 +751,21 @@ export default function VendorInvoiceEdit() {
                   </Popover>
                 );
               })()}
-              <p className="text-xs text-muted-foreground">
-                {isManpower
-                  ? "Manpower / services invoices post to Cost of Services (5010)."
-                  : "Goods purchases post to Cost of Goods Sold (5000) on Profit & Loss."}
-              </p>
-              {expenseAccountId && expenseAccountId !== "none" && (
-                <p className="text-xs text-emerald-700 flex items-center gap-1">
-                  ✓ Will auto-post: DR {expenseAccounts.find((a: any) => String(a.id) === expenseAccountId)?.name} / CR Accounts Payable
-                </p>
-              )}
             </div>
           </div>
 
-          <div className="rounded-md border bg-muted/20 p-3 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="rounded-md border bg-muted/20 p-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 items-start">
               <div className="space-y-1.5"><Label>Payment Terms</Label><PaymentTermsSelect value={paymentTerms} onChange={setPaymentTerms} /></div>
               <div className="space-y-1.5"><Label>Due Date</Label><SyncBridgeDatePicker value={dueDate} onChange={setDueDate} /></div>
               <div className="space-y-1.5"><Label>Planned Payment Date</Label><SyncBridgeDatePicker value={plannedPaymentDate} onChange={setPlannedPaymentDate} /></div>
             </div>
-            <VendorInvoicePaymentReminders
-              enabled={remindersEnabled}
-              onEnabledChange={setRemindersEnabled}
-              startAfterDay={reminderStartAfterDay}
-              onStartAfterDayChange={setReminderStartAfterDay}
-              emails={reminderEmails}
-              onEmailsChange={setReminderEmails}
-            />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 items-start">
+          <div className={cn(
+            "grid grid-cols-1 gap-4 sm:grid-cols-2 items-start",
+            isManpower ? "xl:grid-cols-4" : "lg:grid-cols-3",
+          )}>
             <div className="space-y-1.5">
               <Label>Vendor <span className="text-destructive">*</span></Label>
               <div className="relative">
@@ -819,11 +828,6 @@ export default function VendorInvoiceEdit() {
               {selectedVendor && (
                 <p className="text-xs text-primary flex items-center gap-1">
                   <Check className="h-3 w-3" /> Selected from vendor directory
-                </p>
-              )}
-              {vendorFromPo && !selectedVendor && vendorSearch && (
-                <p className="text-xs text-amber-600 flex items-center gap-1">
-                  <Check className="h-3 w-3" /> Auto-filled from PO — PO list locked to this vendor
                 </p>
               )}
               {!selectedVendor && !vendorFromPo && vendorSearch && (
@@ -941,9 +945,15 @@ export default function VendorInvoiceEdit() {
               <Label>Currency</Label>
               <CurrencySelect value={currency} onValueChange={setCurrency} />
             </div>
+            {isManpower && (
+              <div className="space-y-1.5">
+                <Label>Work Location / Site</Label>
+                <Input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} />
+              </div>
+            )}
           </div>
 
-          <div className={`grid grid-cols-1 gap-4 ${isManpower ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 items-start">
             <div className="space-y-1.5">
               <Label>GST Treatment</Label>
               <Select value={gstTreatment} onValueChange={v => { setGstTreatment(v); if (v !== "standard_rated") setGstInclusive(false); }}>
@@ -969,14 +979,16 @@ export default function VendorInvoiceEdit() {
                 <Label htmlFor="gst-inclusive-edit" className="cursor-pointer font-normal text-sm">GST Inclusive</Label>
               </div>
             </div>
-            {isManpower && (
-              <div className="space-y-1.5">
-                <Label>Work Location / Site</Label>
-                <Input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} />
-              </div>
-            )}
+            <VendorInvoicePaymentReminders
+              enabled={remindersEnabled}
+              onEnabledChange={setRemindersEnabled}
+              startAfterDay={reminderStartAfterDay}
+              onStartAfterDayChange={setReminderStartAfterDay}
+              emails={reminderEmails}
+              onEmailsChange={setReminderEmails}
+            />
             <div className="space-y-1.5">
-              <Label>Notes</Label>
+              <Label>Internal Notes</Label>
               <Input
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -1045,37 +1057,51 @@ export default function VendorInvoiceEdit() {
         }}
       />
 
-      <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-lg">Additional Information</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <VendorInvoiceAdditionalInfo
-            customerNote={customerNote}
-            onCustomerNoteChange={setCustomerNote}
-            deliveryInstructions={deliveryInstructions}
-            onDeliveryInstructionsChange={setDeliveryInstructions}
-            termsAndConditions={termsAndConditions}
-            onTermsAndConditionsChange={setTermsAndConditions}
-            authorisedSignature={authorisedSignature}
-            onAuthorisedSignatureChange={setAuthorisedSignature}
-          />
-        </CardContent>
-      </Card>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-stretch">
+        <Card className="min-w-0 flex-1">
+          <CardHeader className="pb-4">
+            <CardTitle className="text-lg">Additional Information</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <VendorInvoiceAdditionalInfo
+              customerNote={customerNote}
+              onCustomerNoteChange={setCustomerNote}
+              deliveryInstructions={deliveryInstructions}
+              onDeliveryInstructionsChange={setDeliveryInstructions}
+              termsAndConditions={termsAndConditions}
+              onTermsAndConditionsChange={setTermsAndConditions}
+              authorisedSignature={authorisedSignature}
+              onAuthorisedSignatureChange={setAuthorisedSignature}
+            />
+          </CardContent>
+        </Card>
+        <div className="w-full max-w-xl shrink-0 lg:self-stretch [&>div]:h-full [&>div]:max-w-none">
+          {attachment.node}
+        </div>
+      </div>
 
-      {attachment.node}
-
-      <div className="flex items-center justify-end gap-2">
-        <Button variant="outline" onClick={handleCancel}>Cancel</Button>
+      <FormStickyActions>
+        <Button type="button" variant="outline" onClick={handleCancel}>Cancel</Button>
         <Button
-          onClick={handleSave}
+          type="button"
+          variant="outline"
           disabled={saving}
-          className="gap-2 bg-[#2563EB] hover:bg-[#1d4ed8] text-white"
+          className="gap-2"
+          onClick={() => void handleSave(false)}
+        >
+          <Save className="h-4 w-4" />
+          {saving ? "Saving..." : "Save as Draft"}
+        </Button>
+        <Button
+          type="button"
+          disabled={saving}
+          className="gap-2"
+          onClick={() => void handleSave(true)}
         >
           <Eye className="h-4 w-4" />
           {saving ? "Saving..." : "Save & Preview"}
         </Button>
-      </div>
+      </FormStickyActions>
 
       <VendorCreateDialog
         open={newVendorOpen}

@@ -27,6 +27,50 @@ export function isAgentEngineConfigured(): boolean {
   );
 }
 
+/** Log Agent Engine reachability without the API key (startup diagnostics). */
+export async function logAgentEngineStatus(log?: { info?: Function; warn?: Function }): Promise<void> {
+  const baseUrl = (process.env.AGENT_ENGINE_URL || "").trim().replace(/\/$/, "");
+  const apiKey = (process.env.AGENT_ENGINE_API_KEY || "").trim();
+  const brain = (process.env.VEDA_BRAIN || "").trim().toLowerCase();
+  if (brain !== "engine") {
+    log?.info?.({ brain: brain || "off" }, "[ai] Agent Engine brain is off (gateway loop)");
+    return;
+  }
+  if (!baseUrl || !apiKey) {
+    log?.warn?.({}, "[ai] VEDA_BRAIN=engine but AGENT_ENGINE_URL / AGENT_ENGINE_API_KEY is not set");
+    return;
+  }
+  let host = baseUrl;
+  try {
+    const u = new URL(baseUrl);
+    host = `${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname.replace(/\/$/, "") || ""}`;
+  } catch { /* keep raw */ }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      headers: { Accept: "application/json", "X-API-Key": apiKey },
+      signal: controller.signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      log?.warn?.({ host, status: res.status }, "[ai] Agent Engine rejected the API key");
+      return;
+    }
+    if (!res.ok) {
+      log?.warn?.({ host, status: res.status }, "[ai] Agent Engine health check failed");
+      return;
+    }
+    log?.info?.({ host, status: res.status, apiKey: "configured" }, "[ai] Agent Engine reachable");
+  } catch (e: any) {
+    log?.warn?.(
+      { host, err: String(e?.name || e?.message || e).slice(0, 120) },
+      "[ai] Agent Engine is configured but not reachable (check AGENT_ENGINE_URL; prefer https://…/agent over :8100)",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function defaultTimeoutMs(): number {
   const cfg = getVedaRuntimeConfig().engine || {};
   const fallback = Number(cfg.defaultTimeoutMs || 60_000);

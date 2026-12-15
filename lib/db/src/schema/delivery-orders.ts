@@ -19,6 +19,8 @@ export const deliveryOrdersTable = pgTable("delivery_orders", {
   deliveryInstructions: text("delivery_instructions"),
   customerNote: text("customer_note"),
   authorisedSignature: text("authorised_signature"),
+  attachmentPath: text("attachment_path"),
+  attachmentName: text("attachment_name"),
   invId: integer("inv_id"),
   invNumber: text("inv_number"),
   soId: integer("so_id"),

@@ -6,6 +6,27 @@ import { logAudit } from "../lib/audit.js";
 import { reverseCreditNoteStock, syncCreditNoteStock } from "../lib/credit-note-stock.js";
 import { softDeleteById } from "../lib/soft-delete.js";
 import { syncInvoiceStatusByRefInvNumber } from "../lib/invoice-credits.js";
+import { applyVoucherAttachment, sendVoucherFile, VOUCHER_UPLOAD_FOLDERS } from "../lib/operations-upload.js";
+import { ensureCompanyDocumentTables } from "../lib/company-database.js";
+import { healDebitCreditNoteColumns } from "../lib/heal-debit-credit-note-columns.js";
+import { extractPostgresError, sanitizeErrorMessage } from "../lib/safe-error.js";
+
+function isMissingSchemaError(err: unknown): boolean {
+  const { pgCode } = extractPostgresError(err);
+  const msg = err instanceof Error ? err.message : String(err);
+  return pgCode === "42P01" || pgCode === "42703" || /does not exist|Failed query/i.test(msg);
+}
+
+async function withDocumentSchemaRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    await healDebitCreditNoteColumns(pool);
+    await ensureCompanyDocumentTables(pool).catch(() => undefined);
+    return await fn();
+  }
+}
 
 declare module "express-session" {
   interface SessionData {
@@ -110,73 +131,96 @@ router.post("/credit-notes", async (req, res): Promise<void> => {
 
   const {
     customerName, customerAddress, contactPerson, contactEmail,
-    refInvNumber, soId, soNumber, reason, issueDate, currency,
-    paymentTerms, notes, isPrivate,
+    refInvNumber, soId, soNumber, reason, issueDate, invoiceIssueDate, currency,
+    paymentTerms, notes, customerNote, deliveryInstructions, termsAndConditions, isPrivate,
     items, subtotal, discountAmount, taxRate, tax, totalAmount,
     status, manpowerDetails,
   } = req.body;
 
   if (!customerName?.trim()) { res.status(400).json({ error: "Customer name is required" }); return; }
 
-  const cnNumber = await nextDocNumber("cn", companyId);
+  try {
+    await healDebitCreditNoteColumns(pool);
+    await ensureCompanyDocumentTables(pool).catch(() => undefined);
+    const cnNumber = await nextDocNumber("cn", companyId);
+    const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.creditNote);
 
-  const [doc] = await db.insert(creditNotesTable).values({
-    cnNumber,
-    companyId,
-    customerName: customerName.trim(),
-    customerAddress: customerAddress || null,
-    contactPerson: contactPerson || null,
-    contactEmail: contactEmail || null,
-    refInvNumber: refInvNumber || null,
-    soId: soId ? Number(soId) : null,
-    soNumber: soNumber || null,
-    reason: reason || null,
-    issueDate: issueDate || null,
-    currency: currency || "SGD",
-    paymentTerms: paymentTerms || null,
-    notes: notes || null,
-    isPrivate: isPrivate ?? false,
-    items: items ?? [],
-    subtotal: String(subtotal ?? 0),
-    discountAmount: String(discountAmount ?? 0),
-    taxRate: String(taxRate ?? 9),
-    tax: String(tax ?? 0),
-    totalAmount: String(totalAmount ?? 0),
-    status: status === "confirmed" ? "confirmed" : "draft",
-    manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
-    createdBy: userId,
-  }).returning();
-
-  await upsertCustomer(companyId, customerName, customerAddress, contactPerson, contactEmail);
-
-  // Confirm-on-create must post stock return (frontend POSTs status=confirmed, not /confirm)
-  if (doc.status === "confirmed") {
-    try {
-      await syncCreditNoteStock({
+    const [doc] = await withDocumentSchemaRetry(() =>
+      db.insert(creditNotesTable).values({
+        cnNumber,
         companyId,
-        creditNoteId: doc.id,
-        cnNumber: doc.cnNumber,
-        items: (doc.items as any[]) || [],
-        userId,
-        username: (req.session as any).username,
-      });
-    } catch (e: any) {
-      await db.update(creditNotesTable).set({ status: "draft" }).where(eq(creditNotesTable.id, doc.id));
-      res.status(400).json({
-        error: e.message || "Failed to post credit note stock return",
-        creditNoteId: doc.id,
-        cnNumber: doc.cnNumber,
-      });
-      return;
-    }
-  }
+        customerName: customerName.trim(),
+        customerAddress: customerAddress || null,
+        contactPerson: contactPerson || null,
+        contactEmail: contactEmail || null,
+        refInvNumber: refInvNumber || null,
+        soId: soId ? Number(soId) : null,
+        soNumber: soNumber || null,
+        reason: reason || null,
+        issueDate: issueDate || null,
+        invoiceIssueDate: invoiceIssueDate || null,
+        currency: currency || "SGD",
+        paymentTerms: paymentTerms || null,
+        notes: notes || null,
+        customerNote: customerNote || null,
+        deliveryInstructions: deliveryInstructions || null,
+        termsAndConditions: termsAndConditions || null,
+        isPrivate: isPrivate ?? false,
+        items: items ?? [],
+        subtotal: String(subtotal ?? 0),
+        discountAmount: String(discountAmount ?? 0),
+        taxRate: String(taxRate ?? 9),
+        tax: String(tax ?? 0),
+        totalAmount: String(totalAmount ?? 0),
+        status: status === "confirmed" ? "confirmed" : "draft",
+        manpowerDetails: manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null,
+        createdBy: userId,
+        ...attachment,
+      }).returning(),
+    );
 
-  if (doc.status === "confirmed") {
-    await syncInvoiceStatusByRefInvNumber(companyId, doc.refInvNumber).catch(() => undefined);
+    await upsertCustomer(companyId, customerName, customerAddress, contactPerson, contactEmail);
+
+    // Confirm-on-create must post stock return (frontend POSTs status=confirmed, not /confirm)
+    if (doc.status === "confirmed") {
+      try {
+        await syncCreditNoteStock({
+          companyId,
+          creditNoteId: doc.id,
+          cnNumber: doc.cnNumber,
+          items: (doc.items as any[]) || [],
+          userId,
+          username: (req.session as any).username,
+        });
+      } catch (e: any) {
+        await db.update(creditNotesTable).set({ status: "draft" }).where(eq(creditNotesTable.id, doc.id));
+        res.status(400).json({
+          error: e.message || "Failed to post credit note stock return",
+          creditNoteId: doc.id,
+          cnNumber: doc.cnNumber,
+        });
+        return;
+      }
+    }
+
+    if (doc.status === "confirmed") {
+      await syncInvoiceStatusByRefInvNumber(companyId, doc.refInvNumber).catch(() => undefined);
+    }
+    logAudit({ req, action: "create", entityType: "credit_note", entityId: doc.id, entityLabel: doc.cnNumber });
+    const [fresh] = await db.select().from(creditNotesTable).where(eq(creditNotesTable.id, doc.id));
+    res.status(201).json(parseDoc(fresh || doc));
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
   }
-  logAudit({ req, action: "create", entityType: "credit_note", entityId: doc.id, entityLabel: doc.cnNumber });
-  const [fresh] = await db.select().from(creditNotesTable).where(eq(creditNotesTable.id, doc.id));
-  res.status(201).json(parseDoc(fresh || doc));
+});
+
+router.get("/credit-notes/:id/attachment", async (req, res): Promise<void> => {
+  if (!requireAuth(req, res)) return;
+  const id = parseInt(req.params.id);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const [doc] = await db.select().from(creditNotesTable).where(eq(creditNotesTable.id, id));
+  if (!doc) { res.status(404).json({ error: "Credit note not found" }); return; }
+  sendVoucherFile(res, doc.attachmentPath, VOUCHER_UPLOAD_FOLDERS.creditNote, doc.attachmentName);
 });
 
 // ── GET /credit-notes/:id ────────────────────────────────────────────────────
@@ -214,13 +258,14 @@ router.put("/credit-notes/:id", async (req, res): Promise<void> => {
 
   const {
     customerName, customerAddress, contactPerson, contactEmail,
-    refInvNumber, reason, issueDate, currency,
-    paymentTerms, notes, isPrivate,
+    refInvNumber, reason, issueDate, invoiceIssueDate, currency,
+    paymentTerms, notes, customerNote, deliveryInstructions, termsAndConditions, isPrivate,
     items, subtotal, discountAmount, taxRate, tax, totalAmount,
     status, manpowerDetails,
   } = req.body;
 
   const companyId = existing.companyId;
+  const attachment = await applyVoucherAttachment(req.body, VOUCHER_UPLOAD_FOLDERS.creditNote, existing.attachmentPath);
   const [doc] = await db.update(creditNotesTable).set({
     customerName: customerName?.trim() ?? existing.customerName,
     customerAddress: customerAddress ?? existing.customerAddress,
@@ -229,9 +274,13 @@ router.put("/credit-notes/:id", async (req, res): Promise<void> => {
     refInvNumber: refInvNumber ?? existing.refInvNumber,
     reason: reason ?? existing.reason,
     issueDate: issueDate ?? existing.issueDate,
+    invoiceIssueDate: invoiceIssueDate !== undefined ? (invoiceIssueDate || null) : existing.invoiceIssueDate,
     currency: currency ?? existing.currency,
     paymentTerms: paymentTerms ?? existing.paymentTerms,
     notes: notes ?? existing.notes,
+    customerNote: customerNote !== undefined ? (customerNote || null) : existing.customerNote,
+    deliveryInstructions: deliveryInstructions !== undefined ? (deliveryInstructions || null) : existing.deliveryInstructions,
+    termsAndConditions: termsAndConditions !== undefined ? (termsAndConditions || null) : existing.termsAndConditions,
     isPrivate: isPrivate ?? existing.isPrivate,
     items: items ?? existing.items,
     subtotal: subtotal !== undefined ? String(subtotal) : existing.subtotal,
@@ -243,6 +292,7 @@ router.put("/credit-notes/:id", async (req, res): Promise<void> => {
     manpowerDetails: manpowerDetails !== undefined
       ? (manpowerDetails && typeof manpowerDetails === "object" ? manpowerDetails : null)
       : existing.manpowerDetails ?? null,
+    ...attachment,
   }).where(eq(creditNotesTable.id, id)).returning();
 
   if (customerName) await upsertCustomer(companyId, customerName, customerAddress, contactPerson, contactEmail);

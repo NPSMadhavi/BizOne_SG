@@ -37,6 +37,7 @@ function statusBadge(status: string) {
   switch (status) {
     case "paid": return <Badge className="bg-emerald-600 hover:bg-emerald-700 text-sm py-1">Paid</Badge>;
     case "partial": return <Badge className="bg-amber-500 hover:bg-amber-600 text-white text-sm py-1">Partial</Badge>;
+    case "draft": return <Badge variant="secondary" className="text-sm py-1">Draft</Badge>;
     default: return <Badge variant="outline" className="text-orange-600 border-orange-300 text-sm py-1">Pending</Badge>;
   }
 }
@@ -327,6 +328,13 @@ export default function VendorInvoiceView() {
                 <FileText className="h-4 w-4 text-muted-foreground mt-0.5" />
                 <span className="text-muted-foreground">Linked PO(s):</span>
                 <span className="font-medium font-mono">{pi.poNumbers}</span>
+              </div>
+            )}
+            {(pi as any).customerPoRef && (
+              <div className="flex items-start gap-2 text-sm">
+                <FileText className="h-4 w-4 text-muted-foreground mt-0.5" />
+                <span className="text-muted-foreground">Customer PO Ref No:</span>
+                <span className="font-medium font-mono">{(pi as any).customerPoRef}</span>
               </div>
             )}
             <div className="text-sm pt-2 border-t">

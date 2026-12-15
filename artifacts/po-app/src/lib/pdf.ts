@@ -903,6 +903,10 @@ function formatDate(d: string | null | undefined): string {
   return fmtDate(d);
 }
 
+/** Document preview table header — same solid navy as Profit & Loss banner (#1E3A8A) + white text */
+const ACCT_TABLE_HEAD_FILL: [number, number, number] = [30, 58, 138];
+const ACCT_TABLE_HEAD_TEXT: [number, number, number] = [255, 255, 255];
+
 function buildDocHeader(
   doc: jsPDF,
   logo: LogoData,
@@ -910,7 +914,8 @@ function buildDocHeader(
   docNumber: string,
   date: string,
   _status: string,
-  info: CompanyInfo
+  info: CompanyInfo,
+  meta?: { numberLabel?: string },
 ) {
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginLeft = 14;
@@ -934,7 +939,8 @@ function buildDocHeader(
   doc.setFontSize(9.5);
   doc.setFont(PDF_FONT, "normal");
   doc.setTextColor(80, 80, 80);
-  doc.text(`Number: ${docNumber}`, marginRight, 30, { align: "right" });
+  const numberLabel = meta?.numberLabel ?? "Number";
+  doc.text(`${numberLabel}: ${docNumber}`, marginRight, 30, { align: "right" });
   doc.text(`Date: ${date}`, marginRight, 36, { align: "right" });
 
   doc.setFontSize(11);
@@ -1062,6 +1068,8 @@ export async function generatePO_PDF(po: PurchaseOrder, company?: Company | null
     return generateQuotation_PDF(poAsQt, company, null, {
       ...options,
       titleOverride: "Purchase Order",
+      numberLabel: "PO Number",
+      tableHeadStyle: "accounting",
     });
   }
 
@@ -1088,8 +1096,19 @@ export async function generatePO_PDF(po: PurchaseOrder, company?: Company | null
   doc.setTextColor(80, 80, 80);
   doc.text(`PO Number: ${po.poNumber}`, marginRight, 30, { align: "right" });
   doc.text(`Date: ${fmtDate((po as any).issueDate || po.createdAt)}`, marginRight, 36, { align: "right" });
+  let poMetaY = 42;
+  doc.text(`Payment Terms: ${po.paymentTerms || "Standard"}`, marginRight, poMetaY, { align: "right" });
+  poMetaY += 6;
+  const poCustomerPoRef = String((po as any).customerPoRef || "").trim();
+  if (poCustomerPoRef) {
+    doc.text(`Customer PO Ref: ${poCustomerPoRef}`, marginRight, poMetaY, { align: "right" });
+    poMetaY += 6;
+  }
   if ((po as any).quoteRefNo) {
-    doc.text(`Sales Quote Ref: ${(po as any).quoteRefNo}`, marginRight, 42, { align: "right" });
+    const quoteRefLabel = poIsManpower || String((po as any).quoteRefNo).startsWith("PQ")
+      ? "Vendor Quotation Ref"
+      : "Quote Ref";
+    doc.text(`${quoteRefLabel}: ${(po as any).quoteRefNo}`, marginRight, poMetaY, { align: "right" });
   }
 
   doc.setFontSize(11);
@@ -1243,7 +1262,7 @@ export async function generatePO_PDF(po: PurchaseOrder, company?: Company | null
     head: [poHeaders],
     body: tableData,
     theme: "striped",
-    headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
+    headStyles: { fillColor: ACCT_TABLE_HEAD_FILL, textColor: ACCT_TABLE_HEAD_TEXT, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
     bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255] },
     alternateRowStyles: { fillColor: [245, 247, 249] },
     styles: { cellPadding: 4 },
@@ -1548,6 +1567,7 @@ export async function generateSalesOrder_PDF(
   return generateQuotation_PDF(qt as Quotation, company, settings, {
     ...options,
     titleOverride: "Sales Order",
+    numberLabel: "SO Number",
   });
 }
 
@@ -1555,8 +1575,15 @@ export async function generatePurchaseQuotation_PDF(
   purchaseQuotation: PurchaseQuotation,
   company?: Company | null,
   settings?: { bankDetails?: string; termsAndConditions?: string; quotationTerms?: string } | null,
-  options?: { returnBase64?: boolean },
+  options?: { returnBase64?: boolean; titleOverride?: string },
 ): Promise<string | void> {
+  const md = (purchaseQuotation as any).manpowerDetails;
+  const isManpowerVendor =
+    !!(md && typeof md === "object" && (
+      md.source === "supplier" ||
+      Array.isArray(md.customerBillingRates) ||
+      md.supplierRate || md.otSupplierRate || md.workers || md.designation
+    ));
   const quotationShape = {
     ...purchaseQuotation,
     qtNumber: purchaseQuotation.pqNumber,
@@ -1567,11 +1594,15 @@ export async function generatePurchaseQuotation_PDF(
   } as unknown as Quotation;
   return generateQuotation_PDF(quotationShape, company, settings, {
     ...options,
-    titleOverride: "Purchase Quotation",
+    titleOverride: options?.titleOverride || (isManpowerVendor ? "Vendor Quotation" : "Purchase Quotation"),
+    numberLabel: "PQ Number",
+    tableHeadStyle: "accounting",
   });
 }
 
-export async function generateQuotation_PDF(qt: Quotation, company?: Company | null, settings?: { bankDetails?: string; termsAndConditions?: string; quotationTerms?: string } | null, options?: { returnBase64?: boolean; titleOverride?: string }): Promise<string | void> {
+export async function generateQuotation_PDF(qt: Quotation, company?: Company | null, settings?: { bankDetails?: string; termsAndConditions?: string; quotationTerms?: string } | null, options?: { returnBase64?: boolean; titleOverride?: string; numberLabel?: string; tableHeadStyle?: "accounting" | "dark" }): Promise<string | void> {
+  // Default preview/PDF table header to P&L navy (#1E3A8A) unless caller forces "dark".
+  options = { tableHeadStyle: "accounting", ...options };
   await ensurePdfFonts();
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   attachPdfFonts(doc);
@@ -1583,22 +1614,38 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
 
   const logo = await getLogoData(getLogoUrl(company));
   const quotationTitle = options?.titleOverride || "Quotation";
-  buildDocHeader(doc, logo, quotationTitle.toUpperCase(), qt.qtNumber, fmtDate((qt as any).issueDate || qt.createdAt), qt.status, info);
+  buildDocHeader(
+    doc,
+    logo,
+    quotationTitle.toUpperCase(),
+    qt.qtNumber,
+    fmtDate((qt as any).issueDate || qt.createdAt),
+    qt.status,
+    info,
+    { numberLabel: options?.numberLabel || "QT Number" },
+  );
 
-  // Payment Terms + Delivery Date — top-right, below Date (y=36), same grey/normal style as Invoice
+  // Payment Terms + Customer PO Ref (PO) / Delivery Date — top-right, below Date (y=36)
   doc.setFontSize(9.5);
   doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
-  doc.text(`Payment Terms: ${qt.paymentTerms || "Standard"}`, marginRight, 42, { align: "right" });
+  let qtMetaY = 42;
+  doc.text(`Payment Terms: ${qt.paymentTerms || "Standard"}`, marginRight, qtMetaY, { align: "right" });
+  qtMetaY += 6;
+  const qtCustomerPoRef = String((qt as any).customerPoRef || (qt as any).poRefNo || "").trim();
+  if (qtCustomerPoRef) {
+    doc.text(`Customer PO Ref: ${qtCustomerPoRef}`, marginRight, qtMetaY, { align: "right" });
+    qtMetaY += 6;
+  }
   const qtDeliveryDate = (qt as any).deliveryDate;
   if (qtDeliveryDate) {
-    doc.text(`Delivery Date: ${fmtDate(qtDeliveryDate)}`, marginRight, 48, { align: "right" });
+    doc.text(`Delivery Date: ${fmtDate(qtDeliveryDate)}`, marginRight, qtMetaY, { align: "right" });
   }
 
   doc.setFontSize(10); doc.setFont(PDF_FONT, "bold"); doc.setTextColor(0, 0, 0);
   const partyLabel =
     !options?.titleOverride || options.titleOverride === "Quotation"
       ? "Quote To:"
-      : /purchase/i.test(options.titleOverride)
+      : /purchase|vendor|supplier/i.test(options.titleOverride)
         ? "Vendor:"
         : "Bill To:";
   doc.text(partyLabel, marginLeft, 67);
@@ -1700,12 +1747,15 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
       { designation: "OT 1.5x", workers: 0, rate: finalOt || "" },
     ]).map((r: any) => {
       const workers = Number(r?.workers) || 0;
+      const hoursRaw = r?.hours;
+      const hours = hoursRaw === "" || hoursRaw == null ? 1 : Number(hoursRaw) || 0;
       const rateNum = Number(String(r?.rate ?? "").replace(/[^0-9.]/g, "")) || 0;
       return {
         designation: String(r?.designation || r?.category || "").trim(),
         workers,
+        hours,
         rate: r?.rate,
-        total: workers * rateNum,
+        total: workers * hours * rateNum,
       };
     });
 
@@ -1732,6 +1782,8 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
       3: { cellWidth: _rateW, halign: "right", valign: "middle" },
       4: { cellWidth: _totalW, halign: "right", valign: "middle" },
     };
+    // Keep for totals box below
+    (qt as any).__mpBillingSubtotal = billingRows.reduce((s: number, r: any) => s + (Number(r.total) || 0), 0);
   } else {
     const hasQtPartNo = regularQtItems.some((item: any) => item.partNumber && String(item.partNumber).trim() !== "");
     const hasItemDiscount = regularQtItems.some((item: any) => Number(item.discount) > 0);
@@ -1809,8 +1861,8 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
     : null;
 
   const qtExtraRows = qtDocDiscount > 0 ? 1 : 0;
-  const qtBoxH = qtIsManpower ? 0 : ((3 + qtExtraRows) * 7 + 16);
-    const qtBlocks: NoteBlock[] = [];
+  const qtBoxH = (3 + qtExtraRows) * 7 + 16;
+  const qtBlocks: NoteBlock[] = [];
   if (qt.notes) qtBlocks.push({ title: "Internal Notes:", content: qt.notes });
   if ((qt as any).customerNote?.trim()) qtBlocks.push({ title: "Customer Note:", content: (qt as any).customerNote });
   if ((qt as any).deliveryInstructions?.trim()) qtBlocks.push({ title: "Delivery Instructions:", content: (qt as any).deliveryInstructions });
@@ -1828,12 +1880,28 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
     const qtEstNormal = 9 + regularQtItems.length * 10;
     const qtEstCompact = 9 + regularQtItems.length * 7;
     qtUseCompact = qtEstNormal > qtAvailH && qtEstCompact <= qtAvailH;
+    const qtAcctHead = options?.tableHeadStyle === "accounting";
+    const qtHeadStyles = qtAcctHead
+      ? {
+          fillColor: ACCT_TABLE_HEAD_FILL,
+          textColor: ACCT_TABLE_HEAD_TEXT,
+          fontStyle: "bold" as const,
+          fontSize: 8.5,
+          cellPadding: { top: 3, bottom: 3, left: 2, right: 2 },
+        }
+      : {
+          fillColor: [24, 33, 47] as [number, number, number],
+          textColor: 255,
+          fontStyle: "bold" as const,
+          fontSize: 8.5,
+          cellPadding: { top: 3, bottom: 3, left: 2, right: 2 },
+        };
     autoTableRich(doc, {
       startY: qtTableStartY,
       head: [qtHeaders],
       body: qtTableData,
       theme: "striped",
-      headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
+      headStyles: qtHeadStyles,
       bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255] },
       alternateRowStyles: { fillColor: [245, 247, 249] },
       styles: { cellPadding: qtUseCompact ? 2 : 4 },
@@ -1854,23 +1922,23 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
       },
     }, qtDescColIdx, qtRichDesc, allQtItems.map((item: any) => item.type === "section" ? null : ((item as any).itemImage || null)));
   } else {
-    // Customer Billing Rates table — light blue header to match form
+    // Manpower billing rates table — same navy header as Tax Invoice / other docs
     (doc as any).autoTable({
       startY: qtTableStartY,
       head: [qtHeaders],
       body: qtTableData,
-      theme: "plain",
-      styles: { font: PDF_FONT, fontSize: 9.5, cellPadding: { top: 4, bottom: 4, left: 4, right: 4 }, lineColor: [229, 231, 235], lineWidth: 0.2 },
+      theme: "striped",
+      styles: { font: PDF_FONT, fontSize: 9.5, cellPadding: { top: 4, bottom: 4, left: 2, right: 2 }, lineColor: [229, 231, 235], lineWidth: 0.2 },
       headStyles: {
         font: PDF_FONT,
-        fillColor: [219, 234, 254],
-        textColor: [30, 58, 95],
+        fillColor: ACCT_TABLE_HEAD_FILL,
+        textColor: ACCT_TABLE_HEAD_TEXT,
         fontStyle: "bold",
-        fontSize: 9,
-        cellPadding: { top: 4, bottom: 4, left: 4, right: 4 },
+        fontSize: 8.5,
+        cellPadding: { top: 3, bottom: 3, left: 2, right: 2 },
       },
       bodyStyles: { fillColor: [255, 255, 255], textColor: [31, 41, 55], valign: "middle" },
-      alternateRowStyles: { fillColor: [255, 255, 255] },
+      alternateRowStyles: { fillColor: [245, 247, 249] },
       columnStyles: qtColStyles,
       margin: { top: 20, left: marginLeft, right: 14, bottom: FOOTER_RESERVE },
       rowPageBreak: "avoid",
@@ -1900,8 +1968,25 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   const qtSigH = (qt as any).authorisedSignature ? 25 : 0;
   if (qtFinalY + 12 + qtCombinedH + qtSigH + FOOTER_RESERVE - 2 > pageHeight) { doc.addPage(); qtCurrentY = 20; qtTotalsOnNewPage = true; }
 
-  const qtTaxableAmount = Number(qt.subtotal) - qtDocDiscount;
-  const qtTaxRate = qtTaxableAmount > 0 ? Math.round((Number(qt.tax) / qtTaxableAmount) * 1000) / 10 : 0;
+  const qtMpBillingSubtotal = Number((qt as any).__mpBillingSubtotal) || 0;
+  const qtSubtotalDisplay = qtIsManpower && qtMpBillingSubtotal > 0
+    ? qtMpBillingSubtotal
+    : (Number(qt.subtotal) || qtMpBillingSubtotal || 0);
+  const qtTaxableAmount = Math.max(0, qtSubtotalDisplay - qtDocDiscount);
+  const storedQtTaxable = Number(qt.subtotal) - qtDocDiscount;
+  const qtTaxRate = storedQtTaxable > 0
+    ? Math.round((Number(qt.tax) / storedQtTaxable) * 1000) / 10
+    : (qtTaxableAmount > 0 && Number(qt.tax) > 0
+      ? Math.round((Number(qt.tax) / qtTaxableAmount) * 1000) / 10
+      : 0);
+  const qtGstAmount = qtIsManpower
+    ? (qtTaxableAmount > 0 && qtTaxRate > 0
+      ? Math.round(qtTaxableAmount * (qtTaxRate / 100) * 100) / 100
+      : (qtTaxableAmount > 0 ? Number(qt.tax) || 0 : 0))
+    : Number(qt.tax) || 0;
+  const qtTotalDisplay = qtIsManpower
+    ? Math.round((qtTaxableAmount + qtGstAmount) * 100) / 100
+    : Number(qt.totalAmount) || 0;
   const qtGstLabel = qtTaxRate > 0 ? `GST (${qtTaxRate}%):` : "GST:";
   const labelX = 146;
   const valueX = marginRight - 4;
@@ -1910,34 +1995,32 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
   const totalsY = qtTotalsOnNewPage ? 20 : Math.max(qtFinalY + 12, qtPinnedY);
 
   let ty = totalsY;
-  if (!qtIsManpower) {
-    // Right: totals box
-    doc.setFillColor(244, 246, 250);
-    doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, qtBoxH, 2, 2, "F");
+  // Right: totals box (same layout for manpower + regular quotations)
+  doc.setFillColor(244, 246, 250);
+  doc.roundedRect(labelX - 5, totalsY - 6, marginRight - labelX + 9, qtBoxH, 2, 2, "F");
 
-    doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.setFont(PDF_FONT, "normal");
-    doc.text("Subtotal:", labelX, ty);
-    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.subtotal)), valueX, ty, { align: "right" });
+  doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.setFont(PDF_FONT, "normal");
+  doc.text("Subtotal:", labelX, ty);
+  doc.text(fmtMoneyTotal(qtCurrency, qtSubtotalDisplay), valueX, ty, { align: "right" });
+  ty += 7;
+  if (qtDocDiscount > 0) {
+    const qtDiscPct = qtSubtotalDisplay > 0 ? Math.round(qtDocDiscount / qtSubtotalDisplay * 1000) / 10 : 0;
+    const qtDiscLabel = qtDiscPct > 0 ? `Discount (${qtDiscPct}%):` : "Discount:";
+    doc.setTextColor(180, 0, 0);
+    doc.text(qtDiscLabel, labelX, ty);
+    doc.text(`-${fmtMoneyTotal(qtCurrency, qtDocDiscount)}`, valueX, ty, { align: "right" });
+    doc.setTextColor(60, 60, 60);
     ty += 7;
-    if (qtDocDiscount > 0) {
-      const qtDiscPct = Number(qt.subtotal) > 0 ? Math.round(qtDocDiscount / Number(qt.subtotal) * 1000) / 10 : 0;
-      const qtDiscLabel = qtDiscPct > 0 ? `Discount (${qtDiscPct}%):` : "Discount:";
-      doc.setTextColor(180, 0, 0);
-      doc.text(qtDiscLabel, labelX, ty);
-      doc.text(`-${fmtMoneyTotal(qtCurrency, qtDocDiscount)}`, valueX, ty, { align: "right" });
-      doc.setTextColor(60, 60, 60);
-      ty += 7;
-    }
-    doc.text(qtGstLabel, labelX, ty);
-    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.tax)), valueX, ty, { align: "right" });
-    ty += 3;
-    doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
-    doc.line(labelX, ty, marginRight, ty);
-    ty += 7;
-    doc.setFont(PDF_FONT, "bold"); doc.setFontSize(9.5); doc.setTextColor(24, 33, 47);
-    doc.text("Total Amount:", labelX, ty);
-    doc.text(fmtMoneyTotal(qtCurrency, Number(qt.totalAmount)), valueX, ty, { align: "right" });
   }
+  doc.text(qtGstLabel, labelX, ty);
+  doc.text(fmtMoneyTotal(qtCurrency, qtIsManpower ? qtGstAmount : Number(qt.tax)), valueX, ty, { align: "right" });
+  ty += 3;
+  doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
+  doc.line(labelX, ty, marginRight, ty);
+  ty += 7;
+  doc.setFont(PDF_FONT, "bold"); doc.setFontSize(9.5); doc.setTextColor(24, 33, 47);
+  doc.text("Total Amount:", labelX, ty);
+  doc.text(fmtMoneyTotal(qtCurrency, qtIsManpower ? qtTotalDisplay : Number(qt.totalAmount)), valueX, ty, { align: "right" });
 
   // Left: bank details + quotation T&C inline (same Y, left of totals)
   renderInlineDocInfo(doc, qtBlocks, marginLeft, totalsY, 125, FOOTER_RESERVE);
@@ -1948,7 +2031,7 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
     const sigW = 45;
     const sigH = 15;
     const sigX = marginRight - sigW;
-    const sigY = (qtIsManpower ? totalsY : ty) + 10;
+    const sigY = ty + 10;
     doc.addImage(sigImg, "PNG", sigX, sigY, sigW, sigH, "", "FAST");
     doc.setFont(PDF_FONT, "normal"); doc.setFontSize(8); doc.setTextColor(140, 140, 140);
     doc.text("Authorised Signature", sigX + sigW / 2, sigY + sigH + 4, { align: "center" });
@@ -1982,7 +2065,19 @@ export async function generateQuotation_PDF(qt: Quotation, company?: Company | n
 
 // ── INVOICE PDF ───────────────────────────────────────────────────────────────
 
-export async function generateInvoice_PDF(inv: Invoice, company?: Company | null, settings?: { bankDetails?: string; termsAndConditions?: string } | null, options?: { returnBase64?: boolean; titleOverride?: string }): Promise<string | void> {
+export async function generateInvoice_PDF(inv: Invoice, company?: Company | null, settings?: { bankDetails?: string; termsAndConditions?: string } | null, options?: {
+  returnBase64?: boolean;
+  titleOverride?: string;
+  numberLabel?: string;
+  /** Match Profit & Loss navy header (#1E3A8A). */
+  tableHeadStyle?: "accounting" | "dark";
+  /** Override the PO/ref label on the PDF header (default: Customer PO Ref No). */
+  poRefLabel?: string;
+  /** Cap Item/Part Number column so Description gets more width. */
+  compactPartNo?: boolean;
+}): Promise<string | void> {
+  // Default preview/PDF table header to P&L navy blue (#1E3A8A) like SO / QT / PI.
+  options = { tableHeadStyle: "accounting", ...options };
   await ensurePdfFonts();
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   attachPdfFonts(doc);
@@ -1993,15 +2088,27 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const info = companyToInfo(company);
 
   const logo = await getLogoData(getLogoUrl(company));
-  buildDocHeader(doc, logo, options?.titleOverride ?? "TAX INVOICE", inv.invNumber, fmtDate((inv as any).issueDate || inv.createdAt), inv.status, info);
+  const invTitle = options?.titleOverride ?? "TAX INVOICE";
+  const invNumberLabel =
+    options?.numberLabel
+    ?? (invTitle === "TAX INVOICE" ? "Invoice Number" : "Number");
+  buildDocHeader(doc, logo, invTitle, inv.invNumber, fmtDate((inv as any).issueDate || inv.createdAt), inv.status, info, { numberLabel: invNumberLabel });
 
-  // Payment Terms + Customer PO Reference — same style as Number / Date (normal, grey, 6 mm apart)
+  // Payment Terms + refs — same style as Number / Date (normal, grey, 6 mm apart)
   doc.setFontSize(9.5);
   doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
-  doc.text(`Payment Terms: ${inv.paymentTerms || "Standard"}`, marginRight, 42, { align: "right" });
-  const invPoRefNo = (inv as any).poRefNo;
+  let invMetaY = 42;
+  doc.text(`Payment Terms: ${inv.paymentTerms || "Standard"}`, marginRight, invMetaY, { align: "right" });
+  invMetaY += 6;
+  const invPoRefNo = String((inv as any).poRefNo || "").trim();
   if (invPoRefNo) {
-    doc.text(`Customer PO Ref No: ${invPoRefNo}`, marginRight, 48, { align: "right" });
+    const poRefLabel = options?.poRefLabel || "Customer PO Ref No";
+    doc.text(`${poRefLabel}: ${invPoRefNo}`, marginRight, invMetaY, { align: "right" });
+    invMetaY += 6;
+  }
+  const invSoRefNo = String((inv as any).soNumber || "").trim();
+  if (invSoRefNo && invTitle === "TAX INVOICE") {
+    doc.text(`Sales Order Ref No: ${invSoRefNo}`, marginRight, invMetaY, { align: "right" });
   }
 
   // Bill To (left) + optional Ship To (right, only when different from billing address)
@@ -2174,13 +2281,20 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const _invUpW  = Math.ceil(doc.getTextWidth(`Unit Price (${currSymbol(invCurrency)})`) + 5);
   const _invAmtW = Math.ceil(doc.getTextWidth(`Amount (${currSymbol(invCurrency)})`)     + 5);
   const _invQtyW = Math.max(Math.ceil(doc.getTextWidth("Qty") + 5), 14); // head pad 4mm + 1 safety; min 14mm for body
-  const _invPartNoHeaderW = Math.ceil(doc.getTextWidth("Item / Part Number") + 5);
+  const _invPartNoHeaderW = Math.ceil(doc.getTextWidth(options?.compactPartNo ? "Part No" : "Item / Part Number") + 5);
   doc.setFontSize(9.5); doc.setFont(PDF_FONT, "normal");
   const _invPartNoContentW = regularInvItems.reduce((max: number, item: any) => {
     const pn = (item.partNumber || "").trim();
     return pn ? Math.max(max, Math.ceil(doc.getTextWidth(pn) + 8)) : max;
   }, 0);
-  const _invPartNoW = Math.min(55, Math.max(_invPartNoHeaderW, _invPartNoContentW));
+  // Compact: keep Part No narrow so Description takes remaining width.
+  const _invPartNoW = options?.compactPartNo
+    ? Math.min(28, Math.max(18, Math.min(_invPartNoHeaderW, _invPartNoContentW || 18)))
+    : Math.min(55, Math.max(_invPartNoHeaderW, _invPartNoContentW));
+  if (options?.compactPartNo && hasInvPartNo) {
+    const partIdx = invHeaders.indexOf("Item / Part Number");
+    if (partIdx >= 0) invHeaders[partIdx] = "Part No";
+  }
   const invoiceFixedMap: Array<{ halign?: string; fixed?: number; auto?: true; valign?: string; cellPadding?: { top?: number; bottom?: number; left?: number; right?: number } }> = [
     { fixed: 12, halign: "left", valign: "top" },                  // #
     ...(hasInvPartNo ? [{ fixed: _invPartNoW }] : []),             // part no
@@ -2217,12 +2331,19 @@ export async function generateInvoice_PDF(inv: Invoice, company?: Company | null
   const invEstCompact = 9 + invRowCount * 7;
   const invUseCompact = invEstNormal > invAvailH && invEstCompact <= invAvailH;
   const invTablePages: number[] = [];
+  const invAcctHead = options?.tableHeadStyle === "accounting";
   autoTableRich(doc, {
     startY: invTableStartY,
     head: [invHeaders],
     body: tableData,
     theme: "striped",
-    headStyles: { fillColor: [24, 33, 47], textColor: 255, fontStyle: "bold", fontSize: 8.5, cellPadding: { top: 3, bottom: 3, left: 2, right: 2 } },
+    headStyles: {
+      fillColor: invAcctHead ? ACCT_TABLE_HEAD_FILL : [24, 33, 47],
+      textColor: invAcctHead ? ACCT_TABLE_HEAD_TEXT : 255,
+      fontStyle: "bold",
+      fontSize: 8.5,
+      cellPadding: { top: 3, bottom: 3, left: 2, right: 2 },
+    },
     bodyStyles: { fontSize: 9.5, valign: "top", fillColor: [255, 255, 255] },
     alternateRowStyles: { fillColor: [245, 247, 249] },
     styles: { cellPadding: invUseCompact ? 2 : 4 },
@@ -4505,7 +4626,7 @@ interface DebitNote {
   id: number; dnNumber: string; customerName: string; customerAddress?: string | null;
   contactPerson?: string | null; contactEmail?: string | null;
   refInvNumber?: string | null; reason?: string | null;
-  issueDate?: string | null; currency: string; paymentTerms?: string | null;
+  issueDate?: string | null; vendorInvoiceDate?: string | null; currency: string; paymentTerms?: string | null;
   subtotal: number; discountAmount: number; taxRate: number; tax: number; totalAmount: number;
   status: string; notes?: string | null; items: any[];
 }
@@ -4528,11 +4649,17 @@ export async function generateDebitNote_PDF(
 
   doc.setFontSize(9.5);
   doc.setFont(PDF_FONT, "normal"); doc.setTextColor(80, 80, 80);
+  let rightY = 42;
   if (dn.refInvNumber) {
-    doc.text(`Ref Invoice: ${dn.refInvNumber}`, marginRight, 42, { align: "right" });
+    doc.text(`Ref Vendor Invoice: ${dn.refInvNumber}`, marginRight, rightY, { align: "right" });
+    rightY += 6;
+  }
+  if (dn.vendorInvoiceDate) {
+    doc.text(`Vendor Invoice Date: ${fmtDate(dn.vendorInvoiceDate)}`, marginRight, rightY, { align: "right" });
+    rightY += 6;
   }
   if (dn.paymentTerms) {
-    doc.text(`Payment Terms: ${dn.paymentTerms}`, marginRight, dn.refInvNumber ? 48 : 42, { align: "right" });
+    doc.text(`Payment Terms: ${dn.paymentTerms}`, marginRight, rightY, { align: "right" });
   }
 
   // Bill To
@@ -4676,7 +4803,12 @@ export async function generatePI_PDF(pi: any, company?: Company | null, settings
     invNumber: normalized.piNumber,
     poRefNo: normalized.qtRefNo || null,
   } as unknown as Invoice;
-  return generateInvoice_PDF(invShape, company, settings, { returnBase64: options?.returnBase64, titleOverride: "PROFORMA INVOICE" });
+  return generateInvoice_PDF(invShape, company, settings, {
+    returnBase64: options?.returnBase64,
+    titleOverride: "PROFORMA INVOICE",
+    numberLabel: "Proforma Invoice No",
+    poRefLabel: "SO Ref No",
+  });
 }
 
 export async function generateVendorProformaInvoice_PDF(vpi: any, company?: Company | null, settings?: { bankDetails?: string; termsAndConditions?: string } | null, options?: { returnBase64?: boolean }): Promise<string | void> {
@@ -4695,7 +4827,13 @@ export async function generateVendorProformaInvoice_PDF(vpi: any, company?: Comp
     invNumber: normalized.piNumber,
     poRefNo: mapped.qtRefNo || null,
   } as unknown as Invoice;
-  return generateInvoice_PDF(invShape, company, settings, { returnBase64: options?.returnBase64, titleOverride: "VENDOR PROFORMA INVOICE" });
+  return generateInvoice_PDF(invShape, company, settings, {
+    returnBase64: options?.returnBase64,
+    titleOverride: "VENDOR PROFORMA INVOICE",
+    tableHeadStyle: "accounting",
+    poRefLabel: "PO Ref No",
+    compactPartNo: true,
+  });
 }
 
 export async function generateVendorInvoice_PDF(pi: any, company?: Company | null, options?: { returnBase64?: boolean }): Promise<string | void> {
@@ -4713,7 +4851,7 @@ export async function generateVendorInvoice_PDF(pi: any, company?: Company | nul
     customerContactEmail: pi.vendorEmail || pi.vendorContactEmail || "",
     issueDate: pi.piDate || pi.createdAt,
     paymentTerms: pi.paymentTerms || "30 Days Net",
-    poRefNo: pi.poNumbers || "",
+    poRefNo: pi.customerPoRef || pi.poNumbers || "",
     currency: pi.currency || "SGD",
     items: rawItems,
     subtotal: Number(pi.subtotal ?? pi.netAmount ?? 0) || Number(pi.totalAmount || 0),
@@ -4727,7 +4865,12 @@ export async function generateVendorInvoice_PDF(pi: any, company?: Company | nul
     authorisedSignature: pi.authorisedSignature || null,
     status: pi.status || "confirmed",
   } as unknown as Invoice;
-  return generateInvoice_PDF(invShape, company, null, { returnBase64: options?.returnBase64, titleOverride: "VENDOR INVOICE" });
+  return generateInvoice_PDF(invShape, company, null, {
+    returnBase64: options?.returnBase64,
+    titleOverride: "VENDOR INVOICE",
+    numberLabel: "VI Number",
+    poRefLabel: pi.customerPoRef ? "Customer PO Ref No" : undefined,
+  });
 }
 
 export async function generateGRN_PDF(grn: any, company?: Company | null, options?: { returnBase64?: boolean }): Promise<string | void> {

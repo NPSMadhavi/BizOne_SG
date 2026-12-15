@@ -135,7 +135,7 @@ export default function PurchaseQuotationView() {
     </div>
   );
 
-  if (!doc) return <div className="text-center py-20 text-muted-foreground">Purchase quotation not found.</div>;
+  if (!doc) return <div className="text-center py-20 text-muted-foreground">{isManpower ? "Vendor quotation not found." : "Purchase quotation not found."}</div>;
 
   const canConvert = ["confirmed", "sent"].includes(doc.status);
 
@@ -232,7 +232,7 @@ export default function PurchaseQuotationView() {
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>Delete Purchase Quotation?</AlertDialogTitle>
+                  <AlertDialogTitle>{isManpower ? "Delete Vendor Quotation?" : "Delete Purchase Quotation?"}</AlertDialogTitle>
                   <AlertDialogDescription>This will permanently delete {doc.pqNumber}.</AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -278,7 +278,7 @@ export default function PurchaseQuotationView() {
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Purchase Quotation Details</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">{isManpower ? "Vendor Quotation Details" : "Purchase Quotation Details"}</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-sm">
             {doc.paymentTerms && <div className="flex justify-between"><span className="text-muted-foreground">Payment Terms</span><span>{doc.paymentTerms}</span></div>}
             {doc.notes && <div><span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Notes</span><div className="mt-1 text-sm prose prose-sm max-w-none [&_p]:my-1 [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5" dangerouslySetInnerHTML={{ __html: (doc as any).notes || "" }} /></div>}
@@ -382,7 +382,7 @@ export default function PurchaseQuotationView() {
       <PdfPreviewModal
         open={previewOpen}
         onOpenChange={setPreviewOpen}
-        title={`Purchase Quotation ${doc.pqNumber}`}
+        title={`${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${doc.pqNumber}`}
         generatePdf={(opts) => generatePurchaseQuotation_PDF(
           doc,
           selectedCompany,
@@ -395,10 +395,10 @@ export default function PurchaseQuotationView() {
         )}
         pdfFilename={`${doc.pqNumber}.pdf`}
         defaultEmailTo={(doc as any).vendorContactEmail || ""}
-        defaultEmailSubject={`Purchase Quotation ${doc.pqNumber}`}
-        defaultEmailBody={`Dear ${doc.vendorContact || "Sir/Madam"},\n\nPlease find attached our Purchase Quotation ${doc.pqNumber} for your consideration.\n\nDo not hesitate to contact us if you have any questions.\n\nThank you.`}
+        defaultEmailSubject={`${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${doc.pqNumber}`}
+        defaultEmailBody={`Dear ${doc.vendorContact || "Sir/Madam"},\n\nPlease find attached our ${isManpower ? "Vendor Quotation" : "Purchase Quotation"} ${doc.pqNumber} for your consideration.\n\nDo not hesitate to contact us if you have any questions.\n\nThank you.`}
         docInfo={{
-          docType: "Purchase Quotation",
+          docType: isManpower ? "Vendor Quotation" : "Purchase Quotation",
           docNumber: doc.pqNumber,
           customerName: doc.vendorName,
           companyName: (selectedCompany as any)?.name || "RSV Infotech",

@@ -42,7 +42,7 @@ export function getLastCompletedPayPeriod(now = new Date()) {
 }
 
 export const PAYROLL_CURRENT_MONTH_ERROR =
-  "This month has not ended yet, so payroll cannot be processed.";
+  "This month has not ended yet, so it cannot be processed.";
 
 export function isPayPeriodEligibleForProcessing(
   payPeriodStart: string,

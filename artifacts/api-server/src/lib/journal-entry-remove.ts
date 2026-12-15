@@ -104,6 +104,12 @@ export async function hideJournalsForDeletedSources(companyId: number): Promise<
             AND COALESCE(v.is_deleted, 0) = 0
             AND lower(COALESCE(v.status, '')) NOT IN ('draft', 'void', 'cancelled')
         ))
+        OR (je.ref_type = 'debit_note' AND NOT EXISTS (
+          SELECT 1 FROM debit_notes d
+          WHERE d.id = je.ref_id AND d.company_id = je.company_id
+            AND COALESCE(d.is_deleted, 0) = 0
+            AND lower(COALESCE(d.status, '')) = 'confirmed'
+        ))
         OR (je.ref_type = 'invoice_payment' AND NOT EXISTS (
           SELECT 1 FROM invoice_payments p
           WHERE p.id = je.ref_id AND p.company_id = je.company_id
