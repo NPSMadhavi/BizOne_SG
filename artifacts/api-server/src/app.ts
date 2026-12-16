@@ -184,8 +184,6 @@ app.use((req, _res, next) => {
     req.headers.cookie = rest
       ? `${SESSION_COOKIE_NAME}=${signed}; ${rest}`
       : `${SESSION_COOKIE_NAME}=${signed}`;
-  } else if (existing) {
-    req.headers.cookie = existing;
   } else if (rest) {
     req.headers.cookie = rest;
   } else {
