@@ -79,7 +79,8 @@ export const TOOL_GROUPS: Record<string, Group> = {
       "updateOrganization", "updateSite", "updateSiteLevel",
     ],
     words: /\b(organi[sz]ations?|sites?|site levels?|levels?|branch(es)?|locations?)\b/i,
-    paths: /^\/(settings|admin)\b.*organi[sz]ation/i,
+    // Projects > Organizations & Sites (/projects/organizations-sites) and the settings pages.
+    paths: /organi[sz]ations?(?:-sites)?\b/i,
   },
   verify: {
     tools: ["waitForPath", "assertVisible", "capturePageScreenshot", "assertSelector"],

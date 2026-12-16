@@ -8,14 +8,18 @@
 import { claimsChange } from "./veda-brain.js";
 import { claimsDataChange } from "./veda-verify.js";
 
-export type TurnStep = { tool: string; ok: boolean; error?: string };
+export type TurnStep = { tool: string; ok: boolean; error?: string; /** What it did, past tense ("updated organization"). */ label?: string };
 
 /** Text for a turn whose model reply came back empty. "" when no tool ran (nothing to say). */
 export function emptyReplyText(steps: TurnStep[], done = "Done."): string {
   if (!steps.length) return "";
   // The last step decides: a screen read that worked does not make a failed save "Done."
   const last = steps[steps.length - 1];
-  if (last.ok) return done;
+  if (last.ok) {
+    // Say what was done, not only "Done.": the user then sees a wrong step (a page they did not ask for).
+    const did = [...new Set(steps.filter((s) => s.ok && s.label).map((s) => s.label!))];
+    return did.length ? `${done.replace(/[.!]\s*$/, "")}: ${did.join("; ")}.` : done;
+  }
   const err = String(last.error || "").trim() || steps.map((s) => String(s.error || "").trim()).find(Boolean) || "";
   return err ? `That didn't work: ${err.replace(/\s+/g, " ").slice(0, 200)}` : "That didn't work, so nothing was changed.";
 }
@@ -226,4 +230,9 @@ export function unverifiedActionClaim(reply: string, steps: TurnStep[]): string 
     return honest;
   }).filter((p) => p !== "").join(" "));
   return changed ? lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() : null;
+}
+
+/** The panel adds "[Actions run in this turn: …]" to earlier replies in the history; it is never part of a reply. */
+export function stripActionsNote(text: string): string {
+  return String(text ?? "").replace(/\s*\[Actions run in this turn:[^\]]*\]/g, "").trim();
 }

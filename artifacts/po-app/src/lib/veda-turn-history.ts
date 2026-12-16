@@ -17,7 +17,21 @@ export type PanelTurn = {
   notice?: boolean;
   /** The user cut this reply off before it finished. */
   interrupted?: boolean;
+  /** Tools this reply ran, and the step line shown for each ("Opened Quotations"). */
+  toolCalls?: string[];
+  stepLabels?: string[];
 };
+
+/**
+ * The note added to a reply in the history: what it did on screen. Without it the model saw only
+ * "Done." and answered "why did you open Sales Quotations?" with "I didn't open Sales Quotations".
+ */
+export function actionsNote(m: Pick<PanelTurn, "toolCalls" | "stepLabels">): string {
+  const tools = m.toolCalls || [];
+  if (!tools.length) return "";
+  const steps = tools.map((t, i) => String(m.stepLabels?.[i] || "").trim() || t);
+  return `[Actions run in this turn: ${[...new Set(steps)].join("; ")}]`;
+}
 
 /** The history text for a cut-off reply: its words so far, then the marker. */
 export function interruptedContent(content: string | undefined): string {
@@ -30,5 +44,10 @@ export function interruptedContent(content: string | undefined): string {
 export function historyForServer(messages: readonly PanelTurn[]): Array<{ role: "user" | "assistant"; content: string }> {
   return messages
     .filter((m) => !m.notice && (m.content || m.interrupted))
-    .map((m) => ({ role: m.role, content: m.role === "assistant" && m.interrupted ? interruptedContent(m.content) : m.content }));
+    .map((m) => {
+      if (m.role !== "assistant") return { role: m.role, content: m.content };
+      const text = m.interrupted ? interruptedContent(m.content) : m.content;
+      const note = actionsNote(m);
+      return { role: m.role, content: note ? `${text}\n${note}` : text };
+    });
 }

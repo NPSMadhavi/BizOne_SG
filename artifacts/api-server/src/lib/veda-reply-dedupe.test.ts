@@ -27,7 +27,7 @@ assert.equal(replyNotYetSaid("Printed INV-0012.", ["Opening the invoice."]), "Pr
 // Every text the route writes goes through the cleanup.
 const route = readFileSync(new URL("../routes/agent.ts", import.meta.url), "utf8");
 assert.match(route, /const content = dedupeReplySentences\(said\);/);
-assert.match(route, /text = dedupeReplySentences\(text\);/);
+assert.match(route, /text = dedupeReplySentences\(stripActionsNote\(text\)\);/);
 assert.match(route, /replyNotYetSaid\(navigationReply\(fallbackReply\(spoken\), \{ target: navTarget, openedLabel: openedPageLabel\(\) \}\), saidThisTurn\)/);
 assert.match(route, /replyNotYetSaid\(spoken, saidThisTurn\)/);
 console.log("veda-reply-dedupe: ok");

@@ -107,8 +107,8 @@ import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-s
 import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
 import { resolveEmailArgs } from "../lib/veda-email-target.js";
-import { stepLabelFor } from "../lib/veda-step-label.js";
-import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, blockedOnNavigationTurn, falseDownloadClaim, honestReply, NAVIGATION_TURN_BLOCKED, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { doneStepLabel, stepLabelFor } from "../lib/veda-step-label.js";
+import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, blockedOnNavigationTurn, falseDownloadClaim, honestReply, NAVIGATION_TURN_BLOCKED, stripActionsNote, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isNewRequestWhilePending, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
@@ -3034,6 +3034,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               batchCalls.push({ name: call.name, args, result: content, ok });
               stepResults.push({
                 tool: call.name, ok,
+                // Acting steps only: reading the screen or memory is not something "done".
+                ...(READ_ONLY_TOOL_NAMES.has(call.name) || isMemoryTool(call.name) ? {} : { label: doneStepLabel(call.name, args) }),
                 error: ok ? undefined : (errOf(toolResult) || errOf(content) || undefined),
                 denied: Boolean(toolResult?.denied || (content as any)?.denied),
               });
@@ -3167,7 +3169,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             if (truth) {
               req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] claimed a download that did not happen; correcting");
               outcome = { ...outcome, text: truth };
-            } else if (!aboutLastAction && !bulkFill) {
+            } else if (!aboutLastAction && !bulkFill && stepResults.some((s) => !READ_ONLY_TOOL_NAMES.has(s.tool) && !isMemoryTool(s.tool))) {
+              // Only on a turn that tried to act: with no action at all, "I opened Quotations" retells an
+              // earlier turn (it became "Nothing was opened, because that step was not done").
               // "I've voided INV5" / "Saved the employee" with no tool of that kind succeeding this turn.
               const honest = unverifiedActionClaim(outcome.text, stepResults);
               if (honest) {
@@ -3219,7 +3223,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             }
           }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
-          text = dedupeReplySentences(text);
+          text = dedupeReplySentences(stripActionsNote(text));
           if (text) {
             emittedText = true;
             res.write(`data: ${JSON.stringify({ type: "text", content: text, requestId, sessionId, turnId, status: outcome.status })}\n\n`);

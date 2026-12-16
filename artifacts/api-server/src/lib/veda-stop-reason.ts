@@ -3,7 +3,7 @@
  * on the next turn gets a straight answer from what really happened (not a fresh screen check).
  */
 
-export type StepResult = { tool: string; ok: boolean; error?: string; denied?: boolean };
+export type StepResult = { tool: string; ok: boolean; error?: string; denied?: boolean; label?: string };
 
 export type StopReason = {
   at: number;

@@ -72,3 +72,19 @@ export function stepLabelFor(name: string, rawArgs: unknown): string {
       return "";
   }
 }
+
+const PAST: Record<string, string> = { send: "sent", get: "got", set: "set", run: "ran", read: "read", go: "went" };
+/**
+ * What a step did, in the past tense, for the reply when the model said nothing ("Done." told the
+ * user nothing after seven steps): "updated organization", "navigated to /quotations".
+ * Built from the tool's own name and its main argument, so a new tool needs no entry here.
+ */
+export function doneStepLabel(name: string, rawArgs: unknown): string {
+  const args = parseArgs(rawArgs);
+  const words = String(name || "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const verb = words[0];
+  const past = PAST[verb] || (verb.endsWith("e") ? `${verb}d` : `${verb}ed`);
+  const what = clip(args.label || args.name || args.newName || args.title || args.path || args.query || "", 40);
+  return [past, ...words.slice(1)].join(" ") + (what ? ` "${what}"` : "");
+}

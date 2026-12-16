@@ -15,6 +15,17 @@ assert.deepEqual(historyForServer(turns).map((m) => `${m.role}:${m.content}`), [
   "user:previously what I said",
 ]);
 
+// Each reply carries what it did on screen, so "why did you open Sales Quotations?" can be answered.
+const acted = historyForServer([
+  { role: "user", content: "Tony Stark Industries" },
+  { role: "assistant", content: "Done.", toolCalls: ["updateOrganization", "navigateTo"], stepLabels: ["Updating organization", "Opened Quotations"] },
+  { role: "user", content: "why did you open sales quotations" },
+]);
+assert.equal(acted[1].content, "Done.\n[Actions run in this turn: Updating organization; Opened Quotations]");
+assert.equal(acted[0].content, "Tony Stark Industries", "user words unchanged");
+assert.equal(historyForServer([{ role: "assistant", content: "Hi." }])[0].content, "Hi.", "no actions, no note");
+assert.equal(historyForServer([{ role: "assistant", content: "x", toolCalls: ["navigateTo"], stepLabels: [""] }])[0].content, "x\n[Actions run in this turn: navigateTo]");
+
 const panel = readFileSync(new URL("../../components/agent-panel.tsx", import.meta.url), "utf8");
 // The panel sends that history plus the new message, in order.
 assert.match(panel, /const history = historyForServer\(messages\);/);
