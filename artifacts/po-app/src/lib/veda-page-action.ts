@@ -4,6 +4,7 @@
  * assistant presses the page's button rather than re-implementing them. Nothing is deleted here.
  */
 import { noteFilePickerOpened } from "./veda-voice-text";
+import { downloadStarted, watchDownloads, type DownloadSeen } from "./veda-download-watch";
 
 /** confirm_import: press the Import / Confirm button inside an open import window whose rows are staged. */
 export type PageActionKind = "export" | "import" | "print" | "confirm_import";
@@ -283,13 +284,22 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
       return { ok: false, action, clicked: [], note: "The sample file could not be loaded into the import preview." };
     }
   }
-  const controls = pageControls();
+  // The page may still be loading (opened in this same turn: the Export button stays disabled
+  // until the list has rows). Wait for the button like a person would, up to a few seconds.
+  let controls = pageControls();
+  let among = { index: -1, choices: [] as string[] };
+  let i = -1;
+  for (let waited = 0; ; waited += 250) {
+    controls = pageControls();
+    among = format ? { index: -1, choices: [] as string[] } : pickAmongActions(action, controls.map((c) => c.label), label);
+    i = among.choices.length ? -1 : among.index >= 0 ? among.index : choosePageControl(action, format, controls.map((c) => c.label));
+    if (i >= 0 || among.choices.length || waited >= PAGE_READY_MS) break;
+    await wait(250);
+  }
   // Several Imports on one form ("Import Customer PO", "Import from PDF/Excel"): the named one, or ask.
-  const among = format ? { index: -1, choices: [] as string[] } : pickAmongActions(action, controls.map((c) => c.label), label);
   if (among.choices.length) {
     return { ok: false, action, clicked: [], choices: among.choices, note: `This page has several ${action} buttons: ${among.choices.join(", ")}. Ask the user which one (or call pageAction again with label set to it); nothing was pressed.` };
   }
-  const i = among.index >= 0 ? among.index : choosePageControl(action, format, controls.map((c) => c.label));
   if (i < 0) {
     if (action === "print") {
       // No print button: the browser prints the page as it is.
@@ -297,30 +307,71 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
       return { ok: true, action, clicked: [], note: "This page has no Print button, so the browser's print window was opened for the page." };
     }
     const available = [...new Set(controls.map((c) => c.label))].slice(0, 25);
-    return { ok: false, action, format, clicked: [], available, note: `This page has no ${action} button.` };
+    return { ok: false, action, format, clicked: [], available, note: `This page has no ${action} button that can be pressed now.` };
   }
   const first = controls[i];
-  press(first.el);
+  const before = new Set(screenMessages());
+  const stopWatch = watchDownloads();
+  let seen: DownloadSeen;
   const clicked = [first.label];
-  // "Export" may open a menu of formats: pick the one asked for.
-  if (format && !FORMAT_WORDS[format].test(first.label)) {
-    await wait(350);
-    const after = pageControls().filter((c) => c.el !== first.el);
-    const j = chooseFormatItem(format, after.map((c) => c.label));
-    if (j >= 0) {
-      press(after[j].el);
-      clicked.push(after[j].label);
-    } else {
-      const offered = after.map((c) => c.label).filter((l) => Object.values(FORMAT_WORDS).some((re) => re.test(l)));
-      if (offered.length) {
-        return { ok: false, action, format, clicked, available: offered, note: `Pressed ${first.label}; it offers ${offered.join(", ")}, not ${format}.` };
+  try {
+    // A menu already open from an earlier press: pressing its button again would close it.
+    if (first.el.getAttribute("aria-expanded") !== "true") press(first.el);
+    // "Export" may open a menu of formats: pick the one asked for (Excel when none was named),
+    // as a person picks an item from the list.
+    if (action === "export" && !(format && FORMAT_WORDS[format].test(first.label))) {
+      await wait(350);
+      if (!downloadStarted(stopWatch.peek())) {
+        const after = pageControls().filter((c) => c.el !== first.el);
+        const labels = after.map((c) => c.label);
+        const want = format || (chooseFormatItem("excel", labels) >= 0 ? "excel" : undefined);
+        const j = want ? chooseFormatItem(want, labels) : -1;
+        if (j >= 0) {
+          press(after[j].el);
+          clicked.push(after[j].label);
+        } else if (format) {
+          const offered = labels.filter((l) => Object.values(FORMAT_WORDS).some((re) => re.test(l)));
+          if (offered.length) {
+            stopWatch();
+            return { ok: false, action, format, clicked, available: offered, note: `Pressed ${first.label}; it offers ${offered.join(", ")}, not ${format}. Ask which one.` };
+          }
+        }
       }
     }
+    // Wait for the file (or the file window, for an import) like a person watches the download bar.
+    for (let waited = 0; waited < DOWNLOAD_WAIT_MS; waited += 200) {
+      const now = stopWatch.peek();
+      if (action === "export" ? downloadStarted(now) : action === "import" ? now.fileWindows > 0 || openDialogs().length > 0 : true) break;
+      await wait(200);
+    }
+  } finally {
+    seen = stopWatch();
+  }
+  const shown = screenMessages().filter((m) => !before.has(m)).join(" | ").slice(0, 300);
+  if (action === "export") {
+    const ok = downloadStarted(seen) && !/(?:failed|no data|unable|error)/i.test(shown);
+    const what = seen.files.length ? `the file ${seen.files.join(", ")}` : seen.opened.length ? "a new tab with the file" : "";
+    return {
+      ok, action, format, clicked,
+      ...(shown ? { result: shown } : {}),
+      note: ok
+        ? `Pressed ${clicked.join(" → ")}; the browser received ${what}. Say it downloaded and name the file.`
+        : `Pressed ${clicked.join(" → ")}, but no file was downloaded${shown ? `; the screen says: ${shown}` : ""}. Do not say it is downloading. Tell the user exactly this.`,
+    };
   }
   // The file window is the computer's own: "open" / "select it" next is about it (veda-voice-text).
   if (action === "import") noteFilePickerOpened();
+  const opened = seen.fileWindows > 0 || openDialogs().length > 0;
   const note = action === "import"
-    ? `Pressed ${clicked.join(" → ")}. The person chooses the file themselves in the window that opened (browser security); do not press Import again when they say "open" or "select it".`
+    ? opened
+      ? `Pressed ${clicked.join(" → ")}. ${seen.fileWindows ? "The computer's file window opened" : "The import window opened"}; the person chooses the file themselves (browser security); do not press Import again when they say "open" or "select it".`
+      : `Pressed ${clicked.join(" → ")}, but no file window or import window opened${shown ? `; the screen says: ${shown}` : ""}. Say so; do not claim it opened.`
     : `Pressed ${clicked.join(" → ")}.`;
-  return { ok: true, action, format, clicked, note };
+  return { ok: action === "import" ? opened : true, action, format, clicked, ...(shown ? { result: shown } : {}), note };
 }
+
+/** How long to wait for a page still loading to show its Export / Import button. */
+const PAGE_READY_MS = 5000;
+/** How long to wait for the file after pressing. */
+const DOWNLOAD_WAIT_MS = 3000;
+

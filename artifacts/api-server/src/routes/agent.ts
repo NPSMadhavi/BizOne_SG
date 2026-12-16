@@ -99,7 +99,7 @@ import { sanitizeScrollDetail, scrollTargetFor } from "../lib/veda-scroll-target
 import { explainStop, isWhyQuestion, lastStopReason, saveStopReason, stopReasonFor, type StepResult } from "../lib/veda-stop-reason.js";
 import {
   checkPageAction, clearFileWindow, FILE_WINDOW_HINT, isConfirmImportLabel, isConfirmImportText, isFileWindowFollowUp,
-  noteFileWindow, notePageAction, opensFileWindow,
+  forgetPageAction, noteFileWindow, notePageAction, opensFileWindow,
 } from "../lib/veda-page-action-guard.js";
 import { capturePageScreenshot, assertSelectorOnUrl } from "../lib/veda-browser-verify.js";
 import { selectToolsForTurn, turnTextForToolSelection } from "../lib/veda-tool-select.js";
@@ -2323,7 +2323,10 @@ async function emitExecutedTool(
     // The browser presses the page's own Export / Import / Print button and reports what it did.
     res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null, source: toolResult.source || null, label: toolResult.label || null })}\n\n`);
     // Confirming an import waits for the page's own answer (window closes, "3 imported").
-    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: toolResult.action === "confirm_import" ? 9000 : 4000 }) : null;
+    // Export / import wait for the page to be ready (up to 5 s) and for the file itself (3 s).
+    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: toolResult.action === "print" ? 4000 : 12000 }) : null;
+    // Not done in the browser (no file downloaded): "it is not downloaded" may try again.
+    if (!ack?.ok && ackScope) forgetPageAction(brainOwner(ackScope.companyId as any, ackScope.userId as any));
     const detail = (ack?.detail || {}) as Record<string, unknown>;
     toolResult = ack
       ? {
@@ -3141,7 +3144,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               outcome = await drive(fieldTruthMessage(String(latestUserText), claims), `${requestId}-truth`, null);
             }
           }
-          saveStopReason(req.session, stopReasonFor(String(latestUserText), String(outcome.status || ""), stepResults));
+          // A question about the last action keeps that action's reason ("why?" twice in a row).
+          if (!aboutLastAction) saveStopReason(req.session, stopReasonFor(String(latestUserText), String(outcome.status || ""), stepResults));
           const asking = outcome.kind === "ask";
           if (outcome.kind === "ask") savePendingBrainRun(req.session, outcome.pending);
           let text = asking

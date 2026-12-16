@@ -34,7 +34,10 @@ export function stepName(tool: string): string {
  * What stopped the turn, or null when it finished cleanly. status: the engine run's status
  * ("partial" = out of steps, "failed" = it could not finish).
  */
-export function stopReasonFor(request: string, status: string, results: StepResult[], now = Date.now()): StopReason | null {
+export function stopReasonFor(request: string, status: string, allResults: StepResult[], now = Date.now()): StopReason | null {
+  // Steps held back on purpose ("Not run: the user asked about your last action…") are not why
+  // anything stopped; "why?" used to read that internal note out to the user.
+  const results = allResults.filter((r) => !/^Not run: the user asked about your last action/i.test(String(r.error || "")));
   const okSteps = [...new Set(results.filter((r) => r.ok).map((r) => stepName(r.tool)))];
   // A failed step that a later try of the same tool fixed is not why anything stopped.
   const bad = results.filter((r, i) => !r.ok && !results.slice(i + 1).some((later) => later.ok && later.tool === r.tool));

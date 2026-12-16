@@ -11,6 +11,8 @@ const recent = new Map<string, { key: string; at: number }>(); // owner -> last 
 const EMAIL_RE = /[a-z0-9._%+-]+\s*(?:@|\bat\b)\s*[a-z0-9-]+\s*(?:\.|\bdot\b)\s*[a-z]{2,}/i;
 const MAIL_WORD_RE = /\b(?:e-?\s?mail|gmail|mail (?:it|this|that|the file)|send (?:it|this|that|the file) to)\b/i;
 const AGAIN_RE = /\b(?:again|another|once more|re-?export|re-?download|re-?print|one more time)\b/i;
+// "it is not downloaded", "nothing downloaded", "didn't work": the last one failed, so do it again.
+const FAILED_RE = /\b(?:not|never|nothing|no file|didn'?t|did not|hasn'?t|has not|isn'?t|is not|wasn'?t|was not)\b[^.?!]{0,30}\b(?:download\w*|work\w*|happen\w*|export\w*|come|came|arriv\w*|show\w*|open\w*)\b/i;
 
 export type PageActionCheck = { ok: true } | { ok: false; error: string; note: string };
 
@@ -32,7 +34,7 @@ export function checkPageAction(
   }
   const key = `${action}|${format || ""}|${path.split("?")[0]}`;
   const last = recent.get(owner);
-  if (last && last.key === key && now - last.at < RECENT_MS && !AGAIN_RE.test(text)) {
+  if (last && last.key === key && now - last.at < RECENT_MS && !AGAIN_RE.test(text) && !FAILED_RE.test(text)) {
     return {
       ok: false,
       error: `Not run: ${action}${format ? ` (${format})` : ""} was already done on this page a moment ago.`,
@@ -40,6 +42,11 @@ export function checkPageAction(
     };
   }
   return { ok: true };
+}
+
+/** The browser reported it did not happen (no file downloaded): the next request is not a repeat. */
+export function forgetPageAction(owner: string): void {
+  recent.delete(owner);
 }
 
 /** Called when a page action has been sent to the browser. */
