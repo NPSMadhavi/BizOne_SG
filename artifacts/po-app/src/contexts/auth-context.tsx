@@ -57,31 +57,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const resolvedUser = tabSession ? (user || null) : null;
   const resolvedLoading = tabSession ? isLoading : false;
 
-  // Prevent cross-tab session merging: if another tab logs in, clear this tab's
-  // session immediately so it never sends requests under the other tab's cookie.
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
-    let tabId = sessionStorage.getItem("bizone_tab_id");
-    if (!tabId) {
-      tabId = Math.random().toString(36).slice(2);
-      sessionStorage.setItem("bizone_tab_id", tabId);
-    }
-    const ch = new BroadcastChannel("bizone-tab-session");
-    ch.onmessage = (ev) => {
-      if (ev.data?.type === "login" && ev.data?.tabId !== tabId) {
-        clearBrowserSessionLive();
-        queryClient.clear();
-        setLocalCompanyId(null);
-        prevUserIdRef.current = null;
-        setLocation("/");
-      }
-    };
-    if (resolvedUser?.id) {
-      ch.postMessage({ type: "login", tabId, userId: resolvedUser.id });
-    }
-    return () => ch.close();
-  }, [resolvedUser?.id]);
-
   // Keep selected company in sync with the logged-in user; drop stale IDs from prior sessions.
   useEffect(() => {
     if (!resolvedUser) {
