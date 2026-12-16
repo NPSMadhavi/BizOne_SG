@@ -414,6 +414,7 @@ export function formatMemoryHitsForPrompt(hits: MemoryHit[]): string {
     "## Similar past requests (vector memory)",
     "Use these only to interpret phrasing and successful tool patterns for the SAME kind of request.",
     "Do NOT copy old people/names/amounts into a new unrelated question. Prefer live tool results.",
+    "What the user says now always wins over these. When they correct you or ask about this conversation (what they said before), ignore these: a past turn's tools are not a pattern to repeat.",
     ...lines,
   ].join("\n");
 }

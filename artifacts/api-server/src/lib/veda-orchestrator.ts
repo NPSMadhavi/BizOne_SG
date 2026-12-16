@@ -76,7 +76,7 @@ export class VedaOrchestrator {
     await this.run.setPhase("understand", { goal: this.goal as unknown as Record<string, unknown> });
 
     const clientMem = Array.isArray(this.ctx.clientMemory) && this.ctx.clientMemory.length
-      ? `\n\nRecent session memory (use to understand user preferences and context):\n${this.ctx.clientMemory.map((m) => `• ${m}`).join("\n")}`
+      ? `\n\nRecent session memory (hints about preferences; what the user says now always wins):\n${this.ctx.clientMemory.map((m) => `• ${m}`).join("\n")}`
       : "";
     let vectorBlock = "";
     try {

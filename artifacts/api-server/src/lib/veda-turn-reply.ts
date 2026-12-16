@@ -98,12 +98,30 @@ export function navigationReply(text: string, nav: { target: string; openedLabel
   if (!nav.target) return text;
   const reply = String(text ?? "").trim();
   if (nav.openedLabel) {
-    if (!reply || INSTRUCTS_USER.test(reply) || STALE_TOPIC.test(reply)) return `Opening ${nav.openedLabel}.`;
+    // The page opened: the reply is about that page, or it is "Opening <page>." Never an earlier
+    // topic ("the Export button only opens the download dialog…" to "open dashboard").
+    if (!reply || INSTRUCTS_USER.test(reply) || STALE_TOPIC.test(reply) || OTHER_ACTION.test(reply) || !namesPage(reply, nav)) return `Opening ${nav.openedLabel}.`;
     return text;
   }
-  if (reply && STALE_TOPIC.test(reply)) return `I couldn't find a page called "${nav.target}". Which page did you mean?`;
+  if (reply && (STALE_TOPIC.test(reply) || OTHER_ACTION.test(reply))) return `I couldn't find a page called "${nav.target}". Which page did you mean?`;
   return text;
 }
+
+/** Work that is not opening a page: a reply about it on an "open <page>" turn is left over from earlier. */
+const OTHER_ACTION = /\b(?:export\w*|download\w*|import\w*|print\w*|e-?mail\w*|upload\w*|spreadsheet|excel|csv|xlsx|pdf)\b/i;
+const words = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2);
+/** The reply names the page that opened or the one asked for ("You're now on the Dashboard"). */
+function namesPage(reply: string, nav: { target: string; openedLabel: string | null }): boolean {
+  const said = new Set(words(reply).map((w) => w.replace(/s$/, "")));
+  return [...words(nav.openedLabel || ""), ...words(nav.target)].some((w) => said.has(w.replace(/s$/, "")));
+}
+
+/** Tools an "open <page>" turn may run: moving to the page and reading the screen. Nothing else. */
+const NAVIGATION_TOOL = /^(?:navigateTo|navigatePath|goBack|closeDialog|getScreenState|openForm|openRecord|clickUiControl)$/;
+export function blockedOnNavigationTurn(tool: string, readOnly: boolean): boolean {
+  return !NAVIGATION_TOOL.test(tool) && !readOnly;
+}
+export const NAVIGATION_TURN_BLOCKED = "Not run: the user only asked to open a page. Open it with navigateTo and do nothing else in this turn; earlier requests do not carry over.";
 
 /**
  * "why did you open …", "how come you opened that", "what did you just do": a question about her

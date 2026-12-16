@@ -100,7 +100,7 @@ console.log("veda-organization-tools tests passed");
 for (const n of ["updateCustomer", "updateVendor", "updateEmployee", "updateAsset", "createCustomer", "someToolAddedNextYear"]) {
   assert.equal(vedaToolMeta(n).requires_approval, true, `${n} asks first`);
 }
-for (const n of ["searchCustomers", "navigateTo", "openRecord", "rememberAboutUser"]) {
+for (const n of ["searchCustomers", "navigateTo", "openRecord"]) {
   assert.equal(vedaToolMeta(n).requires_approval, false, `${n} runs without asking`);
 }
 assert.equal(vedaToolMeta("submitCurrentForm").requires_approval, true, "saving the open form still asks");

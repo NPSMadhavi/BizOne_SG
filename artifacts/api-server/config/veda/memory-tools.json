@@ -24,7 +24,7 @@
       "type": "function",
       "function": {
         "name": "rememberAboutUser",
-        "description": "Remember a lasting fact or preference about this user for future conversations, only when they ask you to remember it or clearly state a standing preference (for example: prefers invoices as PDF, calls the Singapore office 'HQ'). Never store passwords, keys, card numbers or other secrets, and do not store business records - those live in BizOne.",
+        "description": "Remember a lasting fact or preference about this user for future conversations, only when they ask you to remember it or clearly state a standing preference (for example: prefers invoices as PDF, calls the Singapore office 'HQ'). Speech often hears \"rename\" as \"remember\": a message that names a record and a new name (\"remember Steel Industries to Stark Industries\", \"remember Praveen to Tony\") is a rename, not something to remember; never store it. Never call this when the user says not to remember, or right after they corrected an earlier remember. The user is asked to confirm before anything is stored. Never store passwords, keys, card numbers or other secrets, and do not store business records - those live in BizOne.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -52,7 +52,7 @@
       "type": "function",
       "function": {
         "name": "forgetMemory",
-        "description": "Forget one remembered item when the user asks you to. Use the id from recallMemory.",
+        "description": "Forget one remembered item when the user asks you to, or when they say something you just remembered was a mistake (\"not remember\", \"I said rename\"). Use the id from recallMemory.",
         "parameters": {
           "type": "object",
           "properties": {

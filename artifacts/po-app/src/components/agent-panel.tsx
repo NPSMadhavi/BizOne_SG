@@ -140,7 +140,7 @@ import {
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
-import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText, standbyMessage } from "@/lib/assistant-identity";
+import { matchAssistantWake, getAssistantIdentity, getAssistantName, canonicalAssistantText } from "@/lib/assistant-identity";
 import { useAssistantName } from "@/contexts/ai-assistant-context";
 import { joinReplyChunk } from "@/lib/veda-reply-join";
 import { wakeWhileActive } from "@/lib/veda-standby-repair";
@@ -3470,12 +3470,10 @@ export function AgentPanel() {
               continue;
             }
             // Still quiet: stand by without a word. She keeps listening for her name (the loop
-            // ends and the wake-word listener takes over); nothing is said about shutting down.
+            // ends and the wake-word listener takes over). Standby is a state, not a reply: the
+            // composer shows `Say "<name>" or type`; nothing goes into the chat, the history sent
+            // to the model, or speech.
             voiceTimelineMark("idle_standby");
-            setMessages(p => [...p, {
-              id: `idle-standby-${Date.now()}`, role: "assistant", complete: true,
-              content: standbyMessage(),
-            }]);
             break;
           }
           command = heard;
@@ -4642,45 +4640,55 @@ export function AgentPanel() {
           </div>
           <span className="text-sm font-semibold tracking-tight text-foreground">{assistantName}</span>
         </div>
-        <div className="flex items-center gap-1">
-          {wakeSupported && (
-            <button
-              onClick={toggleHandsFree}
-              title={
-                wakeError
-                  ? "Mic blocked by browser"
-                  : handsFree
-                  ? `Hands-free voice ON (say '${assistantName}')`
-                  : "Turn on hands-free voice"
-              }
-              className={cn(
-                "relative w-7 h-7 flex items-center justify-center rounded-lg transition-colors",
-                wakeError
-                  ? "text-yellow-600 hover:bg-yellow-500/10"
-                  : handsFree
-                  ? "text-primary hover:bg-primary/10"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted"
-              )}
-            >
-              <Radio className="h-3.5 w-3.5" />
-              {handsFree && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-primary" />
-              )}
-            </button>
-          )}
+        <div className="flex items-center gap-1.5">
+          {wakeSupported && (() => {
+            // One label for the tooltip and for screen readers, following the current state.
+            const voiceLabel = wakeError
+              ? "Microphone blocked by the browser"
+              : handsFree
+                ? `Turn off voice live (now listening for "${assistantName}")`
+                : `Turn on voice live (listen for "${assistantName}")`;
+            return (
+              <button
+                type="button"
+                onClick={toggleHandsFree}
+                title={voiceLabel}
+                aria-label={voiceLabel}
+                aria-pressed={handsFree}
+                className={cn(
+                  "relative w-8 h-8 flex items-center justify-center rounded-lg transition-colors",
+                  wakeError
+                    ? "text-yellow-600 hover:bg-yellow-500/10"
+                    : handsFree
+                    ? "text-primary hover:bg-primary/10"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                )}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                {handsFree && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-primary" />
+                )}
+              </button>
+            );
+          })()}
           {hasMessages && (
             <button
+              type="button"
               onClick={clear}
               title="New chat"
-              className="w-7 h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              aria-label="New chat"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
             >
               <Plus className="h-4 w-4" />
             </button>
           )}
           <button
+            type="button"
             onClick={toggleDocked}
-            title={isDocked ? "Float panel" : "Dock to side"}
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            title={isDocked ? "Undock: float the panel" : "Dock the panel to the side"}
+            aria-label={isDocked ? "Undock: float the panel" : "Dock the panel to the side"}
+            aria-pressed={isDocked}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
           >
             {isDocked ? (
               <PanelRightClose className="h-3.5 w-3.5" />
@@ -4689,9 +4697,11 @@ export function AgentPanel() {
             )}
           </button>
           <button
+            type="button"
             onClick={close}
-            title="Close"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            title={`Close ${assistantName}`}
+            aria-label={`Close ${assistantName}`}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
           >
             <X className="h-4 w-4" />
           </button>
@@ -5159,7 +5169,7 @@ export function AgentPanel() {
             </div>
           </div>
         </div>
-        <p className="text-[10px] text-muted-foreground/60 text-center mt-1.5">
+        <p className="text-[10px] text-slate-500 text-center mt-1.5">
           {assistantName} can make mistakes. Verify important financial info.
         </p>
       </div>

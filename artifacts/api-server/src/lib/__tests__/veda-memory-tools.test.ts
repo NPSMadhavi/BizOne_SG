@@ -8,7 +8,8 @@ assert.equal(isMemoryTool("recallMemory"), true);
 assert.equal(isMemoryTool("createInvoice"), false);
 assert.equal(vedaToolMeta("recallMemory").read_only, true);
 assert.equal(vedaToolMeta("forgetMemory").requires_approval, true);
-assert.equal(vedaToolMeta("rememberAboutUser").requires_approval, false);
+// A lasting memory is confirmed first: a misheard "rename" ("remember Praveen to Tony") was stored silently.
+assert.equal(vedaToolMeta("rememberAboutUser").requires_approval, true);
 
 // Secrets are refused whatever the model decides.
 for (const secret of [

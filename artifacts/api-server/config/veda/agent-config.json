@@ -57,12 +57,12 @@
       "submitCurrentForm",
       "confirmDocument", "voidInvoice", "knockOffInvoice", "sendDocumentEmail",
       "createInvoice", "createQuotation", "createPurchaseOrder", "createEmployee", "createAsset",
-      "createStockItem", "applyPreviewToApp", "forgetMemory",
+      "createStockItem", "applyPreviewToApp", "forgetMemory", "rememberAboutUser",
       "updateOrganization", "updateSite", "updateSiteLevel"
     ],
-    "noApproval": ["rememberAboutUser", "setSaveAccess"],
+    "noApproval": ["setSaveAccess"],
     "askEvenWithSaveAccess": [
-      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory"
+      "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory", "rememberAboutUser"
     ],
     "saveAccessHours": 8,
     "uiActions": [

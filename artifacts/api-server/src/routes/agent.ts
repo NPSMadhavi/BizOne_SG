@@ -108,7 +108,7 @@ import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
 import { resolveEmailArgs } from "../lib/veda-email-target.js";
 import { stepLabelFor } from "../lib/veda-step-label.js";
-import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, falseDownloadClaim, honestReply, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, blockedOnNavigationTurn, falseDownloadClaim, honestReply, NAVIGATION_TURN_BLOCKED, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isNewRequestWhilePending, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
@@ -2977,6 +2977,11 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               if (blockedOnQuestion(call.name)) {
                 stepResults.push({ tool: call.name, ok: false, error: ABOUT_LAST_ACTION_BLOCKED, denied: false });
                 return { ok: false, content: { error: ABOUT_LAST_ACTION_BLOCKED } };
+              }
+              // "open dashboard" opens the dashboard: an earlier export or form never runs again on it.
+              if (navTarget && blockedOnNavigationTurn(call.name, READ_ONLY_TOOL_NAMES.has(call.name) || isMemoryTool(call.name))) {
+                stepResults.push({ tool: call.name, ok: false, error: NAVIGATION_TURN_BLOCKED, denied: false });
+                return { ok: false, content: { error: NAVIGATION_TURN_BLOCKED } };
               }
               if (call.name === BULK_FILL_TOOL) {
                 // The app walks the pages after this run (below); the engine only runs this call once

@@ -112,7 +112,11 @@ export function bulkFillSummary(state: BulkFillState, total: number, stopped = f
 
 /** A trailing "Anything else?" / "Is there anything else I can help with?" the model adds. */
 export function dropAnythingElse(text: string): string {
-  return String(text || "")
-    .replace(/\s*(?:is there\s+)?anything else(?:\s+(?:i can|you'?d like me to|you want me to|to)\s+[^?.!]*)?\s*[?.!]*\s*$/i, "")
-    .trim() || String(text || "").trim();
+  // The whole closing sentence goes, not just its end: "If there's anything else you'd like me to
+  // do, just let me know." left "If there's" behind.
+  const raw = String(text || "").trim();
+  const sentences = raw.split(/(?<=[.!?])\s+/);
+  const last = sentences[sentences.length - 1] || "";
+  if (sentences.length < 2 || !/\banything else\b/i.test(last)) return raw;
+  return sentences.slice(0, -1).join(" ").trim() || raw;
 }

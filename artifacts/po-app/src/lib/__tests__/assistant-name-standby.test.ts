@@ -39,7 +39,12 @@ assert.equal(id.standbyMessage(), `Standing by. Say "${id.displayAssistantName()
 
 // The panel's banner uses the shared line; the provider does not reset on a refreshed user object.
 const panel = readFileSync(new URL("../../components/agent-panel.tsx", import.meta.url), "utf8");
-assert.match(panel, /content: standbyMessage\(\)/);
+// Standby is a state, not a chat reply: no bubble, so nothing reaches the history, the model or speech.
+assert.doesNotMatch(panel, /content: standbyMessage\(\)/);
+assert.doesNotMatch(panel, /idle-standby-/);
+assert.match(panel, /voiceTimelineMark\("idle_standby"\);\s*break;/);
+// The composer shows the standby state instead.
+assert.match(panel, /handsFree \? `Say "\$\{assistantName\}" or type`/);
 assert.doesNotMatch(panel, /Standing by\. Say "\$\{getAssistantName\(\)\}"/);
 const ctx = readFileSync(new URL("../../contexts/ai-assistant-context.tsx", import.meta.url), "utf8");
 assert.match(ctx, /\}, \[companyId, userId\]\);/);
