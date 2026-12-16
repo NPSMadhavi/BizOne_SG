@@ -17,6 +17,7 @@ import {
   executeGetRecord,
   executeSearchRecords,
 } from "../lib/veda-data-tools.js";
+import { liveScreenPromptBlock, sanitizeLiveScreen } from "../lib/veda-live-screen.js";
 import { buildAgentSystemPrompt, buildGatewayCompactSystemPrompt, buildGatewayQaSystemPrompt, buildVedaGrounding, buildVedaLiveContextBlock, buildVedaSystemPrompt } from "../lib/veda-system-prompt.js";
 import { readVedaTextConfig, vedaGatewayConfig, vedaTimezone } from "../lib/veda-config.js";
 import { canonicalAssistantText, getCompanyAssistant, isRemovedSpeakingVoice, type AssistantConfig } from "../lib/ai-assistant.js";
@@ -107,8 +108,8 @@ import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
 import { resolveEmailArgs } from "../lib/veda-email-target.js";
 import { stepLabelFor } from "../lib/veda-step-label.js";
-import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, honestReply, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
-import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
+import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, falseDownloadClaim, honestReply, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isNewRequestWhilePending, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
@@ -2682,6 +2683,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   const screenWithCards = metricsNow.length
     ? { ...(screenContext && typeof screenContext === "object" ? screenContext : {}), metrics: metricsNow }
     : (screenContext || null);
+  // The generic read of the whole screen (any page): what the model reasons from, not per-page rules.
+  const liveNow = sanitizeLiveScreen(req.body?.screenSnapshot);
+  const liveScreenBlock = liveScreenPromptBlock(liveNow);
   const screenState = () => {
     const ack = latestUiAck({ companyId, userId, sessionId: String(agentSessionId || "") }, "screen");
     if (ack?.screen && ack.at >= turnStartedAt) return { ok: true, source: "after_last_action", ...ack.screen };
@@ -2698,6 +2702,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       // Rows the page adds (Create Payroll "Earnings": each payhead and its amount, counted).
       ...(sectionsNow.length ? { sections: sectionsNow } : {}),
       ...(menuNow ? { menu: menuNow } : {}),
+      ...(liveNow ? { live: liveNow } : {}),
       ...(metricsNow.length ? { metrics: metricsNow } : {}),
       screen: screenContext || null,
     };
@@ -2766,7 +2771,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     screenContext: screenWithCards,
     today,
     timezone: vedaTimezone(),
-  })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`;
+  })}${formSessionBlock}${focusPromptLine(verifiedFocus)}${liveScreenBlock ? `\n\n${liveScreenBlock}` : ""}`;
   // The user cut off her last reply (barge-in): answer the new message directly.
   // Cut off last turn: finish its unfinished request first when the new message carries on with it.
   // "go back to dashboard" after a cut-off "close the window": a new request, not the old one to finish.
@@ -2943,6 +2948,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     today,
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
+                  liveScreenBlock,
                   formCtxLine, screenControlsPromptLine(screenControls), sidebarPromptLine(pageCatalog), memoryBlock, interruptedLine,
                   unfinishedBulkFillLine(owner),
                   hasSaveAccess(owner)
@@ -3047,7 +3053,13 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           const firstMessage = declineSave
             ? declineAndSaveMessage(String(latestUserText), questionBeforeLatestUser(messages))
             : formQuestion ? checkFormFirstMessage(String(latestUserText)) : (delegated || String(latestUserText));
-          let outcome = await drive(firstMessage, requestId, declineSave ? null : pending);
+          // The user moved on ("no, open payroll instead") while a question of ours waited: the engine
+          // starts the new request; tell the model the old question is dropped so it does not ask it again.
+          const droppedQuestion = !declineSave && pending && isNewRequestWhilePending(pending.status, firstMessage)
+            ? questionBeforeLatestUser(messages) : "";
+          let outcome = await drive(droppedQuestion
+            ? `${firstMessage}\n\n(You had asked: "${droppedQuestion.slice(0, 200)}". The user moved on instead of answering: drop that question and do only this request.)`
+            : firstMessage, requestId, declineSave ? null : pending);
           // The model chose fillAllPagesWithDummyData: one page after another (open, fill, save),
           // progress kept per user, one summary at the end.
           const bulkFill = bulk.request !== null;
@@ -3142,6 +3154,21 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             if (claims.length) {
               req.log?.warn?.({ requestId, claims }, "[veda-brain] reply contradicts the live form; correcting");
               outcome = await drive(fieldTruthMessage(String(latestUserText), claims), `${requestId}-truth`, null);
+            }
+          }
+          // "I've clicked Export, it should be downloading" with no export that produced a file: say what happened.
+          if (outcome.kind === "answer") {
+            const truth = falseDownloadClaim(outcome.text, stepResults);
+            if (truth) {
+              req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] claimed a download that did not happen; correcting");
+              outcome = { ...outcome, text: truth };
+            } else if (!aboutLastAction && !bulkFill) {
+              // "I've voided INV5" / "Saved the employee" with no tool of that kind succeeding this turn.
+              const honest = unverifiedActionClaim(outcome.text, stepResults);
+              if (honest) {
+                req.log?.warn?.({ requestId, text: outcome.text.slice(0, 160) }, "[veda-brain] claimed an action no tool did; correcting");
+                outcome = { ...outcome, text: honest };
+              }
             }
           }
           // A question about the last action keeps that action's reason ("why?" twice in a row).

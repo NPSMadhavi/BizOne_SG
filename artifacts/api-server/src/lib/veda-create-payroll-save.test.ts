@@ -58,7 +58,7 @@ const route = readFileSync(new URL("../routes/agent.ts", import.meta.url), "utf8
 assert.match(route, /turnPreApproval\(owner,\s*declinesOfferAndSaves\(String\(latestUserText\)\) \? "save it" : String\(latestUserText\)\)/,
   "the save runs this turn without another approval question");
 assert.match(route, /const declineSave = !navTarget && !aboutLastAction && !formQuestion && declinesOfferAndSaves\(/);
-assert.match(route, /await drive\(firstMessage, requestId, declineSave \? null : pending\)/, "the no never goes to the waiting question");
+assert.match(route, /: firstMessage, requestId, declineSave \? null : pending\)/, "the no never goes to the waiting question");
 assert.match(route, /falseFieldClaims\(outcome\.text, ack!\.screen!\.fields\)/);
 assert.match(route, /drive\(fieldTruthMessage\(/);
 

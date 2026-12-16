@@ -60,7 +60,7 @@ import {
   isWakeOnlyUtterance,
   overlapsSpokenText,
 } from "@/lib/veda-echo-guard";
-import { isDuplicateNotice, lateTurnEventAllowed } from "@/lib/veda-turn-guard";
+import { eventForOtherTurn, isDuplicateNotice, lateTurnEventAllowed } from "@/lib/veda-turn-guard";
 
 installVoiceTimelineGlobals();
 // Any file window (Upload Statement, Import…) arms the "open = pick the file yourself" answer;
@@ -166,6 +166,7 @@ import {
 import { VEDA_EMAIL_DOC_TYPES, vedaAutoSendDocumentEmail, type VedaEmailDocType } from "@/lib/veda-send-email";
 import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { describeScreen, openMenu, settledScreen, visibleSections } from "@/lib/veda-screen-report";
+import { liveScreenSnapshot } from "@/lib/veda-live-screen";
 import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
 import { runPageAction, visiblePageActions, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
@@ -2053,6 +2054,9 @@ async function streamChat(
       // Summary cards on screen now (Dashboard: Total Income, Net Profit…), so "read the dashboard"
       // is answered from this page without opening it again.
       pageMetrics: typeof document !== "undefined" ? (describeScreen().metrics || []) : [],
+      // The whole screen as a person sees it (any page): headings, tabs, windows, controls, fields,
+      // tables and text. The assistant reasons from it instead of per-page rules.
+      screenSnapshot: liveScreenSnapshot(),
       openMenu: typeof document !== "undefined" ? openMenu() : null,
       agentSessionId, requestId,
       // The user cut off her last reply: she answers the new message directly.
@@ -2098,6 +2102,8 @@ async function streamChat(
         const ev = JSON.parse(line.slice(6));
         const evTurnId = ev.turnId ? String(ev.turnId) : "";
         if (evTurnId && _processedSseTurnIds.has(evTurnId)) continue;
+        // Another request's reply (an earlier turn's late text): never joined onto this one.
+        if (eventForOtherTurn(evTurnId, requestId)) continue;
         if (ev.type === "done" || ev.type === "final") {
           const dedupKey = evTurnId || requestId;
           if (_processedSseTurnIds.size > 200) _processedSseTurnIds.clear();

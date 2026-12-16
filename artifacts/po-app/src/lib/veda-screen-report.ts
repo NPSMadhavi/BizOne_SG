@@ -4,6 +4,7 @@
  * reported as done only when the screen shows it. No page-specific code: plain DOM.
  */
 import { visiblePageActions } from "./veda-page-action";
+import { liveScreenSnapshot, type LiveScreen } from "./veda-live-screen";
 
 export type ScreenReport = {
   path: string;
@@ -24,6 +25,8 @@ export type ScreenReport = {
   sections?: ScreenSection[];
   /** A dropdown menu open now ("Add earnings"): what it offers. */
   menu?: OpenMenu;
+  /** The whole screen after the action, read generically (veda-live-screen). */
+  live?: LiveScreen;
 };
 
 export type ScreenSection = { name: string; count: number; items: { label: string; value: string }[] };
@@ -210,6 +213,7 @@ export function describeScreen(): ScreenReport {
     ...(() => { const a = visiblePageActions(); return a.length ? { actions: a } : {}; })(),
     ...(() => { const sec = visibleSections(); return sec.length ? { sections: sec } : {}; })(),
     ...(() => { const m = openMenu(); return m ? { menu: m } : {}; })(),
+    ...(() => { const l = liveScreenSnapshot(); return l ? { live: l } : {}; })(),
   };
 }
 

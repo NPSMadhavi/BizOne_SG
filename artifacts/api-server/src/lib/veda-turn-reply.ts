@@ -140,3 +140,72 @@ export function lastActionFallback(previousRequest: string): string {
     ? `That was for your last request, "${asked.replace(/"/g, "'")}". If it isn't the page you wanted, tell me which one and I'll open it.`
     : "That was for your last request. If it isn't the page you wanted, tell me which one and I'll open it.";
 }
+
+/**
+ * "I've clicked the Export button. The spreadsheet should start downloading" on the Customers page,
+ * which had no Export button: the export step had failed, yet the reply said it worked. A reply that
+ * says a file was exported / is downloading stands only when a pageAction this turn succeeded (the
+ * browser saw the file start). Otherwise the reply becomes what really happened. null = reply is fine.
+ */
+const DOWNLOAD_CLAIM = /\b(?:clicked|pressed|tapped|hit)\b[^.!?\n]{0,40}\bexport\b|\bexport(?:ed|ing)\b[^.!?\n]{0,60}\b(?:excel|csv|pdf|spreadsheet|file|xlsx)\b|\bshould (?:now )?(?:start |be )?download|\b(?:is|are|has been|have been|was|were|now|started|starting)\s+download(?:ing|ed)\b|\bdownload bar\b|\bdownloaded\b/i;
+
+export function falseDownloadClaim(reply: string, steps: Array<{ tool: string; ok: boolean; error?: string }>): string | null {
+  const text = String(reply || "");
+  // Only about an export (a backup downloaded through its own button is another matter).
+  if (!DOWNLOAD_CLAIM.test(text) || !/\b(?:export\w*|excel|spreadsheet|csv|xlsx)\b/i.test(text)) return null;
+  if (steps.some((s) => s.tool === "pageAction" && s.ok)) return null;
+  const failed = steps.find((s) => s.tool === "pageAction" && !s.ok && s.error);
+  if (!failed) return "Nothing was downloaded: I didn't press this page's Export. Say \"export\" again and I'll do it.";
+  const why = String(failed.error || "");
+  if (/\bno export button\b/i.test(why)) return "This page has no Export button, so nothing was downloaded.";
+  // The browser's note, without the lines meant for the model ("Do not say…", "Tell the user…").
+  const plain = why.split(/\s(?=Do not|Tell the user|Say |Ask )/)[0].replace(/^Pressed\s+/i, "I pressed ").trim();
+  return `Nothing was downloaded. ${plain}`.trim();
+}
+
+/**
+ * Each kind of action a reply can say it did, and the tools whose success makes that true. Tool
+ * families by name prefix (void, delete, send, create, update, submit), not per page: a new tool of the
+ * same kind is covered without a change here.
+ */
+const ACTION_CLAIMS: { kind: string; verbs: RegExp; tools: RegExp }[] = [
+  { kind: "Nothing was voided", verbs: /\bvoided\b/i, tools: /^void/i },
+  { kind: "Nothing was deleted", verbs: /\b(?:deleted|removed)\b/i, tools: /^(?:delete|remove)/i },
+  { kind: "Nothing was sent", verbs: /\b(?:sent|e-?mailed|mailed)\b/i, tools: /^(?:send|email)/i },
+  { kind: "Nothing was saved", verbs: /\b(?:saved|submitted|created|recorded|posted)\b/i, tools: /^(?:submit|create|update|record|post|save|fillAllPages)/i },
+  { kind: "No field was filled in", verbs: /\b(?:filled(?: in)?|entered|updated)\b/i, tools: /^(?:fill|update|create|submit|record)/i },
+  { kind: "No button was pressed", verbs: /\b(?:pressed|clicked|tapped)\b/i, tools: /^(?:click|pageAction|submit|open(?:Menu|Dialog)|cancelForm)/i },
+  { kind: "Nothing was opened", verbs: /\b(?:opened|navigated|took you|switched)\b/i, tools: /^(?:navigate|open|goBack|click|create|pageAction|cancelForm)/i },
+];
+// A sentence that plans, asks, denies or describes stored data is no claim that something was just done.
+const NOT_A_CLAIM = /\?|\b(?:not|never|no|unable|failed|cannot|will|shall|would|should|could|going to|let me|about to|once|if|when|after|before|already|need to|want)\b|n't\b|'ll\b/i;
+// Who did it: "I …", "I've …", "has been …", "successfully …", or the verb opening the sentence ("Saved the employee.").
+const DONE_NOW = (verbs: RegExp) => new RegExp(
+  `(?:^\\s*(?:done[,.:!\\s-]*)?|\\b(?:I|I've|I have|I just|we|we've|has been|have been|successfully|now)\\b[^.!?]{0,40}?)${verbs.source}`,
+  "i",
+);
+
+/**
+ * A reply that says it voided, saved, sent, pressed or opened something when no tool of that kind
+ * succeeded this turn. Each such sentence is replaced with what really happened (the step's error,
+ * or that the step was not done); the rest of the reply is kept. null when every claim is backed.
+ */
+export function unverifiedActionClaim(reply: string, steps: TurnStep[]): string | null {
+  const text = String(reply || "").replace(/[’`]/g, "'");
+  if (!text.trim()) return null;
+  let changed = false;
+  const said = new Set<string>();
+  const lines = text.split("\n").map((line) => line.split(SENTENCE_END).map((sentence) => {
+    if (NOT_A_CLAIM.test(sentence)) return sentence;
+    const claim = ACTION_CLAIMS.find((c) => DONE_NOW(c.verbs).test(sentence));
+    if (!claim || steps.some((s) => s.ok && claim.tools.test(s.tool))) return sentence;
+    changed = true;
+    const failed = steps.find((s) => !s.ok && claim.tools.test(s.tool) && String(s.error || "").trim());
+    const why = failed ? `: ${String(failed.error).replace(/\s+/g, " ").split(/\s(?=Do not|Tell the user|Say |Ask )/)[0].trim().slice(0, 160)}` : ", because that step was not done.";
+    const honest = `${claim.kind}${why}`.replace(/([^.!?])$/, "$1.");
+    if (said.has(honest)) return "";
+    said.add(honest);
+    return honest;
+  }).filter((p) => p !== "").join(" "));
+  return changed ? lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() : null;
+}

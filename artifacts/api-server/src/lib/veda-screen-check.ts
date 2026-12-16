@@ -3,6 +3,7 @@
  * screen after the action (any page, any form); this compares it with the request. Nothing here
  * knows about particular pages or forms.
  */
+import { sanitizeLiveScreen, type LiveScreen } from "./veda-live-screen.js";
 
 export type ScreenInfo = {
   path: string;
@@ -33,6 +34,8 @@ export type ScreenInfo = {
   sections?: ScreenSectionInfo[];
   /** A dropdown menu open now ("Add earnings") and its entries. */
   menu?: { title: string; items: string[] };
+  /** The whole screen read generically: headings, tabs, open windows, controls, fields, tables, text. */
+  live?: LiveScreen;
 };
 
 /** The browser's verdict on a save (po-app veda-save-check). */
@@ -179,6 +182,7 @@ export function sanitizeScreen(raw: unknown): ScreenInfo | null {
       : {}),
     ...(sanitizeSections(r.sections).length ? { sections: sanitizeSections(r.sections) } : {}),
     ...(sanitizeMenu(r.menu) ? { menu: sanitizeMenu(r.menu)! } : {}),
+    ...(sanitizeLiveScreen(r.live) ? { live: sanitizeLiveScreen(r.live)! } : {}),
   };
 }
 

@@ -25,3 +25,12 @@ export function isDuplicateNotice(messages: NoticeMessage[], text: string): bool
   }
   return false;
 }
+
+/**
+ * An event that names another turn than this request's: never shown here. The server stamps each
+ * event with the request id it answers; a reply left over from an earlier request (a retried or
+ * replayed stream) would otherwise be joined onto this turn's reply.
+ */
+export function eventForOtherTurn(eventTurnId: string, requestId: string): boolean {
+  return Boolean(eventTurnId) && Boolean(requestId) && eventTurnId !== requestId;
+}

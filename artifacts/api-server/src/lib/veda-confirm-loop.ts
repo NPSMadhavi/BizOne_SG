@@ -99,8 +99,13 @@ export function doItNowMessage(question: string): string {
   return `yes\n\n(The user already said yes to your question "${question.slice(0, 300)}". Do it now: call the tool for every item in it, and do not ask again.)`;
 }
 
-const NEW_REQUEST =
-  /^(?:(?:no|nah|nope|actually|wait|instead|hold on|forget (?:it|that)|never ?mind|leave (?:it|that)|skip (?:it|that))[,.!\s]+)*(?:(?:please|can you|could you|now|ok|okay|then|and)\s+)*(?:open|go to|go back|show|send|email|mail|create|add|import|export|print|navigate|find|search|list|make|raise|start|take me|download|preview|close|delete|remove|generate|switch|log ?out)\b/i;
+// A correction that leads into something else: "no, …", "actually …", "instead …", "rather …".
+const CORRECTION = /^(?:no|nah|nope|actually|wait|instead|rather|hold on|scratch that|forget (?:it|that)|never ?mind|leave (?:it|that)|skip (?:it|that))\b[,.!\s]*/i;
+// Polite or framing words before the instruction itself.
+const LEAD = /^(?:(?:please|pls|can you|could you|would you|will you|now|ok|okay|then|and|just|i want(?: you)? to|i want|i need(?: you)? to|i need|i'?d like(?: you)? to|let'?s|lets)\s+)*/i;
+// Plain English instruction verbs (grammar, not page names): a sentence that starts with one asks for something.
+const INSTRUCTION = /^(?:open|go|show|see|look|send|email|mail|create|add|import|export|print|navigate|find|search|list|make|raise|start|take|download|preview|close|delete|remove|generate|switch|log ?out|check|tell|give|read|explain|summari[sz]e|filter|sort|view|display|run|post|void|pay|upload|book|schedule|assign|move|copy|duplicate|refresh|reload|help)\b/i;
+const NEW_REQUEST = { test: (t: string) => INSTRUCTION.test(t.replace(CORRECTION, "").replace(LEAD, "")) };
 const DECISION =
   /^(?:yes|yeah|yep|yup|ok|okay|sure|no|nah|nope|don'?t|do not|cancel|stop|wait|later|not now|go ahead|proceed|save|save it|submit|confirm|approve|reject|decline|skip|please do|do it|change|edit|update|fix|make it|set)\b/i;
 
@@ -109,12 +114,15 @@ const DECISION =
  * is this a NEW request rather than an answer ("open a form that i can send as an email")? Then
  * the old question is dropped and the new request runs, instead of the question being asked again.
  * An answer (yes / no / change the salary first / a name it asked for) keeps the question.
+ * Decided from the sentence's shape, not from page names: a correction ("no, …", "actually …")
+ * followed by an instruction, or a sentence that is itself an instruction, is a new request.
  */
 export function isNewRequestWhilePending(status: string, text: string): boolean {
   // Only the user's words count, not an instruction the server appended in brackets.
   const t = String(text || "").replace(/\n\s*\n\s*\([\s\S]*\)\s*$/, "").replace(/[’`]/g, "'").trim();
   if (!t || isPlainYes(t)) return false;
-  if (NEW_REQUEST.test(t)) return true;
+  // "no, save it" / "go ahead" / "cancel": the words answer the waiting question, so they keep it.
+  if (NEW_REQUEST.test(t)) return !DECISION.test(t.replace(CORRECTION, "").replace(LEAD, ""));
   // An approval question takes a decision; several words that are none of these are a new request.
   if (status === "awaiting_approval") return !DECISION.test(t) && t.split(/\s+/).length > 5;
   return false;
