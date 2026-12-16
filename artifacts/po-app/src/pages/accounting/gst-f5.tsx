@@ -1,4 +1,4 @@
-﻿import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -283,6 +283,7 @@ export default function GstF5Page() {
     },
     enabled,
     staleTime: 30_000,
+    placeholderData: (prev) => prev,
   });
 
   /**

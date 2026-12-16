@@ -2996,7 +2996,17 @@ router.get("/iaf", async (req, res): Promise<void> => {
     const gstRate = parseFloat(settings?.gstRate ?? "9");
 
     // ── SA: confirmed invoices in period ────────────────────────────────────
-    const invoices = await db.select().from(invoicesTable)
+    const invoices = await db.select({
+      id: invoicesTable.id,
+      invNumber: invoicesTable.invNumber,
+      issueDate: invoicesTable.issueDate,
+      createdAt: invoicesTable.createdAt,
+      customerName: invoicesTable.customerName,
+      subtotal: invoicesTable.subtotal,
+      tax: invoicesTable.tax,
+      totalAmount: invoicesTable.totalAmount,
+      currency: invoicesTable.currency,
+    }).from(invoicesTable)
       .where(and(
         eq(invoicesTable.companyId, companyId),
         sql`COALESCE(${invoicesTable.isDeleted}, 0) = 0`,

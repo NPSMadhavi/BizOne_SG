@@ -230,8 +230,8 @@ export default function CashFlowStatement() {
               <span className="text-[15px] text-[#475569]">Opening Cash Balance (start of period)</span>
               <span className="ml-6 font-mono text-[15px] tabular-nums text-[#111827]">{fmtAmt(data.openingCash)}</span>
             </div>
-            <div className="flex items-baseline justify-between bg-[#111827] px-5 py-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#94A3B8]">Closing Cash Balance (end of period)</span>
+            <div className="flex items-baseline justify-between bg-[#1E3A8A] px-5 py-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-100">Closing Cash Balance (end of period)</span>
               <span className="ml-6 font-mono text-base font-bold tabular-nums text-white">
                 SGD {fmtAmt(data.closingCash)}
               </span>

@@ -2825,9 +2825,9 @@ export default function BankReconciliation() {
                   </CardHeader>
                   <CardContent className="flex min-h-0 flex-1 flex-col p-0">
                     <div className="min-h-0 flex-1 overflow-x-auto">
-                      <table className="w-full border-collapse text-[13px]">
+                      <table className="w-full border-collapse text-sm">
                         <thead>
-                          <tr className="border-b border-[#EEF2F7] bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
+                          <tr className="border-b border-[#EEF2F7] bg-[#F8FAFC] text-xs font-semibold uppercase tracking-wider text-[#64748B]">
                             <th className="whitespace-nowrap px-3.5 py-3.5 text-left">Transaction Date</th>
                             <th className="whitespace-nowrap px-3.5 py-3.5 text-left">Value Date</th>
                             <th className="min-w-[200px] px-3.5 py-3.5 text-left">Transaction Details</th>

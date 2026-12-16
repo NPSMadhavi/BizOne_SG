@@ -222,6 +222,7 @@ export default function ProfitLoss() {
       if (!res.ok) throw new Error("Failed to load P&L");
       return res.json();
     },
+    placeholderData: (prev) => prev,
   });
 
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>(
@@ -249,6 +250,7 @@ export default function ProfitLoss() {
       if (!res.ok) return [];
       return res.json();
     },
+    placeholderData: (prev) => prev,
   });
 
   const { data: invoices = [] } = useQuery<any[]>({
@@ -258,6 +260,7 @@ export default function ProfitLoss() {
       if (!res.ok) return [];
       return res.json();
     },
+    placeholderData: (prev) => prev,
   });
 
   const { data: vendorInvoices = [] } = useQuery<any[]>({
@@ -267,6 +270,7 @@ export default function ProfitLoss() {
       if (!res.ok) return [];
       return res.json();
     },
+    placeholderData: (prev) => prev,
   });
 
   function handleApply() { applyPeriod(from, to); }

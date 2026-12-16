@@ -149,11 +149,29 @@ function WhtFormDialog({ open, onClose, vendors, editing }: WhtFormDialogProps) 
 
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{editing ? "Edit WHT Record" : "New WHT Entry"}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4 py-2">
+      <DialogContent className="flex max-h-[90vh] max-w-lg flex-col overflow-hidden rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] sm:max-w-[540px] [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]">
+        <div className="relative shrink-0 overflow-hidden border-b border-[#EEF2F7] bg-gradient-to-br from-[#F8FBFF] via-white to-[#EEF4FF] px-6 pb-4 pt-5">
+          <div
+            className="pointer-events-none absolute -right-8 -top-10 h-36 w-44 rounded-full bg-[radial-gradient(circle_at_center,rgba(59,130,246,0.22)_0%,transparent_70%)]"
+            aria-hidden
+          />
+          <DialogHeader className="relative space-y-0 text-left">
+            <div className="flex items-start gap-3 pr-10">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_8px_18px_rgba(59,130,246,0.35)]">
+                <Plus className="h-5 w-5" strokeWidth={2.1} />
+              </span>
+              <div className="min-w-0 pt-0.5">
+                <DialogTitle className="text-[21px] font-bold tracking-tight text-[#0F172A]">
+                  {editing ? "Edit WHT Record" : "New WHT Entry"}
+                </DialogTitle>
+                <p className="mt-1 text-[13px] text-[#64748B]">
+                  Record withholding tax for non-resident payee
+                </p>
+              </div>
+            </div>
+          </DialogHeader>
+        </div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
           {/* Vendor */}
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
@@ -242,9 +260,20 @@ function WhtFormDialog({ open, onClose, vendors, editing }: WhtFormDialogProps) 
           )}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!valid || save.isPending} onClick={() => save.mutate()}>
+        <DialogFooter className="flex shrink-0 flex-row items-center justify-end gap-3 border-t border-[#EEF2F7] bg-[#FAFBFC] px-6 py-3 sm:justify-end sm:space-x-0">
+          <Button
+            variant="outline"
+            onClick={onClose}
+            className="h-10 rounded-xl border-[#E2E8F0] bg-white px-5 text-[15px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={!valid || save.isPending}
+            onClick={() => save.mutate()}
+            className="h-10 rounded-xl px-6 text-[15px] font-semibold text-white hover:opacity-95"
+            style={{ background: "linear-gradient(135deg, #0D2E6E 0%, #1B64E0 100%)", boxShadow: "0 4px 14px rgba(13, 46, 110, 0.28)" }}
+          >
             {save.isPending && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
             {editing ? "Save Changes" : "Create Record"}
           </Button>

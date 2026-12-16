@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils";
 
 /** Shared Employees-style chrome for Core Accounting list/report pages. */
 export const acctPageTitleClass =
-  "text-[30px] font-bold leading-tight tracking-tight text-[#1E3A8A]";
+  "text-[24px] font-bold leading-tight tracking-tight text-[#1E3A8A]";
 
 export const acctFilterLabelClass = "text-[14px] font-semibold text-[#64748B]";
 
@@ -19,7 +19,7 @@ export function acctThClass(opts?: {
   className?: string;
 }) {
   return cn(
-    "h-12 border-0 bg-[#E8F0FE] px-4 text-base font-semibold text-[#1E3A8A]",
+    "h-11 border-0 bg-[#E8F0FE] px-4 text-sm font-semibold text-[#1E3A8A]",
     opts?.align === "right" ? "text-right" : "text-left",
     opts?.first && "rounded-l-xl",
     opts?.last && "rounded-r-xl",
@@ -27,9 +27,9 @@ export function acctThClass(opts?: {
   );
 }
 
-export const acctTdClass = "px-4 py-3.5 text-left text-base text-[#475569]";
-export const acctTdStrongClass = "px-4 py-3.5 text-left text-base font-semibold text-[#111827]";
-export const acctTdRightClass = "px-4 py-3.5 text-right text-base tabular-nums text-[#111827]";
+export const acctTdClass = "px-4 py-3 text-left text-sm text-[#475569]";
+export const acctTdStrongClass = "px-4 py-3 text-left text-sm font-semibold text-[#111827]";
+export const acctTdRightClass = "px-4 py-3 text-right text-sm tabular-nums text-[#111827]";
 export const acctTrClass = "border-b border-[#E8EDF5] bg-white hover:bg-[#F8FAFC]";
 
 export const acctPillActiveClass =

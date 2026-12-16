@@ -76,24 +76,24 @@ function QuarterPicker({ label, years, year, setYear, quarter, setQuarter, useCu
         <p className="text-xs font-bold uppercase tracking-wider text-[#1E3A8A]">{label}</p>
       </div>
       <div className="space-y-3 px-4 py-3">
-        <div className="flex flex-wrap items-end gap-2.5">
-          <div className="space-y-1">
+        <div className="flex flex-nowrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <Label className={acctFilterLabelClass}>Year</Label>
             <select
-              className={cn(acctInputClass, "w-28 px-3")}
+              className={cn(acctInputClass, "h-9 w-20 px-2")}
               value={year}
               onChange={e => { setYear(Number(e.target.value)); setUseCustom(false); }}
             >
               {years.map(y => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
-          <div className="flex flex-wrap items-center gap-2 pb-0.5">
+          <div className="flex flex-nowrap items-center gap-1.5">
             {QUARTERS.map((q, i) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => { setQuarter(i); setUseCustom(false); }}
-                className={!useCustom && quarter === i ? acctPillActiveClass : acctPillIdleClass}
+                className={cn(!useCustom && quarter === i ? acctPillActiveClass : acctPillIdleClass, "whitespace-nowrap px-2.5 py-1.5 text-xs")}
               >
                 {q.label}
                 <span className="font-normal opacity-70">{q.sublabel}</span>
@@ -173,6 +173,7 @@ export default function GstF7Page() {
     },
     enabled,
     staleTime: 30_000,
+    placeholderData: (prev) => prev,
   });
 
   async function handleDownloadPDF() {

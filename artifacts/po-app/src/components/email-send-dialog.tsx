@@ -339,6 +339,10 @@ export function EmailSendDialog({
 
     setSending(true);
     setLaunched(true);
+    const closeTimer = window.setTimeout(() => {
+      setOpen(false);
+      setLaunched(false);
+    }, 2100);
     setSendingLabel(generateAttachments ? "Generating PDFs…" : "Sending…");
     try {
       let pdfBase64 = "";
@@ -386,11 +390,8 @@ export function EmailSendDialog({
       await trackEmails(finalRecipients);
       toast({ title: "Email sent", description: `Email sent to ${finalRecipients.join(", ")}.` });
       await onSuccess?.(finalRecipients);
-      setLaunched(true);
-      await new Promise((r) => setTimeout(r, 450));
-      setOpen(false);
-      setLaunched(false);
     } catch (err: any) {
+      window.clearTimeout(closeTimer);
       setLaunched(false);
       toast({ title: "Failed to send", description: err.message || "Email could not be sent.", variant: "destructive" });
     } finally {
@@ -414,7 +415,7 @@ export function EmailSendDialog({
         </DialogTrigger>
       )}
       <DialogContent
-        className="w-[calc(100vw-2rem)] max-w-3xl sm:max-w-3xl max-h-[min(90vh,820px)] flex flex-col overflow-hidden rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]"
+        className="w-[calc(100vw-2rem)] max-w-3xl sm:max-w-3xl max-h-[min(90vh,820px)] flex flex-col overflow-visible rounded-[22px] border border-[#E2E8F0] bg-white p-0 shadow-[0_24px_60px_rgba(15,23,42,0.18)] [&>button]:right-5 [&>button]:top-5 [&>button]:flex [&>button]:h-9 [&>button]:w-9 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:border [&>button]:border-[#E2E8F0] [&>button]:bg-white [&>button]:text-[#334155] [&>button]:opacity-100 [&>button]:shadow-sm [&>button]:hover:bg-[#F8FAFC]"
         onPointerDownOutside={e => { if (sending) e.preventDefault(); }}
         onEscapeKeyDown={e => { if (sending) e.preventDefault(); }}
       >
@@ -584,10 +585,10 @@ export function EmailSendDialog({
             <Button
               onClick={handleSend}
               disabled={sending || launched}
-              className="h-10 gap-2 overflow-visible rounded-xl px-6 text-[15px] font-semibold text-white hover:opacity-95"
+              className="h-10 gap-2 overflow-visible rounded-xl px-6 text-[15px] font-semibold text-white hover:opacity-95 disabled:opacity-100"
               style={{ background: "linear-gradient(135deg, #0D2E6E 0%, #1B64E0 100%)", boxShadow: "0 4px 14px rgba(13, 46, 110, 0.28)" }}
             >
-              <Send className={cn("h-4 w-4 transition-all duration-700 ease-in", launched && "translate-x-48 -translate-y-48 scale-150 opacity-0")} />
+              <Send className={cn("h-4 w-4 transition-all duration-[2000ms] ease-in-out", launched && "-translate-y-[760px] translate-x-28 scale-150 text-[#1B64E0]")} />
               {sending ? sendingLabel : "Send Email"}
             </Button>
           </div>

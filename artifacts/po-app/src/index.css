@@ -417,3 +417,13 @@ th button.flex.h-10 {
   max-width: none !important;
   max-height: none !important;
 }
+
+/* Hide scrollbars globally while preserving scroll functionality */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
