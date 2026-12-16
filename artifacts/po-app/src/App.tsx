@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/operations-8june/lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { lazy as reactLazy, Suspense, useEffect, type ComponentType } from "react";
+import { Component, lazy as reactLazy, Suspense, useEffect, type ComponentType, type ReactNode } from "react";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
 import { AiAssistantProvider } from "@/contexts/ai-assistant-context";
 import { DateRangeProvider } from "@/contexts/date-range-context";
@@ -30,6 +30,8 @@ function softReloadForStaleChunk(): boolean {
       return false;
     }
     sessionStorage.setItem(CHUNK_RELOAD_KEY, "1");
+    // The assistant panel says why it reloaded and offers to turn voice back on (agent-panel.tsx).
+    sessionStorage.setItem("veda:reloaded-for-update", "1");
     window.location.reload();
     return true;
   } catch {
@@ -407,6 +409,37 @@ function getFirstAccessiblePath(hasModuleAccess: (m: any) => boolean): string {
   return "/dashboard";
 }
 
+/**
+ * A page that throws while rendering shows "This page couldn't load" in its own area. Without it a
+ * crash in one page unmounted the whole app, the assistant panel included: hands-free went off and
+ * waking it got no greeting (seen right after saving a sales order).
+ */
+export class PageErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error("[page-error]", error);
+    // A file from before a deploy: reload once to get the new one (same as the lazy() loader).
+    if (isChunkLoadError(error)) softReloadForStaleChunk();
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section role="alert" className="space-y-3 rounded-lg border bg-white p-6">
+        <h1 className="text-lg font-semibold">This page couldn't load</h1>
+        <button type="button" className="rounded border px-3 py-2" onClick={() => window.location.reload()}>
+          Reload page
+        </button>
+      </section>
+    );
+  }
+}
+
 function ProtectedRoute({ component: Page, adminOnly = false, module, anyOf }: ProtectedRouteProps) {
   const [location] = useLocation();
   const { user, isLoading, isAdmin, selectedCompany, hasModuleAccess } = useAuth();
@@ -436,7 +469,7 @@ function ProtectedRoute({ component: Page, adminOnly = false, module, anyOf }: P
 
   if (anyOf && !anyOf.some((m) => hasModuleAccess(m)) && !vedaUnlock) return openAllowedModule();
 
-  return <Page key={location} />;
+  return <PageErrorBoundary key={location}><Page /></PageErrorBoundary>;
 }
 
 function PointOfSaleRoute() {

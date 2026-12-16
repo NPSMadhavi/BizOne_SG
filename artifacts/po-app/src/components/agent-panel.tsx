@@ -3899,6 +3899,24 @@ export function AgentPanel() {
     return () => { cancelled = true; };
   }, [open]);
 
+  // The app reloaded itself to load a new version (a page file from before a deploy was gone):
+  // the voice session ended with it and the browser blocks sound until a tap. Say so and offer
+  // the tap, instead of going silent ("turned off, no greeting when I wake").
+  useEffect(() => {
+    let reloaded = false;
+    try {
+      reloaded = sessionStorage.getItem("veda:reloaded-for-update") === "1";
+      if (reloaded) sessionStorage.removeItem("veda:reloaded-for-update");
+    } catch { /* private mode */ }
+    if (!reloaded) return;
+    setOpen(true);
+    setVoiceUnlockNeeded(needsVoiceUnlock());
+    setMessages(p => [...p, {
+      id: `reloaded-${Date.now()}`, role: "assistant", complete: true,
+      content: `The app reloaded to load its latest version. Tap the screen once, then say "${getAssistantName()}" to carry on.`,
+    }]);
+  }, []);
+
   const enableVoiceTap = useCallback(async () => {
     const ok = await unlockVoiceAudio("tap_enable");
     setVoiceUnlockNeeded(!ok);
