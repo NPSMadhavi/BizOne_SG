@@ -10,7 +10,7 @@ import { READ_ONLY_TOOL_NAMES } from "./veda-tool-registry.js";
  * (fillCurrentForm, submitCurrentForm, clickUiControl, clickControl and pageAction can change data.)
  */
 const LOOK_ONLY_TOOLS = new Set([
-  "getScreenState", "setOptionalQuestions", "navigateTo", "goBack", "scrollPage", "openRecord", "openForm", "openDirectoryForm",
+  "getScreenState", "setOptionalQuestions", "selectTableRows", "navigateTo", "goBack", "scrollPage", "openRecord", "openForm", "openDirectoryForm",
   "closeDialog", "closePanel", "waitForPath", "assertVisible", "assertSelector", "capturePageScreenshot",
   "previewCurrentDocument", "downloadCurrentDocument",
 ]);

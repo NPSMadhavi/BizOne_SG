@@ -34,3 +34,8 @@ export function isDuplicateNotice(messages: NoticeMessage[], text: string): bool
 export function eventForOtherTurn(eventTurnId: string, requestId: string): boolean {
   return Boolean(eventTurnId) && Boolean(requestId) && eventTurnId !== requestId;
 }
+
+/** Escape dispatched by a picker or dialog must not stop the conversation. */
+export function escapeForAssistant(event: Pick<KeyboardEvent, "isTrusted" | "defaultPrevented">, overlayOpen: boolean) {
+  return event.isTrusted && !event.defaultPrevented && !overlayOpen;
+}

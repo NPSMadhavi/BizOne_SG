@@ -60,7 +60,7 @@ import {
   isWakeOnlyUtterance,
   overlapsSpokenText,
 } from "@/lib/veda-echo-guard";
-import { eventForOtherTurn, isDuplicateNotice, lateTurnEventAllowed } from "@/lib/veda-turn-guard";
+import { escapeForAssistant, eventForOtherTurn, isDuplicateNotice, lateTurnEventAllowed } from "@/lib/veda-turn-guard";
 
 installVoiceTimelineGlobals();
 // Any file window (Upload Statement, Import…) arms the "open = pick the file yourself" answer;
@@ -168,6 +168,7 @@ import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { describeScreen, openMenu, settledScreen, visibleSections } from "@/lib/veda-screen-report";
 import { liveScreenSnapshot } from "@/lib/veda-live-screen";
 import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
+import { selectTableRows } from "@/lib/veda-table-selection";
 import { runPageAction, visiblePageActions, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
 
@@ -656,7 +657,7 @@ function logNavTrace(payload: Record<string, unknown>) {
 }
 
 /** Voice conversation: silence this long → "What should I do?"; the same again → shut down. */
-const VEDA_IDLE_MS = 10_000;
+const VEDA_IDLE_MS = 30_000;
 
 
 const PATH_LABELS: Record<string, string> = {
@@ -1272,13 +1273,14 @@ function createSentenceSpeaker(
     }
   };
 
-  const stop = () => {
+  const stop = (cancelAudio = true) => {
     stopped = true;
     buf = "";
     _activeSentenceSpeakers.delete(handle);
     // Called from the interrupt handler too: the listener has already captured what they said.
     if (!interruptHandled && !cutting) stopBargeListener();
-    cancelSpeech();
+    // An aborted turn no longer owns the shared audio output.
+    if (cancelAudio && !signal?.aborted) cancelSpeech();
   };
   /** The user cut in: wait until their words are handed on (bounded), instead of dropping them. */
   const waitForInterrupt = async (): Promise<boolean> => {
@@ -1843,7 +1845,7 @@ const POST_NAV_SETTLE_MS = 2000;
 
 const SCREEN_CHANGING_EVENTS = new Set([
   "navigate", "open_form", "open_directory_form", "go_back", "close_dialog", "cancel_form",
-  "ui_click", "fill_form", "form_action", "open_record", "page_action",
+  "ui_click", "fill_form", "form_action", "open_record", "page_action", "select_rows",
 ]);
 
 /** Labels of the enabled buttons in the open dialog, else the page (not the Veda panel). */
@@ -2147,6 +2149,15 @@ async function streamChat(
         if (ev.type === "form_action" && ev.action) onFormAction?.(ev.action);
         if (ev.type === "save_access") {
           window.dispatchEvent(new CustomEvent("veda:save-access", { detail: { allow: Boolean(ev.allow) } }));
+        }
+        if (ev.type === "select_rows") {
+          const result = selectTableRows(String(ev.mode), Array.isArray(ev.rows) ? ev.rows : []);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const visible = Array.from(document.querySelectorAll<HTMLElement>("[data-veda-payroll-selection]"));
+          const verified = result.ok && visible.length > 0 && visible.every(el =>
+            (el.getAttribute("aria-checked") === "true") === result.ids?.includes(Number(el.dataset.vedaPayrollSelection)));
+          postVedaUiAck({ action: "select_rows", label: ev.token, ok: verified,
+            fields: [result.ok && !verified ? "Row selection could not be verified." : result.note] });
         }
         if (ev.type === "page_action" && ev.action) {
           // The page's own Export / Import / Print button; the server waits for what really happened.
@@ -3589,6 +3600,13 @@ export function AgentPanel() {
         inFlightSinceRef.current = Date.now();
         try {
           await runTurnRef.current?.(command, true);
+        } catch (error) {
+          if (ctrl.signal.aborted || !convActiveRef.current) break;
+          voiceTimelineMark("voice_turn_recovered", { error: error instanceof Error ? error.name : "unknown" });
+          setThinking(false);
+          const note = "I lost the response. Please check the screen before repeating the action.";
+          setMessages(p => [...p, { id: "recover-" + Date.now(), role: "assistant", content: note, complete: true }]);
+          await speak(note, ctrl.signal);
         } finally {
           inFlightRef.current = false;
         }
@@ -3937,6 +3955,8 @@ export function AgentPanel() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        const overlayOpen = !!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="listbox"][data-state="open"], [role="menu"][data-state="open"]');
+        if (!escapeForAssistant(e, overlayOpen)) return;
         if (interruptSpeechRef.current("keep")) {
           e.preventDefault();
           return;
@@ -4263,6 +4283,9 @@ export function AgentPanel() {
     cancelSpeech();
     abortRef.current = new AbortController();
     const shouldSpeak = fromVoice || handsFree;
+    // A distinct request can legitimately have the same reply as the previous one.
+    // Deduplicate within the current turn, never across completed turns.
+    _lastSpokenKey = "";
     const genId = _responseGen.begin();
     const speaker = shouldSpeak ? createSentenceSpeaker(abortRef.current.signal,
       fromVoice ? (command) => {
@@ -4414,7 +4437,9 @@ export function AgentPanel() {
         if (shouldSpeak && !isSilentReply(full) && turnLive()) {
           lastAssistantReplyRef.current = full;
           isSpeakingRef.current = true;
-          const p = speaker ? speaker.flush() : speak(isGuidedCreatePath(agentPath) ? full.slice(0, 120) : full, abortRef.current?.signal);
+          const p = speaker ? speaker.flush().then(async queued => {
+            if (!queued && turnLive() && !speaker.interrupting) await speak(full, turnSignal);
+          }) : speak(isGuidedCreatePath(agentPath) ? full.slice(0, 120) : full, turnSignal);
           const doneSpeak = p.finally(() => {
             isSpeakingRef.current = false;
             // Spoken (or failed / cancelled): hand the mic back now, not after the watchdog.
@@ -4458,8 +4483,12 @@ export function AgentPanel() {
       }
     } finally {
       // The thinking-time listener must not outlive a turn that ended without speaking.
-      if (fromVoice && speaker && !speaker.interrupting) speaker.stop();
-      isSpeakingRef.current = false; setThinking(false); abortRef.current = null;
+      if (fromVoice && speaker && !speaker.interrupting) speaker.stop(false);
+      if (abortRef.current?.signal === turnSignal) {
+        isSpeakingRef.current = false;
+        setThinking(false);
+        abortRef.current = null;
+      }
       // Turn complete: nothing left playing → never leave "Speaking…" up or the mic closed.
       releaseSpeakingUi("turn_complete");
       // Ended (answered, failed or cut off): its step line and the working bubble stop spinning.

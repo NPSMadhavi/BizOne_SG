@@ -1,3 +1,4 @@
+import { DELETE_RESTRICTED, requestsDeletion, mayCloseAssistant } from "../lib/veda-action-policy.js";
 import { Router, type IRouter } from "express";
 import { sanitizePageCatalog, extraPagePromptLines, sanitizeScreenControls, screenControlsPromptLine, sidebarPromptLine } from "../lib/veda-page-catalog.js";
 import express from "express";
@@ -193,7 +194,7 @@ async function executeTool(
   userId: number,
   auth: AgentAuthContext,
   currentPath?: string,
-  turn?: { optionalQuestions?: (mode: string, field?: string) => unknown; screenState?: () => unknown; settledScreenState?: () => Promise<unknown>; userText?: () => string },
+  turn?: { selectionFailed?: () => boolean; optionalQuestions?: (mode: string, field?: string) => unknown; screenState?: () => unknown; settledScreenState?: () => Promise<unknown>; userText?: () => string },
 ): Promise<any> {
   const denied = authorizeTool(auth, name, args || {}, currentPath);
   if (denied) return denied;
@@ -949,7 +950,8 @@ async function executeTool(
       let action = String(args.action || "").toLowerCase();
       if (!["export", "import", "print", "confirm_import"].includes(action)) return { error: "action must be export, import, print or confirm_import." };
       const format = ["excel", "csv", "pdf"].includes(String(args.format || "").toLowerCase()) ? String(args.format).toLowerCase() : undefined;
-      const label = String(args.label || "").replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
+      const label = action === "print" && /\b(?:bulk\s+print|print\s+(?:all|both|selected)|print\s+in\s+bulk)\b/i.test(turn?.userText?.() || "")
+        ? "Bulk print" : String(args.label || "").replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
       const owner = brainOwner(companyId, userId);
       // "Click Import" / "import them" with rows staged: add those rows; never a second import or a
       // "done a moment ago" refusal (the window was opened by the import just before).
@@ -964,6 +966,9 @@ async function executeTool(
       // Import from the page's built-in sample file: no file window opens.
       const source = action === "import" && String(args.source || "").toLowerCase() === "sample" ? "sample" : undefined;
       const kind = source ? `${action}:${source}` : action;
+      if (action === "print" && turn?.selectionFailed?.()) {
+        return { error: "Row selection failed. Ask for exact rows before printing." };
+      }
       const check = checkPageAction(owner, kind, format, String(currentPath || ""), turn?.userText?.() || "");
       if (!check.ok) return { error: check.error, notRun: true, note: check.note };
       notePageAction(owner, kind, format, String(currentPath || ""));
@@ -978,6 +983,9 @@ async function executeTool(
     case "clickUiControl": {
       const label = String(args.name || args.label || "").trim();
       if (!label) return { error: "name is required (the on-screen button or link text)." };
+      if (/\b(?:bulk print|print selected|print all)\b/i.test(label)) {
+        return executeTool("pageAction", { action: "print", label }, companyId, userId, auth, currentPath, turn);
+      }
       // "Upload Statement" / "Import" open the computer's file window: "open" next is about it.
       // "Import (3)" / "Import" said as "click import" while rows are staged: the import window's own
       // confirm, pressed and checked like pageAction confirm_import (not a new file window).
@@ -986,6 +994,15 @@ async function executeTool(
       }
       if (opensFileWindow(label)) noteFileWindow(brainOwner(companyId, userId));
       return { _uiClick: true, label, summary: args.summary || `Clicking ${label}` };
+    }
+
+    case "selectTableRows": {
+      const mode = String(args.mode || "").toLowerCase();
+      if (!["all", "none", "rows"].includes(mode)) return { error: "mode must be all, none, or rows." };
+      if (Array.isArray(args.rows) && args.rows.length > 200) return { error: "Choose at most 200 specific rows at a time." };
+      const rows = Array.isArray(args.rows) ? args.rows.map((r: any) => String(r || "").trim()).filter(Boolean) : [];
+      if (mode === "rows" && rows.length === 0) return { error: "rows is required when mode is rows." };
+      return { _selectRows: true, mode, rows, summary: args.summary || (mode === "all" ? "Selecting all rows" : mode === "none" ? "Clearing row selection" : `Selecting ${rows.length} row(s)`) };
     }
 
     case "updateDocumentFields": {
@@ -1192,6 +1209,7 @@ async function executeTool(
     }
 
     case "closePanel": {
+      if (!mayCloseAssistant(turn?.userText?.() || "")) return { error: "Keep the assistant open. The user did not ask to close it." };
       return { _closePanel: true };
     }
 
@@ -2312,15 +2330,19 @@ async function emitExecutedTool(
       summary: toolResult.summary,
     })}\n\n`);
     const ack = ackScope
-      ? await awaitUiAck(ackScope, "ui_click", { match: (a) => a.label === toolResult.label || !toolResult.label })
+      ? await awaitUiAck(ackScope, "ui_click", { since: uiStart, match: (a) => a.label === toolResult.label || !toolResult.label })
       : null;
-    toolResult = {
-      triggered: true,
-      clicked: toolResult.label,
-      summary: toolResult.summary,
-      acked: ack ? ack.ok : false,
-      message: ack?.ok ? `Clicked ${toolResult.label}` : `Click directive sent for ${toolResult.label}; waiting for client ACK`,
-    };
+    toolResult = ack?.ok
+      ? { ok: true, triggered: true, clicked: toolResult.label, acked: true, summary: toolResult.summary }
+      : { ok: false, uncertain: !ack, error: ack ? "The control was not activated. Inspect the available controls." : "Click not confirmed. Inspect the screen before continuing." };
+  }
+
+  if (toolResult?._selectRows) {
+    const token = tc.id + "-" + uiStart;
+    res.write('data: ' + JSON.stringify({ type: "select_rows", mode: toolResult.mode, rows: toolResult.rows, token }) + "\n\n");
+    const ack = ackScope ? await awaitUiAck(ackScope, "select_rows", { since: uiStart, match: a => a.label === token }) : null;
+    toolResult = ack?.ok ? { ok: true, note: ack.fields?.[0] }
+      : { ok: false, error: ack?.fields?.[0] || "Selection was not confirmed. Do not print." };
   }
 
   if (toolResult && toolResult._pageAction) {
@@ -2328,7 +2350,7 @@ async function emitExecutedTool(
     res.write(`data: ${JSON.stringify({ type: "page_action", action: toolResult.action, format: toolResult.format || null, source: toolResult.source || null, label: toolResult.label || null })}\n\n`);
     // Confirming an import waits for the page's own answer (window closes, "3 imported").
     // Export / import wait for the page to be ready (up to 5 s) and for the file itself (3 s).
-    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: toolResult.action === "print" ? 4000 : 12000 }) : null;
+    const ack = ackScope ? await awaitUiAck(ackScope, "page_action", { timeoutMs: 15000, since: uiStart }) : null;
     // Not done in the browser (no file downloaded): "it is not downloaded" may try again.
     if (!ack?.ok && ackScope) forgetPageAction(brainOwner(ackScope.companyId as any, ackScope.userId as any));
     const detail = (ack?.detail || {}) as Record<string, unknown>;
@@ -2614,8 +2636,14 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     emitDoneOnce();
     res.end();
   };
-  // Every turn goes to the model with the screen and conversation; code never answers or acts on
-  // what the user said by itself. VEDA_BRAIN=engine picks the Agent Engine, else the gateway loop.
+  // A restricted request must never be forwarded as an answer to a pending approval.
+  const previousReply = [...messages].reverse().find(m => m?.role === "assistant" && m.content)?.content;
+  if (requestsDeletion(question, String(previousReply || ""))) {
+    takePendingBrainRun(req.session, brainOwner(companyId, userId));
+    if (req.session) delete (req.session as any).vedaPendingBatch;
+    sendAnswer(DELETE_RESTRICTED);
+    return;
+  }
   const brainOn = vedaBrainEnabled();
   // The record the conversation is about: the panel's hint, re-read with company + access checks.
   const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
@@ -2721,6 +2749,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   );
   // The user's latest words, for tools that must only do what was asked now (pageAction).
   const turnCtx = {
+    selectionFailed: () => {
+      const ack = latestUiAck(ackScope, "select_rows");
+      return !!ack && ack.at >= turnStartedAt && !ack.ok;
+    },
     optionalQuestions: (mode: string, field?: string) => {
       // Navigation or a selector can expose a new form before the next user turn.
       const latest = latestUiAck(ackScope, "screen");
@@ -3253,6 +3285,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           }
           req.log?.info?.({ requestId, status: outcome.status, tools: toolsForMemory }, "[veda-brain] turn");
           text = dedupeReplySentences(stripActionsNote(text));
+          if (/\b(?:click|press|tap|choose|select|hit|use)\b[^.!?]{0,50}\b(?:delete|trash|purge)\b|\b(?:which|shall i|should i|want me to|i can)\b[^.!?]{0,60}\bdelete\b/i.test(text)) {
+            takePendingBrainRun(req.session, owner);
+            if (req.session) delete (req.session as any).vedaPendingBatch;
+            text = DELETE_RESTRICTED;
+          }
+          if (!text) text = emptyReplyText(stepResults, "I couldn't verify the result.");
           if (text) {
             emittedText = true;
             res.write(`data: ${JSON.stringify({ type: "text", content: text, requestId, sessionId, turnId, status: outcome.status })}\n\n`);

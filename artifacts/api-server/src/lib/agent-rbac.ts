@@ -380,10 +380,11 @@ export function authorizeTool(
   args: Record<string, any> = {},
   currentPath?: string,
 ): { error: string; denied: true } | null {
-  if (name.toLowerCase().includes("delete") || String(args?.action || "").toLowerCase() === "delete") {
+  if ((["clickControl", "clickUiControl"].includes(name) && /\b(?:delete|remove|erase|purge|trash)\b/i.test([args?.label, args?.name].join(" ")))
+      || name.toLowerCase().includes("delete") || String(args?.action || "").toLowerCase() === "delete") {
     return {
       denied: true,
-      error: "Delete actions are disabled. Veda has full access except delete.",
+      error: "I cannot delete records. Deletion is disabled for this assistant.",
     };
   }
   if (name === "getCompanySettings") {

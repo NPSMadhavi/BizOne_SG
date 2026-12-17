@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { registerTableSelection, resolveSelection } from "@/lib/veda-table-selection";
 import { employeeActiveInWorkingYear, isoInBounds } from "@/lib/date-range";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { cn } from "@/lib/utils";
@@ -787,6 +788,15 @@ export default function PayrollPage() {
     viewPayroll: (id, name) => openPayrollForVeda(id, name, "view"),
     editPayroll: (id, name) => openPayrollForVeda(id, name, "edit"),
   });
+
+  useEffect(() => registerTableSelection((mode, rows) => {
+    if (!document.querySelector("[data-veda-payroll-selection]")) return { ok: false, note: "The payroll table is not displayed." };
+    const items = (mode === "all" ? filteredConfigs : paginatedConfigs)
+      .map(c => ({ id: c.id, labels: [c.employeeName || ""] }));
+    const result = resolveSelection(items, mode, rows);
+    if (result.ok && result.ids) setSelectedIds(result.ids);
+    return result;
+  }), [filteredConfigs, paginatedConfigs]);
 
   const toggleSelectAll = (checked: boolean) => {
     setSelectedIds(checked ? filteredConfigs.map((c) => c.id) : []);
@@ -1582,6 +1592,7 @@ export default function PayrollPage() {
                 <Button
                   variant="outline"
                   className="h-10 gap-2 rounded-xl border-[#E5E7EB] bg-white px-3 text-sm font-semibold text-[#374151] hover:bg-[#F9FAFB]"
+                  data-veda-print-selected={selectedIds.length}
                   disabled={isPayslipDownloading || isPayslipViewing}
                 >
                   <Printer className="h-4 w-4" /> Print
@@ -1591,6 +1602,7 @@ export default function PayrollPage() {
               <DropdownMenuContent align="end">
                 <DropdownMenuItem
                   disabled={isPayslipDownloading}
+                  data-veda-print-selected={selectedIds.length}
                   onClick={() => void handleBulkPrint()}
                 >
                   Bulk print
@@ -1705,6 +1717,7 @@ export default function PayrollPage() {
                     >
                       <TableCell className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
+                          data-veda-payroll-selection={config.id}
                           checked={selectedIds.includes(config.id)}
                           onCheckedChange={(checked) =>
                             toggleSelect(config.id, Boolean(checked))

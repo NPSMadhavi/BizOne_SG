@@ -301,6 +301,12 @@ export function clickControl(
     control = nameOrControl;
   }
 
+  const dialog = control.element.closest('[role="dialog"], [role="alertdialog"]');
+  const deletionDialog = dialog && /\b(?:delete|deletion|permanently remove|erase|purge|trash)\b/i.test(dialog.textContent || "");
+  if (/\b(?:delete|remove|erase|purge|trash)\b/i.test(control.name)
+      || (deletionDialog && /^(?:yes|ok|confirm|continue|proceed)\b/i.test(control.name))) {
+    return { ok: false, message: "Deletion is disabled for this assistant." };
+  }
   if (!opts?.confirmed && isDestructiveControl(control.name)) {
     pendingDestructive = control;
     return {

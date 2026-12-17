@@ -56,6 +56,12 @@ const ACTION_WORDS: Record<PageActionKind, RegExp> = {
   confirm_import: /\b(?:import|confirm)\b/i,
 };
 
+function forExportLabel(label: string): boolean {
+  return /\b(?:export|download)\b/i.test(label) || /^(?:as\s+)?(?:pdf|excel|xlsx?|csv|spreadsheet)(?:\s+\(.*\))?$/i.test(label);
+}
+
+const BULK_PRINT = /\b(?:bulk\s+print|print\s+(?:all|selected|in bulk)|batch\s+print)\b/i;
+
 const FORMAT_WORDS: Record<PageActionFormat, RegExp> = {
   excel: /\b(?:excel|xlsx|xls|spreadsheet)\b/i,
   csv: /\bcsv\b/i,
@@ -75,6 +81,9 @@ export function choosePageControl(action: PageActionKind, format: PageActionForm
   labels.forEach((raw, i) => {
     const label = String(raw || "").replace(/\s+/g, " ").trim();
     if (!label || label.length > 60 || NEVER.test(label)) return;
+    if (action === "export" && (ACTION_WORDS.import.test(label) || !forExportLabel(label))) return;
+    if (action === "import" && /\b(?:download|export|template|sample)\b/i.test(label)) return;
+    if (format && !FORMAT_WORDS[format].test(label) && Object.values(FORMAT_WORDS).some(re => re.test(label))) return;
     const forAction = ACTION_WORDS[action].test(label);
     const forFormat = format ? FORMAT_WORDS[format].test(label) : false;
     // A template download is not the data ("Download Template", "Sample file").
@@ -82,7 +91,6 @@ export function choosePageControl(action: PageActionKind, format: PageActionForm
     let score = 0;
     if (forAction) score += 10;
     if (forFormat) score += 5;
-    if (format && !forFormat && Object.entries(FORMAT_WORDS).some(([f, re]) => f !== format && re.test(label))) score -= 8;
     if (/^(?:export|import|print)\b/i.test(label)) score += 1; // the plain button over a look-alike
     if (score > bestScore) { bestScore = score; best = i; }
   });
@@ -114,7 +122,8 @@ export function pickAmongActions(action: PageActionKind, labels: string[], hint?
   const matching = labels
     .map((l, i) => ({ l: String(l || "").replace(/\s+/g, " ").trim(), i }))
     .filter(({ l }) => l && l.length <= 60 && !NEVER.test(l) && ACTION_WORDS[action].test(l)
-      && !(action === "export" && /\b(?:template|sample)\b/i.test(l))
+      && !(action === "export" && (!forExportLabel(l) || ACTION_WORDS.import.test(l) || /\b(?:template|sample)\b/i.test(l)))
+      && !(action === "import" && /\b(?:download|export|template|sample)\b/i.test(l))
       && !(action === "import" && CONFIRM_IMPORT.test(l)));
   const distinct = [...new Map(matching.map((m) => [m.l.toLowerCase(), m])).values()];
   if (distinct.length <= 1) return { index: distinct[0]?.i ?? -1, choices: [] };
@@ -152,7 +161,7 @@ export function pageActionLabels(labels: string[]): string[] {
 
 /** The format item in a menu that opened after the first press. */
 export function chooseFormatItem(format: PageActionFormat, labels: string[]): number {
-  return labels.findIndex((l) => FORMAT_WORDS[format].test(String(l || "")) && !NEVER.test(String(l || "")));
+  return labels.findIndex(l => FORMAT_WORDS[format].test(l) && !NEVER.test(l) && !/\b(?:import|upload|template|sample)\b/i.test(l));
 }
 
 // ------------------------------------------------------------------ the page
@@ -216,6 +225,8 @@ function screenMessages(): string[] {
 /** The confirm button of an open import window, if one shows staged rows. */
 function stagedImportButton(): { el: HTMLElement; label: string } | null {
   for (const dialog of openDialogs()) {
+    const content = dialog.textContent || "";
+    if (/\b(?:delete|deletion|erase|purge|trash)\b/i.test(content) || !/\b(?:import|upload)\w*/i.test(content)) continue;
     const controls = pageControls().filter((c) => dialog.contains(c.el));
     const i = chooseConfirmImport(controls.map((c) => c.label));
     if (i >= 0) return controls[i];
@@ -286,6 +297,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
   }
   // The page may still be loading (opened in this same turn: the Export button stays disabled
   // until the list has rows). Wait for the button like a person would, up to a few seconds.
+  const bulk = action === "print" && BULK_PRINT.test(label || "");
   let controls = pageControls();
   let among = { index: -1, choices: [] as string[] };
   let i = -1;
@@ -293,6 +305,11 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     controls = pageControls();
     among = format ? { index: -1, choices: [] as string[] } : pickAmongActions(action, controls.map((c) => c.label), label);
     i = among.choices.length ? -1 : among.index >= 0 ? among.index : choosePageControl(action, format, controls.map((c) => c.label));
+    if (bulk) {
+      const direct = controls.findIndex(c => BULK_PRINT.test(c.label) && !NEVER.test(c.label));
+      i = direct >= 0 ? direct : controls.findIndex(c => /^print$/i.test(c.label) && c.el.getAttribute("aria-haspopup") === "menu");
+      among.choices = [];
+    }
     if (i >= 0 || among.choices.length || waited >= PAGE_READY_MS) break;
     await wait(250);
   }
@@ -301,15 +318,20 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     return { ok: false, action, clicked: [], choices: among.choices, note: `This page has several ${action} buttons: ${among.choices.join(", ")}. Ask the user which one (or call pageAction again with label set to it); nothing was pressed.` };
   }
   if (i < 0) {
-    if (action === "print") {
-      // No print button: the browser prints the page as it is.
-      window.setTimeout(() => window.print(), 50);
-      return { ok: true, action, clicked: [], note: "This page has no Print button, so the browser's print window was opened for the page." };
-    }
     const available = [...new Set(controls.map((c) => c.label))].slice(0, 25);
     return { ok: false, action, format, clicked: [], available, note: `This page has no ${action} button that can be pressed now.` };
   }
   const first = controls[i];
+  // Payroll defaults to every employee if no rows are selected. Require an explicit
+  // selection before the agent opens bulk print, even if the menu is already open.
+  if (bulk && first.el.dataset.vedaPrintSelected === "0") {
+    return { ok: false, action, clicked: [], note: "No payroll rows selected. Ask which employees, or use selectTableRows if the user already specified them." };
+  }
+  const existingDialogs = new Set(openDialogs());
+  if (action === "import" && existingDialogs.size && !Array.from(existingDialogs).some(d => d.contains(first.el))) {
+    return { ok: false, action, clicked: [], note: "A dialog is already open. Inspect it before starting an import." };
+  }
+  const existingControls = new Set(controls.map(c => c.el));
   const before = new Set(screenMessages());
   const stopWatch = watchDownloads();
   let seen: DownloadSeen;
@@ -319,10 +341,24 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     if (first.el.getAttribute("aria-expanded") !== "true") press(first.el);
     // "Export" may open a menu of formats: pick the one asked for (Excel when none was named),
     // as a person picks an item from the list.
+    if (action === "print") {
+      await wait(250);
+      if (first.el.getAttribute("aria-haspopup") === "menu") {
+        const options = pageControls().filter(c => c.el.closest('[role="menu"]') && ACTION_WORDS.print.test(c.label) && !NEVER.test(c.label));
+        const requested = options.filter(c => bulk ? BULK_PRINT.test(c.label) : label && c.label.toLowerCase() === label.toLowerCase());
+        if (requested.length !== 1) return { ok: false, action, clicked, choices: options.map(c => c.label), note: "Print menu opened. Ask which print option to use. Nothing printed." };
+        press(requested[0].el);
+        clicked.push(requested[0].label);
+        await wait(300);
+      }
+      const dialog = openDialogs().find(d => !existingDialogs.has(d));
+      if (dialog) return { ok: true, action, clicked, result: (dialog.innerText || dialog.textContent || "").slice(0, 400),
+        note: "Print options opened. Inspect the dialog and ask for any missing choice such as month. Nothing printed yet." };
+    }
     if (action === "export" && !(format && FORMAT_WORDS[format].test(first.label))) {
       await wait(350);
       if (!downloadStarted(stopWatch.peek())) {
-        const after = pageControls().filter((c) => c.el !== first.el);
+        const after = pageControls().filter(c => c.el !== first.el && (!existingControls.has(c.el) || c.el.closest('[role="menu"],[role="listbox"]')));
         const labels = after.map((c) => c.label);
         const want = format || (chooseFormatItem("excel", labels) >= 0 ? "excel" : undefined);
         const j = want ? chooseFormatItem(want, labels) : -1;
@@ -341,7 +377,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     // Wait for the file (or the file window, for an import) like a person watches the download bar.
     for (let waited = 0; waited < DOWNLOAD_WAIT_MS; waited += 200) {
       const now = stopWatch.peek();
-      if (action === "export" ? downloadStarted(now) : action === "import" ? now.fileWindows > 0 || openDialogs().length > 0 : true) break;
+      if (action === "export" ? downloadStarted(now) : action === "import" ? now.fileWindows > 0 || openDialogs().some(d => !existingDialogs.has(d)) : true) break;
       await wait(200);
     }
   } finally {
@@ -349,7 +385,11 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
   }
   const shown = screenMessages().filter((m) => !before.has(m)).join(" | ").slice(0, 300);
   if (action === "export") {
-    const ok = downloadStarted(seen) && !/(?:failed|no data|unable|error)/i.test(shown);
+    const actual = seen.files.filter(name => /\.(?:xlsx?|pdf|csv)$/i.test(name));
+    if (format && actual.some(name => !FORMAT_WORDS[format].test(name.split(".").pop() || ""))) {
+      return { ok: false, action, format, clicked, note: "The page downloaded " + actual.join(", ") + " instead of the requested " + format + ". Do not repeat automatically." };
+    }
+    const ok = downloadStarted(seen) && !/\b(?:failed|no data|unable|error)\b/i.test(shown);
     const what = seen.files.length ? `the file ${seen.files.join(", ")}` : seen.opened.length ? "a new tab with the file" : "";
     return {
       ok, action, format, clicked,
@@ -360,13 +400,13 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     };
   }
   // The file window is the computer's own: "open" / "select it" next is about it (veda-voice-text).
-  if (action === "import") noteFilePickerOpened();
-  const opened = seen.fileWindows > 0 || openDialogs().length > 0;
+  if (action === "import" && seen.fileWindows > 0) noteFilePickerOpened();
+  const opened = seen.fileWindows > 0 || openDialogs().some(d => !existingDialogs.has(d));
   const note = action === "import"
     ? opened
       ? `Pressed ${clicked.join(" → ")}. ${seen.fileWindows ? "The computer's file window opened" : "The import window opened"}; the person chooses the file themselves (browser security); do not press Import again when they say "open" or "select it".`
       : `Pressed ${clicked.join(" → ")}, but no file window or import window opened${shown ? `; the screen says: ${shown}` : ""}. Say so; do not claim it opened.`
-    : `Pressed ${clicked.join(" → ")}.`;
+    : "Print control pressed. Printing is not confirmed. Inspect the screen for further options or errors.";
   return { ok: action === "import" ? opened : true, action, format, clicked, ...(shown ? { result: shown } : {}), note };
 }
 

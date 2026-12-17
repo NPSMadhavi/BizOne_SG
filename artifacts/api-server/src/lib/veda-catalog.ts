@@ -607,6 +607,22 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "selectTableRows",
+      description: "Select rows on a registered table (Payroll). All means the filtered list. Names or row numbers refer to the visible page. Use for 'select all', 'select every row/employee', 'select the first 3 rows', or select rows matching names. Prefer this over clickUiControl for row selection.",
+      parameters: {
+        type: "object",
+        properties: {
+          mode: { type: "string", enum: ["all", "none", "rows"], description: "all = select every visible row (use the page's Select all checkbox when present). none = clear selection. rows = select specific rows." },
+          rows: { type: "array", items: { type: "string" }, description: "For mode=rows: row identifiers to select (visible row text/name/number, e.g. ['Ravi Sharma','Priya Nair'] or ['1','2'])." },
+          summary: { type: "string", description: "Optional one-line summary, e.g. 'Selecting all employees'" },
+        },
+        required: ["mode"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "clickControl",
       description: "Click a visible UI control by accessible name (e.g. 'Pick from Customers', 'Save', 'Add Item').",
       parameters: {
@@ -657,6 +673,17 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "setOptionalQuestions",
+      description: "Only when the user requests it, skip all optional questions, skip one optional field by key, or resume asking on this form. Does not fill or save.",
+      parameters: { type: "object", properties: {
+        mode: { type: "string", enum: ["skip_all", "skip_one", "ask"] },
+        field: { type: "string", description: "Exact optional field key for skip_one" },
+      }, required: ["mode"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "getScreenState",
       description: "Read what is on the user's screen right now: page path and title, any open dialog, the open form's fields (key, label, type, current value, options for dropdowns, required) and visible buttons, plus any errors the form shows. The screen at the start of the turn is already in your context; call this after you acted (navigated, filled, clicked, saved) to see the result before you tell the user. Never guess the page or a field's value.",
       parameters: { type: "object", properties: {} },
@@ -683,17 +710,6 @@ export const AGENT_TOOLS = [
         },
         required: ["direction"],
       },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "setOptionalQuestions",
-      description: "Only when the user requests it, skip all optional questions, skip one optional field by key, or resume asking on this form. Does not fill or save.",
-      parameters: { type: "object", properties: {
-        mode: { type: "string", enum: ["skip_all", "skip_one", "ask"] },
-        field: { type: "string", description: "Exact optional field key for skip_one" },
-      }, required: ["mode"] },
     },
   },
   {

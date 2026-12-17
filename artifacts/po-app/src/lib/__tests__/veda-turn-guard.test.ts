@@ -18,3 +18,9 @@ assert.equal(isDuplicateNotice([...trace, { role: "user", content: "create a war
 assert.equal(isDuplicateNotice([], missing), false);
 assert.equal(isDuplicateNotice([], "   "), true, "empty notice never shows");
 console.log("veda-turn-guard tests passed");
+
+import { escapeForAssistant } from "../veda-turn-guard.ts";
+assert.equal(escapeForAssistant({ isTrusted: false, defaultPrevented: false }, false), false);
+assert.equal(escapeForAssistant({ isTrusted: true, defaultPrevented: true }, false), false);
+assert.equal(escapeForAssistant({ isTrusted: true, defaultPrevented: false }, true), false);
+assert.equal(escapeForAssistant({ isTrusted: true, defaultPrevented: false }, false), true);
