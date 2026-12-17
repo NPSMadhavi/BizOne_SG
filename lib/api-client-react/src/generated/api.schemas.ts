@@ -248,6 +248,7 @@ export interface POStats {
 }
 
 export interface Settings {
+  quotationTerms?: string;
   id: number;
   gstRate: number;
   smtpHost?: string;
@@ -614,6 +615,11 @@ export const DeliveryOrderStatus = {
 } as const;
 
 export interface DeliveryOrder {
+  termsAndConditions?: string;
+  deliveryInstructions?: string;
+  customerNote?: string;
+  authorisedSignature?: string;
+  customerContactEmail?: string;
   id: number;
   doNumber: string;
   customerName: string;

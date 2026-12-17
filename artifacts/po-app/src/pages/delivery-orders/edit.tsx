@@ -190,7 +190,7 @@ export default function DeliveryOrderEdit() {
     }
     const isCancelled = values.status === "cancelled";
     const newStatus = isCancelled ? "cancelled" : openPreview ? "confirmed" : values.status;
-    updateMutation.mutate({ id, data: { ...values, status: newStatus, items: filledItems as any, ...attachment.payload } }, {
+    updateMutation.mutate({ id, data: { ...values, status: newStatus === "sent" ? undefined : newStatus, items: filledItems as any, ...attachment.payload } }, {
       onSuccess: async () => {
         await queryClient.refetchQueries({ queryKey: getGetDeliveryOrderQueryKey(id) });
         await queryClient.invalidateQueries({ queryKey: getListDeliveryOrdersQueryKey() });

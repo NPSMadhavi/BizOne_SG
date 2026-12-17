@@ -688,7 +688,7 @@ export default function StockItemFormPage() {
       const fields = (e as CustomEvent<Record<string, unknown>>).detail;
       if (!fields || typeof fields !== "object") return;
       setForm((prev) => {
-        const next = { ...prev };
+        const next: typeof prev & { salesPerson?: string } = { ...prev };
         if (fields.name !== undefined) next.name = String(fields.name);
         if (fields.code !== undefined) next.code = String(fields.code);
         if (fields.uom !== undefined) next.uom = String(fields.uom);

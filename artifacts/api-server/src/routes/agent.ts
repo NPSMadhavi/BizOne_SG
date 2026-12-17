@@ -118,6 +118,7 @@ import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address
 import {
   syncFormSessionFromClient,
   formatFormSessionForPrompt,
+  setOptionalQuestions,
   type ClientFormSnapshot,
 } from "../lib/veda-form-session.js";
 import { AGENT_TOOLS, NAV_KEY_TO_PATH } from "../lib/veda-catalog.js";
@@ -192,10 +193,12 @@ async function executeTool(
   userId: number,
   auth: AgentAuthContext,
   currentPath?: string,
-  turn?: { screenState?: () => unknown; settledScreenState?: () => Promise<unknown>; userText?: () => string },
+  turn?: { optionalQuestions?: (mode: string, field?: string) => unknown; screenState?: () => unknown; settledScreenState?: () => Promise<unknown>; userText?: () => string },
 ): Promise<any> {
   const denied = authorizeTool(auth, name, args || {}, currentPath);
   if (denied) return denied;
+
+  if (name === "setOptionalQuestions") return turn?.optionalQuestions?.(args.mode, args.field) ?? { error: "No form session" };
 
   // The screen as the browser last reported it: read, never guessed.
   if (name === "getScreenState") {
@@ -2342,7 +2345,7 @@ async function emitExecutedTool(
         note: String(detail.note || ""),
         ...(ack.ok ? {} : { error: String(detail.note || `This page has no ${toolResult.action} button.`) }),
       }
-      : { error: `The page did not confirm the ${toolResult.action}; it may not have happened.` };
+      : { uncertain: true, error: `The page did not confirm the ${toolResult.action}. Check the result before trying again.` };
   }
 
   if (toolResult && toolResult._waitForPath) {
@@ -2460,6 +2463,9 @@ async function emitExecutedTool(
     toolResult = {
       ...toolResult,
       screen: screen ?? "not reported by the browser",
+      ...(outcome.confirmed === null && !toolResult.error && toolResult.ok !== true
+        ? { uncertain: true, error: "No browser confirmation. Inspect the current screen or underlying record before continuing. Do not repeat an uncertain write." }
+        : {}),
       ...(outcome.confirmed === false
         ? {
           ok: false,
@@ -2714,7 +2720,30 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     (since, ms) => awaitUiAck(ackScope, "screen", { timeoutMs: ms, since, match: (a) => a.screen?.loading !== true }),
   );
   // The user's latest words, for tools that must only do what was asked now (pageAction).
-  const turnCtx = { screenState, settledScreenState, userText: () => String(latestUserText || "") };
+  const turnCtx = {
+    optionalQuestions: (mode: string, field?: string) => {
+      // Navigation or a selector can expose a new form before the next user turn.
+      const latest = latestUiAck(ackScope, "screen");
+      if (latest?.screen && latest.at >= turnStartedAt) {
+        const live = latest.screen;
+        if (!live.formOpen || !live.fields?.length) return { error: "No editable form reported. Inspect the screen." };
+        const path = live.path || String(currentPath || "");
+        const samePath = activeFormSession?.path.split("?")[0] === path.split("?")[0];
+        activeFormSession = syncFormSessionFromClient({
+          ...ackScope,
+          snapshot: {
+            path,
+            formId: samePath ? activeFormSession?.formId : path,
+            mode: samePath ? activeFormSession?.mode : undefined,
+            recordId: samePath ? activeFormSession?.recordId : undefined,
+            fields: live.fields.map(({ key, ...rest }) => ({ ...rest, name: key })),
+          },
+        });
+      }
+      return setOptionalQuestions(activeFormSession, mode, field);
+    },
+    screenState, settledScreenState, userText: () => String(latestUserText || ""),
+  };
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 

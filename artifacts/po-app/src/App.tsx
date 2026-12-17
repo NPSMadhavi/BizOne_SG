@@ -40,7 +40,7 @@ function softReloadForStaleChunk(): boolean {
 }
 
 function lazy<T extends ComponentType<any>>(
-  factory: () => Promise<{ default: T } | { [key: string]: any }>,
+  factory: () => Promise<{ default: T }>,
 ) {
   return reactLazy(() =>
     factory().catch((error) => {

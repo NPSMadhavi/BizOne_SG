@@ -1410,6 +1410,8 @@ components:
     Settings:
       type: object
       properties:
+        quotationTerms:
+          type: string
         id:
           type: integer
         gstRate:
@@ -1964,6 +1966,16 @@ components:
     DeliveryOrder:
       type: object
       properties:
+        termsAndConditions:
+          type: string
+        deliveryInstructions:
+          type: string
+        customerNote:
+          type: string
+        authorisedSignature:
+          type: string
+        customerContactEmail:
+          type: string
         id:
           type: integer
         doNumber:

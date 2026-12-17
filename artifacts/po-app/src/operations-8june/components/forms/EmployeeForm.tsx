@@ -311,7 +311,7 @@ export default function EmployeeForm({
     designation: emp?.designation || "",
     joinDate: emp?.joinDate ? new Date(emp.joinDate) : new Date(),
     dateOfBirth: (emp as any)?.dateOfBirth ? new Date((emp as any).dateOfBirth) : undefined,
-    status: emp?.status || "active",
+    status: employeeFormSchema.innerType().shape.status.safeParse(emp?.status).data ?? "active",
     salary: (emp as any)?.salary?.toString() || "",
     annualSalary: (emp as any)?.annualSalary?.toString() || "",
     employmentType: (emp as any)?.employmentType || "",
@@ -328,7 +328,7 @@ export default function EmployeeForm({
     nricExpiry: (emp as any)?.nricExpiry ? new Date((emp as any).nricExpiry) : null,
     demobilizationDate: (emp as any)?.demobilizationDate ? new Date((emp as any).demobilizationDate) : null,
     demobLetterName: (emp as any)?.demobLetterName || "",
-    visaType: emp?.visaType || null,
+    visaType: employeeFormSchema.innerType().shape.visaType.safeParse(emp?.visaType).data ?? null,
     visaRemarks: emp?.visaRemarks || "",
     passportScan: emp?.passportScan || "",
     visaScan: emp?.visaScan || "",
@@ -678,7 +678,7 @@ export default function EmployeeForm({
   }, [watchedNationality, isOpen, employee?.id]);
   const isPrNationality = nationality === "PR";
   const isHourlyWork = form.watch("workType") === "hourly";
-  const watchedEmploymentType = form.watch("employmentType");
+  const watchedEmploymentType = String(form.watch("employmentType") ?? "");
   const watchedVisaType = form.watch("visaType");
   const isWorkPermit = [watchedEmploymentType, watchedVisaType].some((value) => {
     const key = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -977,7 +977,7 @@ export default function EmployeeForm({
     const designation = form.getValues("designation") || "";
     const department = form.getValues("department") || "";
     const salary = form.getValues("salary") || "";
-    const salaryTypeRaw = String(form.getValues("salaryType") || "monthly").toLowerCase();
+    const salaryTypeRaw = String(form.getValues("workType") || "monthly").toLowerCase();
     const salaryUnit = salaryTypeRaw === "hourly" ? "hour" : "month";
     const employmentType = form.getValues("employmentType") || "";
     const address = form.getValues("address") || "";
@@ -1620,7 +1620,7 @@ export default function EmployeeForm({
                           field.onChange(value);
                           setNationality(value);
                           if (value !== "PR") {
-                            form.setValue("prStatus", "");
+                            form.setValue("prStatus", null);
                           }
                           if (value !== "Foreigner") {
                             form.setValue("visaType", null);
@@ -1651,7 +1651,7 @@ export default function EmployeeForm({
                             field.onChange(value);
                             const employment = String(form.getValues("employmentType") || "");
                             if (employment === "Work Permit" || employment === "S Pass" || employment === "Employment Pass") {
-                              form.setValue("employmentType", "");
+                              form.setValue("employmentType", null);
                             }
                           }}
                           value={
@@ -2984,7 +2984,7 @@ export default function EmployeeForm({
 
   return (
     <>
-      <Dialog open={isOpen} onOpenChange={onClose}>
+      <Dialog open={isOpen} onOpenChange={open => { if (!open) onClose(); }}>
         <FormModalShell
           title={isEditMode ? "Edit employee" : "Create new employee"}
           maxWidth="max-w-5xl"

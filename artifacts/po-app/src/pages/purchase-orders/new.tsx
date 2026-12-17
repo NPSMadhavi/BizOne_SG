@@ -154,7 +154,7 @@ export default function PurchaseOrderNew() {
       customerPoRef: "",
       manpowerDetails: { ...emptySalesManpower, source: "supplier" },
       tax: 0,
-      items: [{ partNumber: "", description: "", qty: 1, unitPrice: 0, isStockItem: false, itemImage: "" }],
+      items: [{ partNumber: "", description: "", qty: 1, unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, itemImage: "" }],
     },
   });
   useVedaFormFill(form);
@@ -485,7 +485,7 @@ export default function PurchaseOrderNew() {
       if (!lastIsEmpty && !appendLock.current) {
         appendLock.current = true;
         const focused = document.activeElement as HTMLElement | null;
-        append({ type: "item", sectionLabel: "", sectionAlign: "left", partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, isStockItem: false, itemImage: "" });
+        append({ type: "item", sectionLabel: "", sectionAlign: "left", partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, itemImage: "" });
         requestAnimationFrame(() => {
           focused?.focus();
           appendLock.current = false;
@@ -922,7 +922,7 @@ export default function PurchaseOrderNew() {
                   && !String(current[0]?.description || "").trim()
                   && !String(current[0]?.partNumber || "").trim();
                 if (onlyBlank) update(0, { ...current[0], ...line });
-                else append(line);
+                else append({ isStockItem: false, ...line });
               }}
             />
           )}
@@ -979,7 +979,7 @@ export default function PurchaseOrderNew() {
                     <Plus className="h-3 w-3" /> {isManpower ? "Add Row" : "Add Item"}
                   </Button>
                   {!isManpower && (
-                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section", sectionLabel: "", sectionAlign: "left", partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, isStockItem: false, itemImage: "" })}>
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs h-7" onClick={() => append({ type: "section", sectionLabel: "", sectionAlign: "left", partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, itemImage: "" })}>
                     <Layers className="h-3 w-3" /> Add Section
                   </Button>
                   )}
@@ -1275,7 +1275,7 @@ export default function PurchaseOrderNew() {
  open={importOpen}
  onClose={() => setImportOpen(false)}
  onImport={(imported, replace) => {
-          const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, isStockItem: false, itemImage: "" };
+          const blankItem = { type: "item" as const, sectionLabel: "", sectionAlign: "left" as const, partNumber: "", uom: "", description: "", qty: 1, unitPrice: 0, discount: 0, isFoc: false, isStockItem: false, itemImage: "" };
           const newItems = imported.map((it) => ({ ...blankItem, partNumber: it.partNumber, description: it.description, qty: it.qty, uom: it.uom, unitPrice: it.unitPrice }));
           if (replace) {
             form.setValue("items", newItems);

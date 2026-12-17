@@ -63,7 +63,7 @@ export function toIsoDate(val: unknown, fallbackYear = 2026): string {
 
 function sumPayrollDeductions(deductions: unknown): number {
   if (!deductions || typeof deductions !== "object") return 0;
-  return Object.values(deductions as Record<string, unknown>).reduce((sum, value) => {
+  return Object.values(deductions as Record<string, unknown>).reduce<number>((sum, value) => {
     const n = parseFloat(String(value ?? 0));
     return sum + (Number.isFinite(n) ? n : 0);
   }, 0);

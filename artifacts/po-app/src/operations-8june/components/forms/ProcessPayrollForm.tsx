@@ -654,7 +654,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
     setPendingFormData(data);
     processPayrollMutation.mutate({
       ...data,
-      forceOverwrite: existingRecord ? true : data.forceOverwrite,
+      forceOverwrite: existingRecord ? true : undefined,
     });
   };
 
@@ -1149,9 +1149,7 @@ export default function ProcessPayrollForm({ onSuccess, onCancel }: ProcessPayro
                 >
                   {processPayrollMutation.isPending
                     ? "Processing..."
-                    : processedDialogMode === "overwrite"
-                      ? "Yes, Overwrite"
-                      : "Yes, Proceed"}
+                    : "Yes, Proceed"}
                 </Button>
               </>
             ) : (

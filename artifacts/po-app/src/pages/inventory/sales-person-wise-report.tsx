@@ -165,7 +165,6 @@ export default function SalesPersonWiseReportPage() {
   );
 
   const { data: invoices = [] } = useListInvoices(
-    {} as any,
     { query: { queryKey: getListInvoicesQueryKey(), refetchOnWindowFocus: false } },
   );
 

@@ -80,7 +80,7 @@ export default function DocumentForm({
   const form = useForm<DocumentFormData>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      employeeId: employeeId || "",
+      employeeId: employeeId ?? undefined,
       documentType: "passport",
       issueDate: undefined,
       expiryDate: undefined,
@@ -111,7 +111,7 @@ export default function DocumentForm({
     }
     if (!isOpen) {
       form.reset({
-        employeeId: employeeId || "",
+        employeeId: employeeId ?? undefined,
         documentType: "passport",
         issueDate: undefined,
         expiryDate: undefined,

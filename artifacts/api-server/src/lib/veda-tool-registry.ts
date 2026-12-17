@@ -104,13 +104,15 @@ export function changesStoredData(name: string): boolean {
 export function vedaToolMeta(
   name: string,
   opts?: { preApproved?: (name: string) => boolean },
-): { read_only: boolean; requires_approval: boolean; category: string } {
+): { read_only: boolean; requires_approval: boolean; category: string; live_read?: boolean; review_result?: boolean } {
   const readOnly = READ_ONLY_TOOL_NAMES.has(name);
   return {
     read_only: readOnly,
     // preApproved: the user said "don't ask, just save" (veda-save-access.ts).
     requires_approval: !readOnly && brainNeedsApproval(name) && !opts?.preApproved?.(name),
     category: skillForTool(name),
+    ...(name === "getScreenState" ? { live_read: true } : {}),
+    ...(toolLists().uiActions.has(name) || brainNeedsApproval(name) ? { review_result: true } : {}),
   };
 }
 

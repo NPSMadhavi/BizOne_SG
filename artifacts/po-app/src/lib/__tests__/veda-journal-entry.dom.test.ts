@@ -85,6 +85,27 @@ async function main() {
   const fill = await import("../../hooks/useVedaFormFill.ts");
   const { queueVedaFormAction } = await import("../../hooks/useVedaFormActions.ts");
 
+  const example = document.createElement("form");
+  example.innerHTML = `<fieldset><legend>Billing</legend>
+    <label><input type="radio" name="billing" value="m" required>Monthly</label>
+    <label><input type="radio" name="billing" value="y">Yearly</label></fieldset>
+    <select multiple name="regions" aria-label="Regions">
+      <option>North</option><option>South</option><option disabled>West</option>
+    </select>`;
+  document.body.append(example);
+  const read = (key: string) => fill.scanVisibleFormFields().find(f => f.name === key);
+  assert.deepEqual(read("billing")?.options, ["Monthly", "Yearly"]);
+  assert.deepEqual(read("regions")?.options, ["North", "South"]);
+  fill.queueVedaFormFill({ billing: "Yearly", regions: "North, South" });
+  await fill.waitForVedaFormFill();
+  assert.equal(read("billing")?.value, "Yearly");
+  assert.equal(read("regions")?.value, "North, South");
+  fill.queueVedaFormFill({ billing: "Unknown", regions: "North, West" });
+  await fill.waitForVedaFormFill();
+  assert.equal(read("billing")?.value, "Yearly");
+  assert.equal(read("regions")?.value, "North, South");
+  example.remove();
+
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   createRoot(document.getElementById("app")!).render(
     React.createElement(QueryClientProvider, { client: qc }, React.createElement(JournalEntryNew)),

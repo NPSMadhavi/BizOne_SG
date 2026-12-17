@@ -478,6 +478,7 @@ export default function Settings() {
   const confirmGstPassword = () => {
     if (gstPasswordMode === "unlock") return confirmGstUnlock();
     if (gstPasswordMode === "save") return confirmGstSave();
+    return undefined;
   };
 
   const handleSaveSmtp = () => {

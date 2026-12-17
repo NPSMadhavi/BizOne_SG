@@ -26,6 +26,8 @@ export type FormSession = {
   mode: "create" | "edit" | "view" | "unknown";
   fields: FormFieldSnapshot[];
   collected: Record<string, string>;
+  skipOptional: boolean;
+  skippedFields: string[];
   missingRequired: string[];
   currentField: string | null;
   validationErrors: Record<string, string>;
@@ -92,12 +94,7 @@ function isFilled(value: unknown): boolean {
 }
 
 function fieldLooksRequired(f: FormFieldSnapshot): boolean {
-  if (f.required === true) return true;
-  if (f.required === false) return false;
-  // Heuristic when DOM does not expose required: common create essentials
-  return /\b(name|type|category|sku|item\s*code|customer|vendor|email|quantity|qty|amount)\b/i.test(
-    `${f.name} ${f.label}`,
-  );
+  return f.required === true;
 }
 
 function computeMissing(fields: FormFieldSnapshot[], collected: Record<string, string>): string[] {
@@ -167,12 +164,10 @@ export function syncFormSessionFromClient(input: {
       ? input.snapshot.recordId
       : recordIdFromPath(path);
 
-  // Drop previous session if the user switched to a different form/module
-  if (prev && (prev.path.split("?")[0] !== path.split("?")[0] || prev.formId !== formId)) {
-    // Soft reset collected when navigating to a different form
-  }
-
-  const collected: Record<string, string> = { ...(prev && prev.formId === formId ? prev.collected : {}) };
+  const same = prev && prev.formId === formId && prev.path.split("?")[0] === path.split("?")[0]
+    && prev.recordId === recordId && prev.mode === mode && prev.fields.length > 0
+    && prev.saveStatus !== "saved" && prev.saveStatus !== "cancelled" ? prev : null;
+  const collected: Record<string, string> = {};
   const values = input.snapshot?.values || {};
   for (const f of fields) {
     const raw = values[f.name] !== undefined ? values[f.name] : f.value;
@@ -180,11 +175,6 @@ export function syncFormSessionFromClient(input: {
   }
 
   const missingRequired = computeMissing(fields, collected);
-  const currentField =
-    missingRequired[0]
-    || (prev && prev.formId === formId ? prev.currentField : null)
-    || null;
-
   const session: FormSession = {
     companyId: input.companyId,
     userId: input.userId,
@@ -197,10 +187,12 @@ export function syncFormSessionFromClient(input: {
     fields,
     collected,
     missingRequired,
-    currentField,
+    currentField: null,
+    skipOptional: same?.skipOptional ?? false,
+    skippedFields: same?.skippedFields ?? [],
     validationErrors: { ...(input.snapshot?.errors || {}) },
-    pendingConfirmation: Boolean(prev?.pendingConfirmation && prev.formId === formId),
-    saveStatus: prev && prev.formId === formId ? prev.saveStatus : "idle",
+    pendingConfirmation: Boolean(same?.pendingConfirmation && !missingRequired.length),
+    saveStatus: missingRequired.length ? "idle" : same?.saveStatus ?? "idle",
     updatedAt: Date.now(),
   };
 
@@ -212,8 +204,33 @@ export function syncFormSessionFromClient(input: {
     }
   }
 
+  session.currentField = nextField(session);
   store.set(key, session);
   return session;
+}
+
+function nextField(session: FormSession): string | null {
+  if (session.mode === "view") return null;
+  if (session.missingRequired.length) return session.missingRequired[0];
+  if (session.skipOptional) return null;
+  return session.fields.find(f => !f.disabled && !fieldLooksRequired(f)
+    && !session.skippedFields.includes(f.name) && !isFilled(session.collected[f.name] ?? f.value))?.name ?? null;
+}
+
+export function setOptionalQuestions(session: FormSession | null, mode: string, field?: string) {
+  if (!session?.fields.length || session.mode === "view" || !session.sessionId ||
+      getFormSession(session.companyId, session.userId, session.sessionId) !== session)
+    return { error: "No active editable form session" };
+  if (mode === "skip_one") {
+    if (!session.fields.some(f => f.name === field && !f.disabled && !fieldLooksRequired(f)))
+      return { error: "Choose an optional field from the current form" };
+    if (!session.skippedFields.includes(field!)) session.skippedFields.push(field!);
+  } else if (mode === "skip_all" || mode === "ask") {
+    session.skipOptional = mode === "skip_all";
+    if (!session.skipOptional) session.skippedFields = [];
+  } else return { error: "Unknown question preference" };
+  session.currentField = nextField(session);
+  return { ok: true, skipOptional: session.skipOptional, nextField: session.currentField };
 }
 
 export function setFormFieldValue(
@@ -231,6 +248,7 @@ export function setFormFieldValue(
     validationErrors: { ...session.validationErrors },
     updatedAt: Date.now(),
   };
+  next.currentField = nextField(next);
   delete next.validationErrors[fieldName];
   if (missingRequired.length === 0 && Object.keys(next.validationErrors).length === 0) {
     next.saveStatus = next.saveStatus === "saved" ? "saved" : "ready";
@@ -258,14 +276,14 @@ export function markFormSaveStatus(session: FormSession, saveStatus: FormSaveSta
 
 export function nextFormQuestion(session: FormSession | null): string | null {
   if (!session || !session.fields.length) return null;
-  if (session.saveStatus === "cancelled") return null;
-  if (session.pendingConfirmation || session.saveStatus === "ready") {
+  if (session.mode === "view" || ["cancelled", "saved"].includes(session.saveStatus)) return null;
+  if (!session.currentField && (session.pendingConfirmation || session.saveStatus === "ready")) {
     return "Shall I save this?";
   }
   const name = session.currentField || session.missingRequired[0];
   if (!name) return null;
   const field = session.fields.find((f) => f.name === name);
-  const label = field?.label || name;
+  const label = (field?.label || name) + (field?.required ? "" : " (optional)");
   if (field?.options?.length) {
     return `What should I set for ${label}? Options include ${field.options.slice(0, 6).join(", ")}.`;
   }
@@ -294,7 +312,10 @@ export function formatFormSessionForPrompt(session: FormSession | null): string 
     missing ? `- Missing required: ${missing}` : "- Missing required: none",
     errs ? `- Validation errors: ${errs}` : "",
     `- Current field: ${session.currentField || "none"} | Save status: ${session.saveStatus} | Pending confirm: ${session.pendingConfirmation}`,
-    "- Ask ONE missing field at a time. On correction, update only that field via fillCurrentForm.",
+    session.skipOptional ? "- Skip ALL optional questions on this form unless user resumes. Still apply explicit values."
+      : "- Skipped optional fields: " + JSON.stringify(session.skippedFields),
+    "- During guided creation or a full walkthrough, ask one blank field at a time, required first then each optional (label optional and offer skip or skip all). Use setOptionalQuestions for skip/resume requests. Never skip required fields. For targeted edits change only requested fields. For view requests only read.",
+    "- Apply all supplied values via fillCurrentForm, then refresh getScreenState. Use live fields over this initial snapshot, including dependent controls. Show actual choices, clarify ambiguity and preserve defaults. Never guess values.",
     "- Confirm before submitCurrentForm. Verify after save. Never invent field names not in this list.",
   ].filter(Boolean).join("\n");
 }

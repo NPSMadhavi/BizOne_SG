@@ -1,6 +1,6 @@
 import { jsPDF } from "jspdf";
 import "jspdf-autotable";
-import type { PurchaseOrder, PurchaseQuotation, Quotation, Invoice, DeliveryOrder, Company } from "@workspace/api-client-react";
+import type { PurchaseOrder, PurchaseQuotation, SalesOrder, Quotation, Invoice, DeliveryOrder, Company } from "@workspace/api-client-react";
 import logoRsvUrl from "@assets/logo_1776054030755.png";
 import logoNetopsysUrl from "@assets/Netopsys_logo_Dark_1776066608427.png";
 import { fmtDate } from "./utils";
@@ -1558,7 +1558,7 @@ function renderBottomDocInfo(
 // ── QUOTATION PDF ─────────────────────────────────────────────────────────────
 
 export async function generateSalesOrder_PDF(
-  so: Quotation & { soNumber?: string; qtNumber?: string },
+  so: (Quotation | SalesOrder) & { soNumber?: string; qtNumber?: string | null },
   company?: Company | null,
   settings?: { bankDetails?: string; termsAndConditions?: string; quotationTerms?: string } | null,
   options?: { returnBase64?: boolean },

@@ -60,7 +60,7 @@
       "createStockItem", "applyPreviewToApp", "forgetMemory", "rememberAboutUser",
       "updateOrganization", "updateSite", "updateSiteLevel"
     ],
-    "noApproval": ["setSaveAccess"],
+    "noApproval": ["setSaveAccess", "setOptionalQuestions"],
     "askEvenWithSaveAccess": [
       "voidInvoice", "knockOffInvoice", "sendDocumentEmail", "forgetMemory", "rememberAboutUser"
     ],

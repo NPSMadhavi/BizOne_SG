@@ -880,7 +880,7 @@ export function createPayslipZipBlob(files: Array<{ filename: string; data: Uint
     u16(0),
   ]);
 
-  return new Blob([concatBytes([...localParts, centralDir, endRecord])], {
+  return new Blob([new Uint8Array(concatBytes([...localParts, centralDir, endRecord]))], {
     type: "application/zip",
   });
 }

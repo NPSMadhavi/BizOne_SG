@@ -125,6 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user: resolvedUser,
       isLoading: resolvedLoading,
       logout: handleLogout,
+      isSuperAdmin: !!resolvedUser && "isSuperAdmin" in resolvedUser && resolvedUser.isSuperAdmin === true,
       isAdmin,
       isAccountant,
       isExternal,

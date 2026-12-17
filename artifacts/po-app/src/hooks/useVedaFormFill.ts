@@ -778,15 +778,31 @@ export function listboxOptionsFromReact(trigger: HTMLElement): string[] {
   }
 }
 
+function radioGroup(input: HTMLInputElement): HTMLInputElement[] {
+  if (!input.name) return [input];
+  return getVisibleFormInputs(getActiveFormRoot()).filter((item): item is HTMLInputElement =>
+    item instanceof HTMLInputElement && item.type === "radio" && item.name === input.name && item.form === input.form);
+}
+
+function radioLabel(input: HTMLInputElement): string {
+  return input.labels?.[0]?.textContent?.trim() || input.getAttribute("aria-label") || input.value;
+}
+
 function fieldValueFromDom(el: HTMLElement): string | null {
   const kind = controlKind(el);
   if (kind === "native-check") {
     const input = el as HTMLInputElement;
+    if (input.type === "radio") {
+      const selected = radioGroup(input).find(item => item.checked);
+      return selected ? radioLabel(selected) : "";
+    }
     return input.checked ? (input.value || "true") : "";
   }
   if (kind === "toggle") return el.getAttribute("aria-checked") === "true" ? "true" : "";
   if (kind === "listbox") return listboxDisplayValue(el);
   if (kind === "date-picker") return el.getAttribute("data-veda-date-value") || "";
+  if (el instanceof HTMLSelectElement && el.multiple)
+    return Array.from(el.selectedOptions, o => o.label).join(", ");
   const v = (el as HTMLInputElement).value;
   return v == null ? null : String(v);
 }
@@ -836,6 +852,7 @@ export function scanVisibleFormFields(): VisibleFormFieldInfo[] {
     const kind = controlKind(el);
     const type =
       kind === "native-select" || kind === "listbox" ? "select"
+        : kind === "date-picker" ? "date"
         : kind === "toggle" ? "checkbox"
           : el instanceof HTMLTextAreaElement ? "textarea"
             : ((el as HTMLInputElement).type || "text");
@@ -848,7 +865,13 @@ export function scanVisibleFormFields(): VisibleFormFieldInfo[] {
       disabled: false,
     };
     if (el instanceof HTMLSelectElement) {
-      info.options = Array.from(el.options).map((o) => o.textContent?.trim() || o.value).filter(Boolean);
+      if (el.multiple) info.type = "multiselect";
+      info.options = Array.from(el.options).filter(o => !o.matches(":disabled")).map((o) => o.textContent?.trim() || o.value).filter(Boolean);
+    } else if (el instanceof HTMLInputElement && el.type === "radio") {
+      const group = radioGroup(el);
+      info.label = el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() || name;
+      info.options = group.map(radioLabel);
+      info.required = group.some(item => fieldRequiredFromDom(item, cleanElementLabel(item)));
     } else if (kind === "listbox") {
       const opts = listboxKnownOptions(el);
       if (opts) info.options = opts;
@@ -1219,6 +1242,17 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
   switch (controlKind(el)) {
     case "native-check": {
       const input = el as HTMLInputElement;
+      if (input.type === "radio") {
+        const group = radioGroup(input);
+        const matches = group.filter(item => [radioLabel(item), item.value].some(
+          value => value.trim().toLowerCase() === strVal.trim().toLowerCase()));
+        if (matches.length !== 1) {
+          lastControlProblem = { reason: "no_option", value: strVal, options: group.map(radioLabel) };
+          return false;
+        }
+        if (!matches[0].checked) matches[0].click();
+        return matches[0].checked;
+      }
       if (input.checked !== isTruthyAnswer(rawVal)) input.click();
       return true;
     }
@@ -1229,7 +1263,21 @@ async function operateControl(el: HTMLElement, rawVal: unknown): Promise<boolean
     }
     case "native-select": {
       const select = el as HTMLSelectElement;
-      const opts = Array.from(select.options);
+      const opts = Array.from(select.options).filter(o => !o.matches(":disabled"));
+      if (select.multiple) {
+        const exact = (value: string) => opts.filter(o => [o.label, o.value].some(
+          part => part.trim().toLowerCase() === value.trim().toLowerCase()));
+        const choices = (exact(strVal).length ? [strVal] : strVal.split(",")).map(exact);
+        if (choices.some(items => items.length !== 1)) {
+          lastControlProblem = { reason: "no_option", value: strVal, options: opts.map(o => o.label).slice(0, 25) };
+          return false;
+        }
+        const selected = new Set(choices.flat());
+        for (const option of opts) option.selected = selected.has(option);
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        return opts.every(o => o.selected === selected.has(o));
+      }
       const opt = opts.find((o) => o.value === strVal) || pickOption(opts, (o) => `${o.textContent || ""}`, strVal)
         || pickOption(opts, (o) => o.value, strVal);
       if (!opt) {

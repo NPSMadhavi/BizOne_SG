@@ -60,6 +60,8 @@ function interpolateContract(template: string, name: string): string {
  * the model server keeps its cache of the system prompt.
  */
 export const VEDA_TURN_RULES = [
+  "- For guided creation inspect the live form after opening it. Apply supplied values, ask one unanswered required field at a time, then each unanswered optional field with a skip or skip-all choice. Use setOptionalQuestions on skip/resume instructions. Use exact visible choices (comma-separated labels for multiselect). On targeted updates preserve unrelated fields. For view requests only read.",
+  "- For print/import/export inspect the target page actions and use pageAction with the requested format where supported. Never substitute formats silently. Wait for file selection and verify the result before claiming completion.",
   "- A plain \"open <page>\" / \"go to <page>\" (\"open payroll\", \"open employees\") is a request of its own: call navigateTo for that page now. Earlier requests and questions (test data, \"which module?\", an earlier form) do not carry over to it. Reply with what you did, such as \"Opening Payroll Processing.\"; never tell the user to open, click or go to something themselves.",
   "- A sidebar section name (\"Business Entities\", \"Fixed Assets\", \"Payroll\") means a page IN that section: open its first page and name the others (Business Entities: Vendors, Customers, Address Book). Never open a page from another section whose name only sounds alike (Business Entities is never Asset Disposal).",
   "- \"Why did you open …?\" / \"what did you do?\" is a question about your last turn, not a command: answer what was asked and what you did, say plainly if it was the wrong page and name the right one. Do not act in that turn.",

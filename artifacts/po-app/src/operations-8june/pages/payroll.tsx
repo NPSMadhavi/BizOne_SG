@@ -2348,10 +2348,14 @@ export default function PayrollPage() {
             if (!open) closePayslipViewer();
           }}
           title={payslipViewerTitle || "Payslip Preview"}
-          generatePdf={(opts) => generatePayslip_PDF(payslipViewerData, {
+          generatePdf={async (opts) => {
+            const result = await generatePayslip_PDF(payslipViewerData, {
             returnBase64: opts?.returnBase64,
             filename: payslipViewerFilename,
-          })}
+            });
+            if (typeof result === "string") return result;
+            return undefined;
+          }}
           pdfFilename={payslipViewerFilename}
           showEmail={false}
         />

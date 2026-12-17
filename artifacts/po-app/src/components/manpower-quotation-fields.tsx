@@ -1542,7 +1542,7 @@ export const emptySalesManpower = {
   poDate: "",
   poStartDate: "",
   poEndDate: "",
-  source: "own",
+  source: "own" as const,
   designation: "",
   workers: "",
   hours: "",

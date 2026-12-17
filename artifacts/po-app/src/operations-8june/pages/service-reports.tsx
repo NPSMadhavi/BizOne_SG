@@ -96,6 +96,10 @@ const serviceReportFormSchema = insertServiceReportSchema
   });
 
 type ServiceReportFormData = z.infer<typeof serviceReportFormSchema>;
+type ServiceReportPayload = Omit<ServiceReportFormData, "supportRequestDate" | "serviceDate"> & {
+  supportRequestDate: Date;
+  serviceDate: Date;
+};
 
 export default function ServiceReportsPage() {
   const [searchTerm, setSearchTerm] = useState("");
@@ -172,7 +176,7 @@ export default function ServiceReportsPage() {
   }, [showForm, isEditing, nextCsrPreview, form]);
 
   const createMutation = useMutation({
-    mutationFn: async (data: ServiceReportFormData) => {
+    mutationFn: async (data: ServiceReportPayload) => {
       const response = await apiRequest("POST", "/api/service-reports", data);
       if (!response.ok) {
         const err = await response.json();
@@ -192,7 +196,7 @@ export default function ServiceReportsPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: async (data: ServiceReportFormData & { id: number }) => {
+    mutationFn: async (data: ServiceReportPayload & { id: number }) => {
       const { id, ...updateData } = data;
       const response = await apiRequest("PUT", `/api/service-reports/${id}`, updateData);
       if (!response.ok) {
@@ -601,7 +605,7 @@ export default function ServiceReportsPage() {
                       <FormItem>
                         <FormLabel>Contact Person</FormLabel>
                         <FormControl>
-                          <Input {...field} className="h-11" />
+                          <Input {...field} value={field.value ?? ""} className="h-11" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -614,7 +618,7 @@ export default function ServiceReportsPage() {
                       <FormItem>
                         <FormLabel>Phone</FormLabel>
                         <FormControl>
-                          <Input {...field} className="h-11" />
+                          <Input {...field} value={field.value ?? ""} className="h-11" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -627,7 +631,7 @@ export default function ServiceReportsPage() {
                       <FormItem>
                         <FormLabel>Email</FormLabel>
                         <FormControl>
-                          <Input {...field} type="email" className="h-11" />
+                          <Input {...field} value={field.value ?? ""} type="email" className="h-11" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -646,7 +650,7 @@ export default function ServiceReportsPage() {
                       <FormItem>
                         <FormLabel>Support Requested By</FormLabel>
                         <FormControl>
-                          <Input {...field} className="h-11" />
+                          <Input {...field} value={field.value ?? ""} className="h-11" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -717,7 +721,7 @@ export default function ServiceReportsPage() {
                     <FormItem className="mt-4">
                       <FormLabel>Problem Description</FormLabel>
                       <FormControl>
-                        <Textarea {...field} rows={3} />
+                        <Textarea {...field} value={field.value ?? ""} rows={3} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -778,7 +782,7 @@ export default function ServiceReportsPage() {
                       <FormItem>
                         <FormLabel>Service Time</FormLabel>
                         <FormControl>
-                          <Input {...field} placeholder="e.g., 09:00 - 12:00" className="h-11" />
+                          <Input {...field} value={field.value ?? ""} placeholder="e.g., 09:00 - 12:00" className="h-11" />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -805,7 +809,7 @@ export default function ServiceReportsPage() {
                     <FormItem className="mt-4">
                       <FormLabel>Service Details</FormLabel>
                       <FormControl>
-                        <Textarea {...field} rows={3} placeholder="Work performed and resolution" />
+                        <Textarea {...field} value={field.value ?? ""} rows={3} placeholder="Work performed and resolution" />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -818,7 +822,7 @@ export default function ServiceReportsPage() {
                     <FormItem className="mt-4">
                       <FormLabel>Remarks</FormLabel>
                       <FormControl>
-                        <Textarea {...field} rows={2} />
+                        <Textarea {...field} value={field.value ?? ""} rows={2} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>

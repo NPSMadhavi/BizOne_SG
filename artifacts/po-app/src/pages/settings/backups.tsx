@@ -175,7 +175,7 @@ function formatSize(n: number | null | undefined) {
 }
 
 function formatDateTime(dtStr?: string | null) {
-  if (!dtStr) return "—";
+  if (!dtStr) return { date: "—", time: "", full: "—" };
   try {
     const d = new Date(dtStr);
     return {
@@ -2432,7 +2432,7 @@ export default function SettingsBackupsPage() {
                             <span className="font-mono font-semibold">{b.backup_code}</span>
                             <span className="text-muted-foreground truncate max-w-[200px]">{b.storage_ref || "archive.dump"}</span>
                             <span className="text-slate-500 font-mono text-[11px]">{formatSize(b.file_size_bytes)}</span>
-                            <span className="text-[11px] text-slate-400">{formatDateTime(b.created_at).dateOnly}</span>
+                            <span className="text-[11px] text-slate-400">{formatDateTime(b.created_at).date}</span>
                           </div>
                         </SelectItem>
                       ))}

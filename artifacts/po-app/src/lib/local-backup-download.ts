@@ -1,3 +1,8 @@
+interface BackupDirectoryHandle extends FileSystemDirectoryHandle {
+  queryPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+  requestPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+}
+
 const DB_NAME = "bizone-local-backup";
 const STORE = "handles";
 const HANDLE_KEY = "folder";
@@ -26,13 +31,13 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function readHandle(): Promise<FileSystemDirectoryHandle | null> {
+async function readHandle(): Promise<BackupDirectoryHandle | null> {
   try {
     const db = await openDb();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, "readonly");
       const req = tx.objectStore(STORE).get(HANDLE_KEY);
-      req.onsuccess = () => resolve((req.result as FileSystemDirectoryHandle) || null);
+      req.onsuccess = () => resolve((req.result as BackupDirectoryHandle) || null);
       req.onerror = () => reject(req.error);
     });
   } catch {
@@ -40,7 +45,7 @@ async function readHandle(): Promise<FileSystemDirectoryHandle | null> {
   }
 }
 
-async function writeHandle(handle: FileSystemDirectoryHandle) {
+async function writeHandle(handle: BackupDirectoryHandle) {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
@@ -61,9 +66,9 @@ export async function backupFolderPermission(): Promise<PermissionState | "missi
 }
 
 /** Ask once for the Windows folder. Later automatic downloads reuse this grant. */
-export async function ensureBackupFolder(forcePicker = false): Promise<FileSystemDirectoryHandle | null> {
+export async function ensureBackupFolder(forcePicker = false): Promise<BackupDirectoryHandle | null> {
   const picker = (window as Window & {
-    showDirectoryPicker?: (opts?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+    showDirectoryPicker?: (opts?: { mode?: "read" | "readwrite" }) => Promise<BackupDirectoryHandle>;
   }).showDirectoryPicker;
   const existing = await readHandle();
   if (existing && !forcePicker) {

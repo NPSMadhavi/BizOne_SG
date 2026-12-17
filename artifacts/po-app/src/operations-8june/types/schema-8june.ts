@@ -1,6 +1,6 @@
-import { pgTable, text, integer, serial, timestamp, boolean, pgEnum, uuid, index } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, pgTable, text, integer, serial, timestamp, boolean, pgEnum, uuid, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
-import { z } from "zod";
+import { z } from "zod/v4";
 import { relations, sql } from "drizzle-orm";
 
 // Singapore GST / UEN registration number format.
@@ -690,7 +690,7 @@ export const invoices = pgTable("invoices", {
   customerId: integer("customer_id").references(() => customers.id),
   quotationId: integer("quotation_id").references(() => quotations.id), // Link to quotation
   purchaseOrderId: integer("purchase_order_id").references(() => purchaseOrders.id), // Link to PO
-  deliveryOrderId: integer("delivery_order_id").references(() => deliveryOrders.id), // Link to DO
+  deliveryOrderId: integer("delivery_order_id").references((): AnyPgColumn => deliveryOrders.id), // Link to DO
   customerPONumber: text("customer_po_number"), // Customer's own PO number
   issueDate: timestamp("issue_date").notNull(),
   dueDate: timestamp("due_date").notNull(),
@@ -885,7 +885,7 @@ export const deliveryItems = pgTable("delivery_items", {
   id: serial("id").primaryKey(),
   tenantId: integer("tenant_id").references(() => tenants.id).notNull(),
   tenantSlug: text("tenant_slug").notNull(),
-  deliveryOrderId: integer("delivery_order_id").references(() => deliveryOrders.id).notNull(),
+  deliveryOrderId: integer("delivery_order_id").references((): AnyPgColumn => deliveryOrders.id).notNull(),
   description: text("description").notNull(),
   quantity: integer("quantity").notNull().default(1),
   deliveredQuantity: integer("delivered_quantity").notNull().default(0),

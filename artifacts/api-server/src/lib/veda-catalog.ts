@@ -688,6 +688,17 @@ export const AGENT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "setOptionalQuestions",
+      description: "Only when the user requests it, skip all optional questions, skip one optional field by key, or resume asking on this form. Does not fill or save.",
+      parameters: { type: "object", properties: {
+        mode: { type: "string", enum: ["skip_all", "skip_one", "ask"] },
+        field: { type: "string", description: "Exact optional field key for skip_one" },
+      }, required: ["mode"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "closeDialog",
       description: "Close ONLY the top-most open dialog, popup, picker, or drawer (e.g. customer picker). Do NOT leave the form page and do NOT close the assistant panel.",
       parameters: { type: "object", properties: {} },

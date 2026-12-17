@@ -3,6 +3,7 @@ import type { DeploymentSide } from "./deployment-store";
 export type TimesheetStatus = "draft" | "submitted" | "approved" | "rejected";
 
 export type TimesheetEntry = {
+  remarks?: string;
   id: string;
   employeeId: string;
   employeeLabel: string;

@@ -3,6 +3,8 @@ import {
   syncFormSessionFromClient,
   formatFormSessionForPrompt,
   clearFormSession,
+  setOptionalQuestions,
+  nextFormQuestion,
   getFormSession,
 } from "../veda-form-session.ts";
 
@@ -65,3 +67,19 @@ assert.equal(getFormSession(companyId, userA, sessionA), null);
 assert.ok(getFormSession(companyId, userB, sessionB));
 
 console.log("veda-form-session tests passed");
+
+const guide = (values: Record<string, unknown>, recordId: number | null = null) =>
+  syncFormSessionFromClient({ companyId, userId: userA, sessionId: "guided", snapshot: { ...snap, values, recordId } })!;
+const filled = { name: "Bolt", quantity: 0, sku: "A" };
+const guided = guide(filled);
+assert.equal(guided.currentField, "notes");
+assert.match(nextFormQuestion(guided)!, /optional/);
+assert.ok(setOptionalQuestions(guided, "skip_one", "name").error);
+assert.equal(setOptionalQuestions(guided, "skip_one", "notes").nextField, null);
+assert.equal(guide(filled).currentField, null);
+assert.equal(setOptionalQuestions(guide(filled), "ask").nextField, "notes");
+setOptionalQuestions(guide(filled), "skip_all");
+assert.equal(guide(filled).currentField, null);
+assert.equal(guide({ ...filled, sku: "" }).currentField, "sku");
+assert.equal(guide(filled, 2).currentField, "notes");
+assert.equal(guide({ ...filled, notes: "ok" }, 2).currentField, null);

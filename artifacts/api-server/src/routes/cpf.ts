@@ -162,7 +162,7 @@ function mapPayload(body: any): SaveConfigPayload {
 router.get("/cpf/summary", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const summary = await getSummary(companyId);
     res.json(summary);
@@ -174,7 +174,7 @@ router.get("/cpf/summary", async (req, res) => {
 router.get("/cpf/configurations", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const list = await listConfigurations(companyId);
     res.json(list);
@@ -186,7 +186,7 @@ router.get("/cpf/configurations", async (req, res) => {
 router.get("/cpf/configurations/upcoming", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const summary = await getSummary(companyId);
     res.json(summary.upcomingRateChanges);
@@ -198,7 +198,7 @@ router.get("/cpf/configurations/upcoming", async (req, res) => {
 router.get("/cpf/configurations/history", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const list = await listConfigurations(companyId);
     const year = req.query.year ? Number(req.query.year) : null;
@@ -245,10 +245,10 @@ router.get("/cpf/configurations/history", async (req, res) => {
 router.get("/cpf/configurations/:id", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const cfg = await getConfigurationById(companyId, Number(req.params.id));
-    if (!cfg) return res.status(404).json({ error: "Not found" });
+    if (!cfg) return void res.status(404).json({ error: "Not found" });
     res.json(cfg);
   } catch (e: any) {
     res.status(500).json({ error: e.message || "Failed to load configuration" });
@@ -258,7 +258,7 @@ router.get("/cpf/configurations/:id", async (req, res) => {
 router.get("/cpf/rates/effective", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const year = Number(req.query.year || new Date().getFullYear());
     const month = Number(req.query.month || new Date().getMonth() + 1);
@@ -274,7 +274,7 @@ router.get("/cpf/rates/effective", async (req, res) => {
 router.post("/cpf/calculate", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const body = req.body || {};
     const payrollMonth = String(body.payrollMonth || "");
@@ -286,7 +286,7 @@ router.post("/cpf/calculate", async (req, res) => {
       month = m;
     }
     if (!year || !month) {
-      return res.status(422).json({ error: "payrollMonth (YYYY-MM) is required" });
+      return void res.status(422).json({ error: "payrollMonth (YYYY-MM) is required" });
     }
     const result = await calculateCpfForCompany(companyId, {
       dateOfBirth: body.dateOfBirth || body.dob,
@@ -306,7 +306,7 @@ router.post("/cpf/calculate", async (req, res) => {
 router.get("/cpf/audit-history", async (req, res) => {
   if (!requireAuth(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   try {
     const rows = await listAuditHistory(companyId, Number(req.query.limit) || 100);
     res.json(rows);
@@ -318,12 +318,12 @@ router.get("/cpf/audit-history", async (req, res) => {
 router.post("/cpf/configurations", async (req, res) => {
   if (!requireAdmin(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   if (!(await verifyAdminPassword(req, res))) return;
   try {
     const payload = mapPayload(req.body);
     if (!payload.name || !payload.effectiveFrom) {
-      return res.status(422).json({ error: "Name and Effective From are required." });
+      return void res.status(422).json({ error: "Name and Effective From are required." });
     }
     const created = await createConfiguration(companyId, payload, adminOf(req));
     res.status(201).json({ message: "CPF configuration updated successfully.", configuration: created });
@@ -335,12 +335,12 @@ router.post("/cpf/configurations", async (req, res) => {
 router.put("/cpf/configurations/:id", async (req, res) => {
   if (!requireAdmin(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   if (!(await verifyAdminPassword(req, res))) return;
   try {
     const payload = mapPayload(req.body);
     if (!payload.name || !payload.effectiveFrom) {
-      return res.status(422).json({ error: "Name and Effective From are required." });
+      return void res.status(422).json({ error: "Name and Effective From are required." });
     }
     const updated = await updateConfiguration(companyId, Number(req.params.id), payload, adminOf(req));
     res.json({ message: "CPF configuration updated successfully.", configuration: updated });
@@ -352,7 +352,7 @@ router.put("/cpf/configurations/:id", async (req, res) => {
 router.post("/cpf/configurations/:id/duplicate", async (req, res) => {
   if (!requireAdmin(req, res)) return;
   const companyId = companyIdOf(req);
-  if (!companyId) return res.status(400).json({ error: "Company required" });
+  if (!companyId) return void res.status(400).json({ error: "Company required" });
   if (!(await verifyAdminPassword(req, res))) return;
   try {
     const created = await duplicateConfiguration(companyId, Number(req.params.id), adminOf(req));

@@ -34,7 +34,10 @@ assert.equal(tools[1].x_veda.requires_approval, true);
 assert.equal(tools[1].x_veda.read_only, false);
 
 assert.equal(toolSucceeded({ id: 1 }), true);
-for (const bad of [{ error: "x" }, { denied: true }, { needsConfirmation: true }]) assert.equal(toolSucceeded(bad), false);
+assert.equal(brainTools([{ function: { name: "getScreenState" } }])[0].x_veda.live_read, true);
+assert.equal(brainTools([{ function: { name: "fillCurrentForm" } }])[0].x_veda.review_result, true);
+assert.equal(brainTools([{ function: { name: "setOptionalQuestions" } }])[0].x_veda.requires_approval, false);
+for (const bad of [{ ok: false }, { success: false }, { uncertain: true }, { error: "x" }, { denied: true }, { needsConfirmation: true }]) assert.equal(toolSucceeded(bad), false);
 
 async function main() {
   // Tool round trip: engine asks, BizOne executes, results go back, final answer.

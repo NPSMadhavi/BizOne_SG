@@ -36,6 +36,7 @@ export type Asset = {
 };
 
 export type License = {
+  vendor?: string | null;
   id: number;
   companyId?: number;
   assetId?: number | null;

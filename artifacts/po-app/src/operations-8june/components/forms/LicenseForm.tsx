@@ -133,7 +133,7 @@ const DEFAULT_LICENSE_TYPES = [
   { value: "other", label: "Other" },
 ] as const;
 
-const ENUM_LICENSE_TYPES = new Set(DEFAULT_LICENSE_TYPES.map((t) => t.value));
+const ENUM_LICENSE_TYPES = new Set<string>(DEFAULT_LICENSE_TYPES.map((t) => t.value));
 
 type LicenseTypeOption = { value: string; label: string };
 
@@ -330,10 +330,10 @@ export default function LicenseForm({
       seats: license?.seats || null,
       notes: license?.notes || "",
       vendorId: license?.vendorId || null,
-      renewalCycle: license?.renewalCycle || "none",
+      renewalCycle: licenseFormSchema.innerType().shape.renewalCycle.safeParse(license?.renewalCycle).data ?? "none",
       customRenewalEvery: parsedCustom.every,
       customRenewalUnit: parsedCustom.unit,
-      status: license?.status || "active",
+      status: licenseFormSchema.innerType().shape.status.safeParse(license?.status).data ?? "active",
     },
   });
   // Veda: let the assistant fill this form like a user would.

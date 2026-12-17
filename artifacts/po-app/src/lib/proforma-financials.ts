@@ -22,10 +22,10 @@ export function inferProformaTaxRatePercent(doc: any): number {
 }
 
 export function computeProformaFinancials(doc: any) {
-  const items = Array.isArray(doc?.items) ? doc.items : [];
+  const items: unknown[] = Array.isArray(doc?.items) ? doc.items : [];
   const discountAmount = Number(doc?.discountAmount) || 0;
   const rate = inferProformaTaxRatePercent(doc);
-  const subtotal = items.reduce((s, item) => s + lineItemAmount(item), 0);
+  const subtotal = items.reduce<number>((s, item) => s + lineItemAmount(item), 0);
   const taxable = subtotal - discountAmount;
   const tax = (taxable * rate) / 100;
   return {
@@ -39,11 +39,11 @@ export function computeProformaFinancials(doc: any) {
 /** Recompute totals from line items when stored subtotal/tax are missing or legacy. */
 export function normalizeProformaDoc(doc: any) {
   if (!doc) return doc;
-  const items = Array.isArray(doc.items) ? doc.items : [];
+  const items: unknown[] = Array.isArray(doc.items) ? doc.items : [];
   if (!items.length) return doc;
 
   const storedSubtotal = Number(doc.subtotal) || 0;
-  const lineSubtotal = items.reduce((s, item) => s + lineItemAmount(item), 0);
+  const lineSubtotal = items.reduce<number>((s, item) => s + lineItemAmount(item), 0);
   const storedTax = Number(doc.tax) || 0;
   const needsRecompute =
     lineSubtotal > 0 &&

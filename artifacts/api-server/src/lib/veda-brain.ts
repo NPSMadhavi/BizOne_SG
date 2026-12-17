@@ -294,5 +294,5 @@ async function driveBrainTurnInner(input: DriveInput): Promise<BrainOutcome> {
 
 /** Did the tool actually do what was asked? Denials, errors and pending confirmations are not success. */
 export function toolSucceeded(result: any): boolean {
-  return !(result?.error || result?.denied || result?.needsConfirmation);
+  return !(result?.error || result?.denied || result?.needsConfirmation || result?.ok === false || result?.success === false || result?.uncertain === true);
 }
