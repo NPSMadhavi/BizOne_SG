@@ -2794,10 +2794,12 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     },
     screenState, settledScreenState, userText: () => String(latestUserText || ""),
   };
+  // A page named the way the sidebar shows it ("General") becomes its real path, on every path below.
+  const withRealPage = (name: string, args: Record<string, any>) => (name === "navigateTo"
+    ? repairNavArgs(args, { keys: NAV_ROUTE_KEYS, knownPaths: knownAppPaths(), pages: pageCatalog })
+    : args);
   const runTool = async (name: string, args: any) =>
-    orch.wrapExecuteTool(name, name === "navigateTo"
-      ? repairNavArgs(args || {}, { keys: NAV_ROUTE_KEYS, knownPaths: knownAppPaths(), pages: pageCatalog })
-      : args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
+    orch.wrapExecuteTool(name, withRealPage(name, args || {}), (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
   if (page) {
     // Run the usual authorized tool and browser checks, without a model planning round trip.
@@ -3101,7 +3103,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                 stepResults.push({ tool: call.name, ok: false, error, denied: false });
                 return { ok: false, content: { error } };
               }
-              const args: Record<string, any> = { ...call.arguments };
+              const args: Record<string, any> = { ...withRealPage(call.name, call.arguments || {}) };
               // The user approved this exact call, or said "don't ask, just save" (save access):
               // tools that wait for an explicit confirmation can proceed.
               const approved = call.approved || approves(call.name);

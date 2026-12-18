@@ -1,6 +1,7 @@
 /** Chat of 2026-12-18 ("open transcations", "open general", "what happen").
  * Run: npx tsx src/lib/__tests__/veda-nav-repair.test.ts */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { repairNavArgs } from "../veda-nav-repair.ts";
 import { splitJsonObjects } from "../veda-reply-leak.ts";
 import { explainStop, isWhyQuestion, stopReasonFor } from "../veda-stop-reason.ts";
@@ -43,5 +44,10 @@ const step = { tool: "navigateTo", ok: false, error };
 const said = explainStop(stopReasonFor("open general", "failed", [step, step])!);
 assert.equal(said, `You asked me to "open general", but I couldn't open the page: that name doesn't match a page in BizOne.`);
 assert.doesNotMatch(emptyReplyText([step]), /Invalid|expected one of/);
+
+// Both the agent engine's tool calls and the fallback path repair the page name.
+const route = readFileSync(new URL("../../routes/agent.ts", import.meta.url), "utf8");
+assert.match(route, /\{ \.\.\.withRealPage\(call\.name, call\.arguments \|\| \{\}\) \}/, "engine path");
+assert.match(route, /orch\.wrapExecuteTool\(name, withRealPage\(name, args \|\| \{\}\)/, "fallback path");
 
 console.log("veda-nav-repair: ok");
