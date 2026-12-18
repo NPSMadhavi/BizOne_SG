@@ -30,6 +30,20 @@ export function stepName(tool: string): string {
   return STEP_NAMES[tool] || tool.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 }
 
+/** A step's error in words for the user: never argument names or the list of allowed keys. */
+export function plainStepError(tool: string, error: unknown): string {
+  const raw = String(error || "").replace(/\s+/g, " ").trim();
+  const invalid = /^Invalid (\w+): expected/i.exec(raw);
+  const missing = /^Missing required argument: (\w+)/i.exec(raw);
+  if (!invalid && !missing && !/^(?:unknown_form|Unknown tool:)/i.test(raw)) return raw;
+  if (tool === "navigateTo") return "that name doesn't match a page in BizOne";
+  if (tool === "openForm") return "that name doesn't match a form in BizOne";
+  const words = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
+  if (invalid) return `I didn't have a valid ${words(invalid[1])}`;
+  if (missing) return `the ${words(missing[1])} was missing`;
+  return "I don't have a way to do that step";
+}
+
 /**
  * What stopped the turn, or null when it finished cleanly. status: the engine run's status
  * ("partial" = out of steps, "failed" = it could not finish).
@@ -41,7 +55,10 @@ export function stopReasonFor(request: string, status: string, allResults: StepR
   const okSteps = [...new Set(results.filter((r) => r.ok).map((r) => stepName(r.tool)))];
   // A failed step that a later try of the same tool fixed is not why anything stopped.
   const bad = results.filter((r, i) => !r.ok && !results.slice(i + 1).some((later) => later.ok && later.tool === r.tool));
-  const failed = bad.map((r) => ({ step: stepName(r.tool), why: String(r.error || "it did not work").slice(0, 160) }));
+  const failed = bad
+    .map((r) => ({ step: stepName(r.tool), why: plainStepError(r.tool, r.error || "it did not work").slice(0, 160) }))
+    // The same step failing twice for the same reason is said once.
+    .filter((f, i, all) => all.findIndex((x) => x.step === f.step && x.why === f.why) === i);
   const notEnabled = bad.some((r) => /isn't enabled for this company/i.test(r.error || ""));
   const kind: StopReason["kind"] | null =
     status === "partial" ? "step_limit"
@@ -68,11 +85,18 @@ export function lastStopReason(session: any, now = Date.now()): StopReason | nul
 export function isWhyQuestion(text: string): boolean {
   const t = String(text || "").trim().toLowerCase().replace(/[?.!]+$/g, "");
   if (!t || t.split(/\s+/).length > 9) return false;
-  return /^(?:(?:but|so|and|ok(?:ay)?)\s+)?(?:why(?:\s+not)?|what happened|what went wrong|why (?:didn'?t|did not|couldn'?t|could not|can'?t|wasn'?t|isn'?t) (?:it|you|that)\b.*|why did (?:it|you|that) (?:stop|fail|quit|give up|not)\b.*|why (?:is|was) it (?:not|blocked|stopped)\b.*|what stopped (?:it|you))$/.test(t);
+  return /^(?:(?:but|so|and|ok(?:ay)?)\s+)?(?:why(?:\s+not)?|what happen(?:ed|s)?|what went wrong|why (?:didn'?t|did not|couldn'?t|could not|can'?t|wasn'?t|isn'?t) (?:it|you|that)\b.*|why did (?:it|you|that) (?:stop|fail|quit|give up|not)\b.*|why (?:is|was) it (?:not|blocked|stopped)\b.*|what stopped (?:it|you))$/.test(t);
 }
 
 /** One or two spoken sentences from the stored reason. */
 export function explainStop(stop: StopReason): string {
+  // One thing went wrong: say it plainly, about what they asked for.
+  if (stop.kind === "tool_error" && stop.failed.length === 1) {
+    const [f] = stop.failed;
+    const asked = stop.request ? `You asked me to "${stop.request.replace(/[.\s]+$/, "").replace(/"/g, "'")}", but ` : "";
+    const done = stop.done.length ? ` Done before that: ${stop.done.join(", ")}.` : "";
+    return `${asked}I couldn't ${f.step}: ${f.why.replace(/[.\s]+$/, "")}.${done}`;
+  }
   const why = {
     step_limit: "it needed more steps than I can take in one go, so I stopped partway",
     permission: "a step was blocked: your role doesn't allow it",

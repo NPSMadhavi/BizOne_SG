@@ -7,6 +7,7 @@
  */
 import { claimsChange } from "./veda-brain.js";
 import { claimsDataChange } from "./veda-verify.js";
+import { plainStepError } from "./veda-stop-reason.js";
 
 export type TurnStep = { tool: string; ok: boolean; error?: string; /** What it did, past tense ("updated organization"). */ label?: string };
 
@@ -20,7 +21,8 @@ export function emptyReplyText(steps: TurnStep[], done = "Done."): string {
     const did = [...new Set(steps.filter((s) => s.ok && s.label).map((s) => s.label!))];
     return did.length ? `${done.replace(/[.!]\s*$/, "")}: ${did.join("; ")}.` : done;
   }
-  const err = String(last.error || "").trim() || steps.map((s) => String(s.error || "").trim()).find(Boolean) || "";
+  const failed = String(last.error || "").trim() ? last : steps.find((s) => String(s.error || "").trim());
+  const err = failed ? plainStepError(failed.tool, failed.error) : "";
   return err ? `That didn't work: ${err.replace(/\s+/g, " ").slice(0, 200)}` : "That didn't work, so nothing was changed.";
 }
 
@@ -107,8 +109,13 @@ export function navigationReply(text: string, nav: { target: string; openedLabel
     if (!reply || INSTRUCTS_USER.test(reply) || STALE_TOPIC.test(reply) || OTHER_ACTION.test(reply) || !namesPage(reply, nav)) return `Opening ${nav.openedLabel}.`;
     return text;
   }
-  if (reply && (STALE_TOPIC.test(reply) || OTHER_ACTION.test(reply))) return `I couldn't find a page called "${nav.target}". Which page did you mean?`;
+  if (reply && (STALE_TOPIC.test(reply) || OTHER_ACTION.test(reply))) return pageNotFoundReply(nav.target);
   return text;
+}
+
+/** An "open <page>" turn that opened nothing and has nothing else to say. */
+export function pageNotFoundReply(target: string): string {
+  return `I couldn't find a page called "${target}". Which page did you mean?`;
 }
 
 /** Work that is not opening a page: a reply about it on an "open <page>" turn is left over from earlier. */
@@ -140,7 +147,7 @@ export function asksAboutLastAction(text: string): boolean {
   if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why (?:don'?t|do not|not|can'?t|won'?t)|how about)\b/.test(t)) return false;
   // A bare "why?" after a reply ("I couldn't fetch that right now") asks about that reply. It used to
   // run tools (opened a record) or get "Sorry, I didn't actually do that yet".
-  if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why|how come|why is that|why so|what happened there)[?.! ]*$/.test(t)) return true;
+  if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why|how come|why is that|why so|what happen|what happened there)[?.! ]*$/.test(t)) return true;
   if (/^(?:but |so |and |hey |ok(?:ay)? )?(?:why|how come)\b.*\b(?:you|u|she)\b/.test(t)) return true;
   if (/^(?:but |so |and )?(?:why|how come) (?:is|are|was|were|did) (?:it|this|that|the|we)\b/.test(t)) return true;
   if (/^(?:why|how come) (?:this|that|the) (?:page|one|screen|module|form)\b/.test(t)) return true;

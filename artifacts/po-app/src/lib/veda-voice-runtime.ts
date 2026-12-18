@@ -594,10 +594,10 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
     }
     // Long reply: start talking after the first sentence is ready, and prepare the next
     // sentence while the current one plays (was: wait ~2 s for the whole reply's audio).
-    // Switch to installed speech only before playback begins. Later clips must keep
-    // their normal budget because replaying a partially spoken answer duplicates it.
+    // Switch to installed speech only before playback begins, and only when the server voice is
+    // really stuck: at 3 s an ordinary slow clip changed her voice in the middle of a conversation.
     const firstClipMs = window.speechSynthesis?.getVoices().some(voice => voice.localService)
-      ? 3000 : 20_000;
+      ? 10_000 : 20_000;
     const parts = splitForSpeech(text);
     if (parts.length > 1) {
       const clipAbort = new AbortController();
@@ -692,9 +692,12 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
     _degradedNoticeShown = false;
     return true;
   } catch (err) {
-    const reason = (err as any)?.reason || (err instanceof Error ? err.message : String(err));
+    // Aborted by our own clip timer, not by the user: a timeout, so the notice shows and the next
+    // lines keep one voice instead of switching back and forth.
+    const timedOut = !signal.aborted && (err as any)?.name === "AbortError";
+    const reason = timedOut ? "timeout" : (err as any)?.reason || (err instanceof Error ? err.message : String(err));
     voiceTimelineMark("tts_gateway_fail", { error: String(reason) });
-    if (!(err instanceof DOMException && err.name === "AbortError")) {
+    if (timedOut || !(err instanceof DOMException && err.name === "AbortError")) {
       _gatewayFails += 1;
       // Whole-request infra failure → degraded + browser fallback
       if (

@@ -44,6 +44,7 @@ import {
   prepareWakeGreeting,
   getWakeGreetingPhrase,
   lastHeardSpeechAt,
+  isTtsDegraded,
 } from "@/lib/veda-voice-runtime";
 import {
   cancelPendingAssistantListen,
@@ -123,7 +124,7 @@ import { historyForServer } from "@/lib/veda-turn-history";
 import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
-import { NAV_ROUTES, findNavByKey, getParentListRoute, navPathAccess } from "@/lib/veda-nav";
+import { NAV_ROUTES, findNavByKey, getParentListRoute, navPathAccess, sidebarTarget, expandSidebar } from "@/lib/veda-nav";
 import { CATALOG_PAGES, matchesAppRoute, pageCatalogForServer, speakableLabel, moduleForPath, visibleSidebarPaths } from "@/lib/veda-page-catalog";
 import {
   collectVisibleScreenContext,
@@ -2069,6 +2070,7 @@ async function streamChat(
       previousInterrupted: takePreviousInterrupted(),
       inputMode: _turnInputMode,
       pageCatalog: pageCatalogForServer(),
+      deviceVoice: isTtsDegraded(),
       // Tabs and buttons on screen now, so a name on screen is read as that control.
       screenControls: { tabs: visibleTabLabels(), buttons: visibleButtonLabels() },
       focusRecord: _focusRecordForServer(),
@@ -4284,14 +4286,19 @@ export function AgentPanel() {
       setThinking(false);
       return;
     }
-    const selection = selectSpokenRow(answerText);
-    if (selection) {
+    const sidebar = sidebarTarget(answerText);
+    const selection = sidebar ? null : selectSpokenRow(answerText);
+    if (sidebar || selection) {
       const generation = _responseGen.begin();
       setInput("");
-      await new Promise(resolve => setTimeout(resolve, 100));
+      const opened = sidebar ? await expandSidebar(sidebar, () => _responseGen.isCurrent(generation))
+        : await new Promise(resolve => setTimeout(resolve, 100));
       if (!_responseGen.isCurrent(generation)) return;
-      const message = selection.ok && !selectionVerified(selection)
-        ? "I couldn't verify the selected row." : selection.note;
+      const message = sidebar
+        ? opened ? `Expanded ${sidebar.label}${sidebar.branch ? " under " + sidebar.group : ""}.`
+          : `I couldn't verify that ${sidebar.label} expanded in the sidebar.`
+        : selection!.ok && !selectionVerified(selection!)
+          ? "I couldn't verify the selected row." : selection!.note;
       setMessages(p => [...p,
         { id: uid, role: "user", content: answerText, fromVoice },
         { id: aid, role: "assistant", content: message, complete: true },

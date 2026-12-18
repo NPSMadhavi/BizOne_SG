@@ -157,6 +157,24 @@ async function runTests() {
     "browser speechSynthesis must NOT start after gateway audio already played for the same message",
   );
 
+  // 3b. A server voice slower than 3 s is still the voice used: no switch to the device voice.
+  resetCounters();
+  const fastFetch = globalThis.fetch;
+  (globalThis as any).fetch = async (url: string, init: any) => {
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, 3500);
+      init?.signal?.addEventListener("abort", () => { clearTimeout(t); reject(new DOMException("aborted", "AbortError")); }, { once: true });
+    });
+    return fastFetch(url, init);
+  };
+  try {
+    await speakOnce("msg-slow", "A slow line.");
+  } finally {
+    globalThis.fetch = fastFetch;
+  }
+  assert.equal(gatewaySpeakCalls, 1, "the slow server clip must be played");
+  assert.equal(browserSpeakCalls, 0, "a slow server clip must not change her voice");
+
   // 4. Unit: duplicate SSE final/done event creates one bubble and one playback
   resetCounters();
   const seenTurns = new Set<string>();

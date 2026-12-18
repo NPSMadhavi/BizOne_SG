@@ -214,6 +214,7 @@ const WMS_MIGRATIONS = [
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb`,
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS subtotal DECIMAL(15,2) NOT NULL DEFAULT 0`,
   `ALTER TABLE vendor_invoices ADD COLUMN IF NOT EXISTS tax DECIMAL(15,2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS sales_person TEXT`,
 ];
 
 export async function migrateWmsTables(): Promise<void> {

@@ -545,6 +545,26 @@ async function tenantSchemaCurrent(pool: pg.Pool): Promise<boolean> {
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'is_deleted'
          )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'attachment_path'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'delivery_orders' AND column_name = 'attachment_path'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'sales_orders' AND column_name = 'customer_po_ref'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'quotations' AND column_name = 'customer_po_ref'
+         )
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'stock_transfers' AND column_name = 'sales_person'
+         )
        ) AS ok`,
     );
     return Boolean(result.rows[0]?.ok);

@@ -67,7 +67,11 @@ export function requirePermission(permission: string) {
       req.session.userRole === "admin" ||
       req.session.userRole === "administrator",
     );
-    if (!isAdmin && moduleName) {
+    if (isAdmin) {
+      next();
+      return;
+    }
+    if (moduleName) {
       const assigned = await loadAssignedModules(req.session.userId, companyId);
       if (!assigned.includes(moduleName)) {
         res.status(403).json({ error: `Permission denied: ${permission}` });

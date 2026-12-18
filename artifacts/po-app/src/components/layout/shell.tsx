@@ -396,6 +396,8 @@ function NavGroup({ id, label, icon: Icon, children, isOpen, onToggle, visible =
     <div ref={groupRef} className="space-y-0.5">
       <button
         type="button"
+        data-veda-group={id}
+        aria-expanded={isOpen}
         onClick={() => onToggle(id)}
         className={cn(
           "relative flex min-h-[50px] w-full items-center gap-3.5 rounded-xl px-3.5 py-2.5 text-[17px] font-semibold leading-snug tracking-tight transition-colors duration-150",
@@ -461,6 +463,8 @@ function TxnBranch({
     <div>
       <button
         type="button"
+        data-veda-branch={label}
+        aria-expanded={open}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -683,6 +687,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
     const onExpandGroup = (e: Event) => {
       const detail = (e as CustomEvent<{ groupId?: string; subBranch?: "general" | "manpower" }>).detail;
       if (!detail?.groupId) return;
+      if (window.matchMedia("(max-width: 767px)").matches) setMobileOpen(true);
+      else setCollapsed(false);
       setOpenGroup(detail.groupId);
       if (detail.groupId === "documents" && detail.subBranch) {
         setTxnBranch((prev) => ({

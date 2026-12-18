@@ -319,6 +319,48 @@ export function normalizeNavSpeech(raw: string): string {
     .trim();
 }
 
+/** Only standalone commands. Leave page names and multi-step requests to the agent. */
+export function sidebarTarget(text: string) {
+  const match = /^(?:(?:hey|hi|ok|okay)\s+)?(?:veda[\s,]+)?(?:please\s+)?(?:open|expand|show|go to|navigate to)\s+(?:the\s+)?(.+?)\s*[.!?]*$/i.exec(text.trim());
+  if (!match) return;
+  const clean = (s: string) => s.toLowerCase().replace(/&/g, " and ").replace(/\s+/g, " ").trim();
+  const query = clean(match[1].replace(/\s+(menu|section|folder|group)$/i, ""));
+  const pages = CATALOG_PAGES.filter(p => !p.hidden);
+  if (pages.some(p => clean(p.label) === query) || NAV_ROUTES.some(r => clean(r.label) === query || r.aliases.includes(query))) return;
+  const candidates = CATALOG_GROUPS.filter(g => !g.hidden).flatMap(g => {
+    const branches = new Set(pages.filter(p => p.groupId === g.id && p.branch).map(p => p.branch!));
+    return ["", ...branches].map(branch => ({
+      groupId: g.id, group: g.label, branch, label: branch || g.label,
+    }));
+  });
+  const exact = candidates.filter(c => clean(c.label) === query || (c.branch && [c.group + " " + c.branch, c.branch + " " + c.group].some(n => clean(n) === query)));
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+  if (query.length < 7 || /\s/.test(query)) return;
+  const near = candidates.filter(c => levenshtein(query.replace(/s$/, ""), clean(c.label).replace(/s$/, "")) <= 2);
+  return near.length === 1 ? near[0] : undefined;
+}
+
+export async function expandSidebar(target: NonNullable<ReturnType<typeof sidebarTarget>>, current: () => boolean) {
+  window.dispatchEvent(new CustomEvent("veda:expand-sidebar-group", { detail: { groupId: target.groupId } }));
+  let clicked = false;
+  for (let i = 0; i < 20 && current(); i++) {
+    await new Promise(resolve => setTimeout(resolve, 40));
+    if (!current()) return false;
+    const group = Array.from(document.querySelectorAll<HTMLElement>("[data-veda-group]"))
+      .find(el => el.dataset.vedaGroup === target.groupId && el.getClientRects().length && el.getAttribute("aria-expanded") === "true");
+    if (!group) continue;
+    if (!target.branch) return true;
+    const button = Array.from(group.parentElement!.querySelectorAll<HTMLButtonElement>("[data-veda-branch]"))
+      .find(el => el.dataset.vedaBranch === target.branch);
+    if (button?.getAttribute("aria-expanded") === "true") return true;
+    if (button && !clicked) {
+      button.click();
+      clicked = true;
+    }
+  }
+  return false;
+}
+
 function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;

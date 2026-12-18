@@ -15,6 +15,36 @@ function unquote(s: string): string {
   return s.replace(/^["“'\s]+/, "").replace(/["”'\s]+$/, "").trim();
 }
 
+/** Whole JSON objects in a text, in order, and the text without them. Braces in ordinary words stay. */
+export function splitJsonObjects(text: string): { objects: Record<string, any>[]; rest: string } {
+  const raw = String(text ?? "");
+  const objects: Record<string, any>[] = [];
+  let rest = "";
+  for (let i = 0; i < raw.length; i++) {
+    let end = -1;
+    if (raw[i] === "{") {
+      let depth = 0;
+      let quoted = false;
+      for (let j = i; j < raw.length; j++) {
+        const c = raw[j];
+        if (quoted) { if (c === "\\") j++; else if (c === '"') quoted = false; }
+        else if (c === '"') quoted = true;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) { end = j; break; }
+      }
+    }
+    if (end > i) {
+      try {
+        objects.push(JSON.parse(raw.slice(i, end + 1)));
+        i = end;
+        continue;
+      } catch { /* not JSON: ordinary text */ }
+    }
+    rest += raw[i];
+  }
+  return { objects, rest };
+}
+
 export function stripModelPlanning(text: string): string {
   const raw = String(text ?? "").trim();
   if (!raw) return raw;

@@ -47,7 +47,8 @@ import {
 } from "../lib/veda-entity-registry.js";
 import { canAccessEntity, loadCompanyTxnMode } from "../lib/veda-access.js";
 import { customerReceivablesForName } from "../lib/veda-customer-ar.js";
-import { stripModelPlanning } from "../lib/veda-reply-leak.js";
+import { splitJsonObjects, stripModelPlanning } from "../lib/veda-reply-leak.js";
+import { repairNavArgs } from "../lib/veda-nav-repair.js";
 import { focusPromptLine, focusStillCurrent, parseFocusHint, resolveFocus } from "../lib/veda-record-focus.js";
 import { NOT_ASKED_TO_CREATE, OPEN_FORMS, OPEN_FORM_KEYS, createBlockedByOpenForm, createBlockedMessage, createFormOnPage, findOpenForm, mayOpenNewForm } from "../lib/veda-form-targets.js";
 import { createAgentRun } from "../lib/agent-engine-client.js";
@@ -109,7 +110,7 @@ import { claimsDataChange, isReadOnlyTool } from "../lib/veda-verify.js";
 import { delegatedTurnMessage } from "../lib/veda-delegate-reply.js";
 import { resolveEmailArgs } from "../lib/veda-email-target.js";
 import { doneStepLabel, stepLabelFor } from "../lib/veda-step-label.js";
-import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, blockedOnNavigationTurn, falseDownloadClaim, honestReply, NAVIGATION_TURN_BLOCKED, stripActionsNote, unverifiedActionClaim, lastActionFallback, navigationReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
+import { aboutLastActionMessage, ABOUT_LAST_ACTION_BLOCKED, asksAboutLastAction, dedupeReplySentences, emptyReplyText, blockedOnNavigationTurn, falseDownloadClaim, honestReply, NAVIGATION_TURN_BLOCKED, stripActionsNote, unverifiedActionClaim, lastActionFallback, navigationReply, pageNotFoundReply, replyNotYetSaid, type TurnStep } from "../lib/veda-turn-reply.js";
 import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isNewRequestWhilePending, isPlainYes, questionBeforeLatestUser } from "../lib/veda-confirm-loop.js";
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
@@ -122,7 +123,7 @@ import {
   setOptionalQuestions,
   type ClientFormSnapshot,
 } from "../lib/veda-form-session.js";
-import { AGENT_TOOLS, NAV_KEY_TO_PATH } from "../lib/veda-catalog.js";
+import { AGENT_TOOLS, NAV_KEY_TO_PATH, NAV_ROUTE_KEYS } from "../lib/veda-catalog.js";
 import { isOrganizationTool, runOrganizationTool } from "../lib/veda-organization-tools.js";
 
 const router: IRouter = Router();
@@ -2071,7 +2072,8 @@ function toolCatalogForPrompt(tools: any[]): string {
 }
 
 function sanitizeSpokenReply(text: string): string {
-  return stripModelPlanning(String(text || ""))
+  // Tool arguments the model wrote as its reply ({"page":"Transactions"}) are never shown or spoken.
+  return stripModelPlanning(splitJsonObjects(String(text || "")).rest)
     .replace(/\b(?:fillCurrentForm|FillCurrentForm|submitCurrentForm|closeCurrentForm|openDirectoryForm|navigateTo|goBack|getFinancialStats|clickUiControl|scrollPage|closePanel)\b[^.;\n]*[.;]?/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/\{[\s\S]*"(?:tool_calls|name|arguments)"[\s\S]*\}/g, "")
@@ -2793,7 +2795,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     screenState, settledScreenState, userText: () => String(latestUserText || ""),
   };
   const runTool = async (name: string, args: any) =>
-    orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
+    orch.wrapExecuteTool(name, name === "navigateTo"
+      ? repairNavArgs(args || {}, { keys: NAV_ROUTE_KEYS, knownPaths: knownAppPaths(), pages: pageCatalog })
+      : args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
 
   if (page) {
     // Run the usual authorized tool and browser checks, without a model planning round trip.
@@ -3046,7 +3050,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
                     timezone: vedaTimezone(),
                   })}${formSessionBlock}${focusPromptLine(verifiedFocus)}`,
                   liveScreenBlock,
-                  formCtxLine, screenControlsPromptLine(screenControls), sidebarPromptLine(pageCatalog), memoryBlock, interruptedLine,
+                  formCtxLine, screenControlsPromptLine(screenControls), sidebarPromptLine(pageCatalog),
+                  req.body?.deviceVoice === true ? "Your voice: the server voice was slow or unavailable, so your last reply was spoken with this device's own voice and sounded different. If the user says your voice changed, agree and say that; it returns by itself." : "", memoryBlock, interruptedLine,
                   unfinishedBulkFillLine(owner),
                   hasSaveAccess(owner)
                     ? "SAVE ACCESS IS ON: the user said not to ask before saving. Never ask \"shall I save?\" or for permission: fill the form, save it, then say in one sentence what was saved. Ask only for a value you cannot work out (and first try the field's listed options)."
@@ -3327,7 +3332,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             if (req.session) delete (req.session as any).vedaPendingBatch;
             text = DELETE_RESTRICTED;
           }
-          if (!text) text = emptyReplyText(stepResults, "I couldn't verify the result.");
+          if (!text) text = emptyReplyText(stepResults, "I couldn't verify the result.") || (navTarget ? pageNotFoundReply(navTarget) : "");
           if (text) {
             emittedText = true;
             res.write(`data: ${JSON.stringify({ type: "text", content: text, requestId, sessionId, turnId, status: outcome.status })}\n\n`);
@@ -3354,7 +3359,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
             // Tools already ran this turn; replaying the turn on another path could repeat them.
             saveStopReason(req.session, stopReasonFor(String(latestUserText), "failed", stepResults));
             emittedText = true;
-            const lost = brainMessage("lostConnection");
+            // A plain "open <page>" has nothing half-finished: say whether the page opened.
+            const lost = navTarget
+              ? (navigatedPath ? `Opening ${openedPageLabel()}.` : `I couldn't open "${navTarget}". Please say it once more.`)
+              : brainMessage("lostConnection");
             res.write(`data: ${JSON.stringify(lost ? { type: "text", content: lost, turnId } : { type: "error", message: publicAiError(brainErr) })}\n\n`);
             await orch.finish("", orch.run.toolsUsed);
             emitDoneOnce();
@@ -3381,19 +3389,18 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
-        if (toolCalls.length === 0 && /^\s*\{[\s\S]*\}\s*$/.test(reply)) {
-          try {
-            const bareObj = JSON.parse(reply.trim());
-            const barePage = typeof bareObj?.page === "string" ? bareObj.page.trim()
-              : typeof bareObj?.path === "string" ? bareObj.path.trim() : "";
-            if (barePage) {
-              toolCalls.push({
-                id: `bare_nav_${iteration}`,
-                type: "function",
-                function: { name: "navigateTo", arguments: JSON.stringify({ path: barePage }) },
-              });
-            }
-          } catch { /* ignore non-JSON */ }
+        if (toolCalls.length === 0) {
+          // Only arguments, no tool name: {"page":"Transactions"}, sometimes several in a row. The first is the page.
+          const bare = splitJsonObjects(reply);
+          const named = bare.rest.trim() ? undefined
+            : bare.objects.map((o) => o?.page ?? o?.path).find((v) => typeof v === "string" && v.trim());
+          if (named) {
+            toolCalls.push({
+              id: `bare_nav_${iteration}`,
+              type: "function",
+              function: { name: "navigateTo", arguments: JSON.stringify({ path: named.trim() }) },
+            });
+          }
         }
         const spoken = guardReply(sanitizeSpokenReply(rawSpoken));
         if (process.env.VEDA_DEBUG === "1") {
@@ -3402,7 +3409,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         if (toolCalls.length === 0) {
           // The closing words, minus any sentence already said with a tool call this turn.
           const said = replyNotYetSaid(navigationReply(fallbackReply(spoken), { target: navTarget, openedLabel: openedPageLabel() }), saidThisTurn);
-          const last = said || (!emittedText ? emptyReplyText(fallbackSteps) : "");
+          const last = said || (!emittedText ? emptyReplyText(fallbackSteps) || (navTarget ? pageNotFoundReply(navTarget) : "") : "");
           if (last) {
             emittedText = true;
             spokenForMemory = last;
