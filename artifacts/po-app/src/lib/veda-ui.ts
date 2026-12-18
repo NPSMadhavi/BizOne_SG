@@ -155,22 +155,9 @@ const CONTROL_SELECTOR = [
 ].join(",");
 
 export function scanControls(container?: HTMLElement | null): ScannedControl[] {
-  const formRoot =
-    container ??
-    findOpenDialogRoot() ??
-    document.querySelector<HTMLElement>('[data-veda-form="true"], main form, form') ??
-    document.querySelector<HTMLElement>("main") ??
-    document.body;
-  const nodes = Array.from(formRoot.querySelectorAll<HTMLElement>(CONTROL_SELECTOR));
-  // Also include explicit page-level Save / Cancel / Back controls in <main> outside <form>
-  if (!container && formRoot !== document.body && formRoot !== findOpenDialogRoot()) {
-    const pageActions = Array.from(document.querySelectorAll<HTMLElement>('main button, main a[href]')).filter((el) => {
-      if (formRoot.contains(el)) return false;
-      const txt = (el.innerText || el.getAttribute("aria-label") || "").trim();
-      return /^(save|cancel|back)$/i.test(txt);
-    });
-    nodes.push(...pageActions);
-  }
+  const menu = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"], [role="listbox"]')).filter(isVisible).pop();
+  const root = container ?? menu ?? findOpenDialogRoot() ?? document.querySelector<HTMLElement>("main") ?? document.body;
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>(CONTROL_SELECTOR));
   const controls: ScannedControl[] = [];
   const seen = new Set<HTMLElement>();
 
@@ -178,7 +165,8 @@ export function scanControls(container?: HTMLElement | null): ScannedControl[] {
     const el = nodes[i];
     if (seen.has(el) || !isVisible(el) || isDisabled(el)) continue;
     // Exclude app chrome: Veda panel, header, sidebar, nav, and [data-veda-ignore]
-    if (!container && el.closest("[data-veda-panel='true'], [data-veda-ignore='true'], header, nav, aside")) continue;
+    if (!container && el.closest("[data-veda-panel='true'], [data-veda-ignore='true'], nav, aside")) continue;
+    if (!container && el.closest("header") && !el.closest("main, [role=dialog]")) continue;
     seen.add(el);
 
     const name = getAccessibleName(el);
@@ -238,8 +226,26 @@ export function matchControl(spokenText: string, container?: HTMLElement | null)
   const normalized = normalizeControlText(spokenText);
   if (!normalized || normalized === "search") return { status: "none", normalized: normalized || "" };
 
-  const controls = scanControls(container);
-  const scored = controls
+  return matchScannedControl(spokenText, normalized, scanControls(container));
+}
+
+export function matchScannedControl(spokenText: string, normalized: string, controls: ScannedControl[]): MatchResult {
+  // A row identifier must match a whole cell, so FA1 cannot select FA10.
+  let rowRequested = false;
+  const targeted = controls.filter(c => {
+    const action = normalizeControlText(c.name);
+    if (!action || !normalized.startsWith(action + " ")) return false;
+    const key = normalized.slice(action.length + 1).replace(/^for /, "");
+    const row = c.element.closest("tr, [role=row]");
+    if (!row) return false;
+    rowRequested = true;
+    return Array.from(row.querySelectorAll("td, th, [role=cell], [role=gridcell]"))
+      .some(cell => normalizeControlText(cell.textContent || "") === key);
+  });
+  if (rowRequested && !targeted.length && !controls.some(c => normalizeControlText(c.name) === normalized)) {
+    return { status: "none", normalized };
+  }
+  const scored = targeted.length ? targeted.map(control => ({ control, score: 100 })) : controls
     .map((c) => ({ control: c, score: scoreControl(normalized, c) }))
     .filter((x) => x.score >= 58)
     .sort((a, b) => b.score - a.score);
@@ -250,8 +256,8 @@ export function matchControl(spokenText: string, container?: HTMLElement | null)
   }
 
   const top = scored[0];
-  const close = scored.filter((x) => x.score >= top.score - 6 && x.control.name.toLowerCase() !== top.control.name.toLowerCase());
-  if (close.length > 0 && top.score < 95) {
+  const close = scored.slice(1).filter(x => x.score >= top.score - 6);
+  if (close.length > 0 && (top.score < 95 || close[0].score === top.score)) {
     const candidates = [top.control, ...close.map((c) => c.control)].slice(0, 3);
     console.info("[VEDA-UI]", {
       transcript: spokenText,

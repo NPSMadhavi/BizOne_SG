@@ -23,6 +23,7 @@ export type UiAck = {
 
 const MAX_AGE_MS = 60_000;
 const store = new Map<string, UiAck[]>();
+const listeners = new Map<string, Set<(ack: UiAck) => void>>();
 
 function keyOf(input: { companyId?: number | string; userId?: number | string; sessionId?: string }): string {
   return `${input.companyId ?? 0}:${input.userId ?? 0}:${input.sessionId || "anon"}`;
@@ -37,6 +38,7 @@ export function recordUiAck(ack: UiAck): void {
   const key = keyOf(ack);
   const next = prune([...(store.get(key) || []), ack]).slice(-40);
   store.set(key, next);
+  for (const receive of listeners.get(key) ?? []) receive(ack);
 }
 
 export function latestUiAck(
@@ -61,10 +63,23 @@ export async function awaitUiAck(
   const start = Date.now();
   // Acks recorded after `since` (default: just before this call) count.
   const since = opts?.since ?? start - 200;
-  while (Date.now() - start < timeoutMs) {
-    const ack = latestUiAck(scope, action);
-    if (ack && ack.at >= since && (!opts?.match || opts.match(ack))) return ack;
-    await new Promise((r) => setTimeout(r, 80));
-  }
-  return null;
+  const accepts = (ack: UiAck) => ack.action === action && ack.at >= since && (!opts?.match || opts.match(ack));
+  const cached = latestUiAck(scope, action);
+  if (cached && accepts(cached)) return cached;
+  const key = keyOf(scope);
+  return new Promise((resolve) => {
+    const pending = listeners.get(key) ?? new Set<(ack: UiAck) => void>();
+    function finish(value: UiAck | null) {
+      clearTimeout(timer);
+      pending.delete(receive);
+      if (!pending.size) listeners.delete(key);
+      resolve(value);
+    }
+    function receive(ack: UiAck) {
+      if (accepts(ack)) finish(ack);
+    }
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    pending.add(receive);
+    listeners.set(key, pending);
+  });
 }

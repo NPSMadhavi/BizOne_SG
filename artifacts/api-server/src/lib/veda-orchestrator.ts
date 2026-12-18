@@ -64,8 +64,15 @@ export class VedaOrchestrator {
     } catch { /* client gone */ }
   }
 
-  async begin(userText: string): Promise<{ memoryBlock: string; goal: VedaGoal }> {
+  async begin(userText: string, recall = true): Promise<{ memoryBlock: string; goal: VedaGoal }> {
     this.goal = goalFromTurn(userText);
+    // Recall is independent of task creation and planning. Never hold up a direct page change.
+    const lookup = recall ? retrieveSimilarChunks({
+      companyId: this.ctx.companyId,
+      userId: this.ctx.userId,
+      query: userText.slice(0, 500),
+      topK: 8,
+    }).catch(() => []) : [];
     await this.run.begin({
       sessionId: this.ctx.sessionId,
       requestId: this.ctx.requestId,
@@ -78,18 +85,6 @@ export class VedaOrchestrator {
     const clientMem = Array.isArray(this.ctx.clientMemory) && this.ctx.clientMemory.length
       ? `\n\nRecent session memory (hints about preferences; what the user says now always wins):\n${this.ctx.clientMemory.map((m) => `• ${m}`).join("\n")}`
       : "";
-    let vectorBlock = "";
-    try {
-      const hits = await retrieveSimilarChunks({
-        companyId: this.ctx.companyId,
-        userId: this.ctx.userId,
-        query: userText.slice(0, 500),
-        topK: 8,
-      });
-      const filtered = filterMemoryHitsForQuery(userText, hits).slice(0, 5);
-      vectorBlock = formatMemoryHitsForPrompt(filtered);
-    } catch { /* non-fatal */ }
-
     const plan = planFromGoal(this.goal);
     await this.run.setPhase("plan", { plan });
     this.writeEvent("plan", {
@@ -106,7 +101,8 @@ export class VedaOrchestrator {
       this.writeEvent("progress", { phase: "execute", message: "Working on it…" });
     }
 
-    return { memoryBlock: `${clientMem}${vectorBlock}`, goal: this.goal };
+    const filtered = filterMemoryHitsForQuery(userText, await lookup).slice(0, 5);
+    return { memoryBlock: clientMem + formatMemoryHitsForPrompt(filtered), goal: this.goal };
   }
 
   async wrapExecuteTool(

@@ -127,7 +127,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return d ? dot / d : 0;
 }
 
-async function gatewayEmbed(text: string): Promise<number[] | null> {
+async function gatewayEmbed(text: string, deadline?: AbortSignal): Promise<number[] | null> {
   const base = gatewayBase();
   if (!base) return null;
   const model = (process.env.VEDA_EMBED_MODEL || "nomic-embed-text").trim();
@@ -163,16 +163,14 @@ async function gatewayEmbed(text: string): Promise<number[] | null> {
     },
   ];
   for (const attempt of tryUrls) {
+    if (deadline?.aborted) break;
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 8_000);
       const res = await fetch(attempt.url, {
         method: "POST",
         headers,
         body: JSON.stringify(attempt.body),
-        signal: ctrl.signal,
+        signal: deadline ?? AbortSignal.timeout(8_000),
       });
-      clearTimeout(timer);
       if (!res.ok) continue;
       const json = await res.json().catch(() => null);
       const emb = attempt.parse(json);
@@ -295,7 +293,8 @@ export async function retrieveSimilarChunks(input: {
   if (query.length < 3) return [];
   try {
     await ensureVedaMemoryTables();
-    const qEmb = await embedText(query);
+    // Optional recall must not hold up an interactive turn for three gateway retries.
+    const remoteQuery = gatewayEmbed(query, AbortSignal.timeout(800)).catch(() => null);
     const recent = await pool.query(
       `SELECT id, content, summary, path, tools, embedding, chunk_kind AS kind
        FROM veda_memory_chunks
@@ -323,6 +322,9 @@ export async function retrieveSimilarChunks(input: {
       seenIds.add(id);
       return true;
     }) };
+    if (!res.rows.length) return [];
+    const localQuery = localEmbed(query);
+    const qEmb = await remoteQuery ?? localQuery;
     const scored: MemoryHit[] = [];
     for (const row of res.rows) {
       let emb = row.embedding;
@@ -332,7 +334,7 @@ export async function retrieveSimilarChunks(input: {
       if (!Array.isArray(emb) || emb.length !== qEmb.length) {
         // Dimension mismatch (gateway vs local) — compare with local re-embed of content as fallback
         const local = localEmbed(String(row.summary || row.content || ""));
-        const score = cosineSimilarity(localEmbed(query), local);
+        const score = cosineSimilarity(localQuery, local);
         if (score >= (input.minScore ?? MIN_SCORE)) {
           scored.push({
             id: Number(row.id),

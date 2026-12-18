@@ -19,7 +19,23 @@ function clickVisibleFormButton(action: VedaFormAction, formRoot?: Element) {
     document.querySelector("form") ||
     document.querySelector("main") ||
     document.body;
-  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).filter((b) => {
+  // HTML associates footer buttons via form="..." even when they are outside the form.
+  // Only include buttons owned by this form, never another page's Save button.
+  const candidates = Array.from(root.querySelectorAll<HTMLButtonElement>("button"));
+  if (action === "save") {
+    const forms = root instanceof HTMLFormElement ? [root] : Array.from(root.querySelectorAll("form"));
+    const footer = root.nextElementSibling;
+    if (!forms.length && root.matches('[data-veda-form="true"]') && footer?.matches('[data-veda-form-footer="true"]')) {
+      candidates.unshift(...Array.from(footer.querySelectorAll<HTMLButtonElement>("button")).filter(b => !b.form));
+    }
+    if (forms.length === 1) {
+      const form = forms[0];
+      for (const el of Array.from(form.elements)) {
+        if (el instanceof HTMLButtonElement && el.form === form && !root.contains(el)) candidates.push(el);
+      }
+    }
+  }
+  const buttons = candidates.filter((b) => {
     if (action !== "save" && b.matches(':disabled, [aria-disabled="true"], [aria-busy="true"]')) return false;
     if (b.closest("[data-veda-panel], [data-veda-ignore]")) return false;
     const rect = b.getBoundingClientRect();
@@ -28,7 +44,8 @@ function clickVisibleFormButton(action: VedaFormAction, formRoot?: Element) {
   let target: HTMLButtonElement | undefined;
   if (action === "save") {
     const label = (b: HTMLButtonElement) => (b.textContent || b.getAttribute("aria-label") || "").trim();
-    target = buttons.find((b) => /^save(?:\s+(?:changes|(?:as\s+)?draft))?$/i.test(label(b)))
+    target = buttons.find(b => b.dataset.vedaPrimarySave === "true")
+      || buttons.find((b) => /^save(?:\s+(?:changes|(?:as\s+)?draft))?$/i.test(label(b)))
       || buttons.find((b) => b.getAttribute("type") === "submit" && !/^(cancel|close|back|discard)\b/i.test(label(b)))
       // "Post Journal Entry", "Post Expense": posting is how accounting pages save.
       || buttons.find((b) => /^(save|submit|create|record|confirm|update|post)\b/i.test(label(b)));

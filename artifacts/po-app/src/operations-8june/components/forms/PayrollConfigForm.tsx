@@ -677,7 +677,12 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
   useVedaFormFill(form);
 
   const isEditMode = Boolean(editData?.id);
-  const [selectedPayrollMonth, setSelectedPayrollMonth] = useState<number | null>(null);
+  // Keep the saved period on edit. Never infer a new pay period for an existing record.
+  const savedMonth = Number(editData?.payrollMonth);
+  const savedYear = Number(editData?.payrollYear);
+  const hasSavedPeriod = isEditMode && Number.isInteger(savedMonth) && savedMonth >= 1 && savedMonth <= 12
+    && Number.isInteger(savedYear) && savedYear > 0;
+  const [selectedPayrollMonth, setSelectedPayrollMonth] = useState<number | null>(hasSavedPeriod ? savedMonth : null);
   const [monthMenuOpen, setMonthMenuOpen] = useState(false);
   const [monthError, setMonthError] = useState("");
   const [earningStore, setEarningStore] = useState<PayheadStore>(() => loadPayheadStore("earning"));
@@ -951,7 +956,7 @@ export default function PayrollConfigForm({ onSuccess, onCancel, editData }: Pay
     form.setValue("overtimeRate", ot > 0 ? ot : undefined, { shouldDirty: true, shouldValidate: true });
   };
 
-  const [selectedPayrollYear, setSelectedPayrollYear] = useState<number>(new Date().getFullYear());
+  const [selectedPayrollYear, setSelectedPayrollYear] = useState<number>(hasSavedPeriod ? savedYear : new Date().getFullYear());
 
   const pendingBulkEmployees = useMemo(() => {
     if (!isAllEmployees || selectedPayrollMonth == null) return [];

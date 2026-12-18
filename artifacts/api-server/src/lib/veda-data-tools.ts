@@ -541,6 +541,10 @@ export async function executeSearchRecords(
     const scopeParts: string[] = [];
     manpowerScopeSql(cfg, txnMode, scopeParts);
     const scope = scopeParts.length ? ` AND ${scopeParts.join(" AND ")}` : "";
+    // Match record numbers before limiting candidates, including on hosts without pg_trgm.
+    const numberMatch = cfg.numberCol
+      ? `LOWER(COALESCE(${cfg.numberCol}::text, '')) = LOWER($2)`
+      : "FALSE";
     // Prefer pg_trgm when available; fall back to in-memory fuzzyRankRecords
     let rows: any[] = [];
     try {
@@ -549,11 +553,11 @@ export async function executeSearchRecords(
          FROM ${cfg.table}
          WHERE company_id = $1${soft}${scope}
            AND (
-             LOWER(COALESCE(${cfg.nameCol}::text, '')) LIKE '%' || LOWER($2) || '%'
+             ${numberMatch} OR LOWER(COALESCE(${cfg.nameCol}::text, '')) LIKE '%' || LOWER($2) || '%'
              OR similarity(LOWER(COALESCE(${cfg.nameCol}::text, '')), LOWER($2)) >= 0.3
            )
          ORDER BY
-           CASE WHEN LOWER(COALESCE(${cfg.nameCol}::text, '')) = LOWER($2) THEN 0
+           CASE WHEN ${numberMatch} THEN -1 WHEN LOWER(COALESCE(${cfg.nameCol}::text, '')) = LOWER($2) THEN 0
                 WHEN LOWER(COALESCE(${cfg.nameCol}::text, '')) LIKE LOWER($2) || '%' THEN 1
                 WHEN LOWER(COALESCE(${cfg.nameCol}::text, '')) LIKE '%' || LOWER($2) || '%' THEN 2
                 ELSE 3 END,
@@ -564,8 +568,8 @@ export async function executeSearchRecords(
       rows = trgm.rows;
     } catch {
       const res = await pool.query(
-        `SELECT * FROM ${cfg.table} WHERE company_id = $1${soft}${scope} ORDER BY id DESC LIMIT 500`,
-        [companyId],
+        `SELECT * FROM ${cfg.table} WHERE company_id = $1${soft}${scope} ORDER BY ${cfg.numberCol ? numberMatch + " DESC, " : ""}id DESC LIMIT 500`,
+        cfg.numberCol ? [companyId, normalizedQuery] : [companyId],
       );
       rows = res.rows;
     }
@@ -588,6 +592,8 @@ export async function executeSearchRecords(
       const mapped = ranked.matches.map((m) => ({
         id: m.row.id,
         entity: ent,
+        viewPath: openPathFor(ent, m.row.id, txnMode, "view"),
+        editPath: openPathFor(ent, m.row.id, txnMode, "edit"),
         name: m.row[cfg.nameCol],
         employeeId: m.row.employee_id ?? undefined,
         number: cfg.numberCol ? m.row[cfg.numberCol] : undefined,
@@ -608,6 +614,7 @@ export async function executeSearchRecords(
   return {
     query: rawQuery,
     normalizedQuery,
+    entity: rawEntity ? targets[0] : allMatches[0]?.entity,
     totalMatches: allMatches.length,
     matches: allMatches.slice(0, 5),
     results,

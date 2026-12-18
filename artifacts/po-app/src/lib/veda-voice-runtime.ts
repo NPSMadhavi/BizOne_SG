@@ -7,6 +7,7 @@ import { getSpeechVoicePrefs, speakingGender } from "@/lib/veda-voice";
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { voiceTimelineMark } from "@/lib/veda-voice-timeline";
 import { standbyRepair } from "@/lib/veda-standby-repair";
+import { matchVoiceControl } from "@/lib/voice-controls";
 import {
   BARGE_HOLD_MAX_MS,
   isSilentReply,
@@ -50,6 +51,7 @@ export function lastHeardSpeechAt(): number {
   return _lastHeardAt;
 }
 let _sessionActive = false; // after wake until stop — commands without wake
+let resetUtterance: (() => void) | undefined;
 let _rec: any = null;
 let _recDesired = false;
 let _restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -188,6 +190,7 @@ function clearTimers() {
 }
 
 function killRec(reason: string) {
+  resetUtterance = undefined;
   const rec = _rec;
   _rec = null;
   if (!rec) return;
@@ -590,13 +593,17 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
     }
     // Long reply: start talking after the first sentence is ready, and prepare the next
     // sentence while the current one plays (was: wait ~2 s for the whole reply's audio).
+    // Switch to installed speech only before playback begins. Later clips must keep
+    // their normal budget because replaying a partially spoken answer duplicates it.
+    const firstClipMs = window.speechSynthesis?.getVoices().some(voice => voice.localService)
+      ? 3000 : 20_000;
     const parts = splitForSpeech(text);
     if (parts.length > 1) {
       const clipAbort = new AbortController();
       const onAbortClips = () => clipAbort.abort();
       signal.addEventListener("abort", onAbortClips, { once: true });
-      const clip = async (part: string): Promise<string> => {
-        const timer = setTimeout(() => clipAbort.abort(), 20_000);
+      const clip = async (part: string, timeoutMs = 20_000): Promise<string> => {
+        const timer = setTimeout(() => clipAbort.abort(), timeoutMs);
         try {
           const res = await fetch(`${BASE}/api/agent/speak`, {
             method: "POST",
@@ -614,7 +621,7 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
         }
       };
       try {
-        let next = clip(parts[0]);
+        let next = clip(parts[0], firstClipMs);
         for (let i = 0; i < parts.length; i++) {
           const src = await next;
           if (i + 1 < parts.length) {
@@ -635,12 +642,11 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
       return true;
     }
     const gwAbort = new AbortController();
-    // Veda speaks with ONE voice (the server voice). Give it time for long replies
-    // rather than switching to a different browser voice.
-    const gwTimer = setTimeout(() => gwAbort.abort(), 20_000);
+    const gwTimer = setTimeout(() => gwAbort.abort(), firstClipMs);
     const onSigAbort = () => gwAbort.abort();
     signal.addEventListener("abort", onSigAbort, { once: true });
     let r: Response;
+    let data: any;
     try {
       r = await fetch(`${BASE}/api/agent/speak`, {
         method: "POST",
@@ -649,11 +655,11 @@ async function speakViaGateway(text: string, signal: AbortSignal, messageId?: st
         body: JSON.stringify({ text, language: prefs.ttsLanguage, voice: prefs.ttsVoice }),
         signal: gwAbort.signal,
       });
+      data = await r.json().catch(() => ({}));
     } finally {
       clearTimeout(gwTimer);
       signal.removeEventListener("abort", onSigAbort);
     }
-    const data = await r.json().catch(() => ({} as any));
     // Silent success or 400/422 non-playable chunk — never fall back to browser
     if ((r.ok && data?.silent) || r.status === 400 || r.status === 422) {
       voiceTimelineMark(r.ok ? "tts_gateway_silent" : "tts_gateway_skip_4xx", {
@@ -990,7 +996,9 @@ function scheduleRestart(delayMs: number) {
 
 function ensureRecognition() {
   if (_micHeld || _bargeListenerActive) return;
-  if (!_recDesired || micBlocked() || _phase === "SPEAKING" || _phase === "THINKING") {
+  // Standby only accepts a wake word. Start capturing it during the echo tail
+  // while still checking any follow-on command against recent speech.
+  if (!_recDesired || _isSpeaking || (_sessionActive && micBlocked()) || _phase === "SPEAKING" || _phase === "THINKING") {
     if (_recDesired && micBlocked()) scheduleRestart(80);
     return;
   }
@@ -1009,11 +1017,17 @@ function ensureRecognition() {
     _rec = rec;
     // No second microphone capture: there is no voice check (anyone's voice is taken).
     let buf = "";
-    let lastFinalAt = 0;
     let pendingWake = "";
     let pendingWakeIndex = -1;
     let activatedWakeIndex = -1;
     let wakeCommandDelivered = false;
+    resetUtterance = () => {
+      if (_silenceTimer) clearTimeout(_silenceTimer);
+      _silenceTimer = null;
+      buf = pendingWake = "";
+      pendingWakeIndex = activatedWakeIndex = -1;
+      wakeCommandDelivered = false;
+    };
 
     const activateWake = (text: string, followOn: string | undefined, resultIndex: number) => {
       if (_silenceTimer) clearTimeout(_silenceTimer);
@@ -1089,7 +1103,8 @@ function ensureRecognition() {
               // Interim revisions often repeat the same word. Keep the first deadline.
               pendingWake = alt;
               pendingWakeIndex = i;
-              _silenceTimer = setTimeout(() => activateWake(pendingWake, undefined, pendingWakeIndex), 90);
+              if (res.isFinal) activateWake(alt, undefined, i);
+              else _silenceTimer = setTimeout(() => activateWake(pendingWake, undefined, pendingWakeIndex), 90);
             }
             break;
           }
@@ -1132,15 +1147,18 @@ function ensureRecognition() {
           } else {
             continue;
           }
-          lastFinalAt = Date.now();
           if (_silenceTimer) clearTimeout(_silenceTimer);
-          // Faster flush for bare wake so "veda" alone feels as snappy as "hey veda"
-          // The browser only marks a result final after its own end-of-speech pause, so a short
-          // extra wait (to join a split sentence) is enough; 500 ms made every turn feel slow.
-          const delay = wakeOnly ? 180 : 250;
+          _silenceTimer = null;
+          // A final stop must not merge with the next wake in the same result batch.
+          if (res.isFinal && matchVoiceControl(text, ["stop"]) === "stop") {
+            buf = "";
+            _callbacks.onUtterance?.(text);
+            continue;
+          }
+          const delay = wakeOnly ? 90 : 120;
           _silenceTimer = setTimeout(() => {
             _silenceTimer = null;
-            if (Date.now() - lastFinalAt >= (wakeOnly ? 120 : 220)) flushUtterance();
+            flushUtterance();
           }, delay);
         }
       }
@@ -1186,6 +1204,12 @@ function ensureRecognition() {
       if (_watchdogTimer) clearTimeout(_watchdogTimer);
       _watchdogTimer = null;
       if (_recDesired && pendingWake) activateWake(pendingWake, undefined, pendingWakeIndex);
+      else if (_recDesired && _sessionActive && buf) {
+        // Finish this recognizer's final words before its replacement takes over the timer.
+        if (_silenceTimer) clearTimeout(_silenceTimer);
+        _silenceTimer = null;
+        flushUtterance();
+      }
       if (_recDesired && _phase !== "SPEAKING" && _phase !== "THINKING") {
         scheduleRestart(20);
       }
@@ -1338,6 +1362,7 @@ export function enterListening(session = true) {
 }
 
 export function endSessionToIdle() {
+  resetUtterance?.();
   _sessionActive = false;
   _recDesired = true;
   // Back on standby: any "talk over her" listener of the finished turn is over too.

@@ -222,7 +222,7 @@ export const AGENT_TOOLS = [
             enum: [
               "employees", "payroll", "customers", "vendors", "sales_persons", "address_book",
               "invoices", "quotations", "sales_orders", "purchase_orders", "delivery_orders", "stock_items",
-              "assets", "employers",
+              "assets", "licenses", "employers",
             ],
           },
           id: { type: "integer", description: "Numeric record id from search/getRecord/focusRecord." },
@@ -772,7 +772,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "openDirectoryForm",
-      description: "Open the New/Edit Customer or Vendor dialog. Prefer navigateTo /customers?vedaNew=1 or /vendors?vedaNew=1 first. For employees use navigateTo /employees/new.",
+      description: "For customer or vendor edits and renames, resolve one record ID first. Ask which record if names match multiple records. Use mode=edit with that ID from any page. Wait for the correct edit form before filling changed fields and saving. Only use /customers?vedaNew=1 or /vendors?vedaNew=1 for creation.",
       parameters: {
         type: "object",
         properties: {
@@ -877,7 +877,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "updateCustomer",
-      description: "Update an existing customer by id.",
+      description: "Directly update a uniquely identified customer by ID without opening the page. Ask which customer if ambiguous. For visible edits use openDirectoryForm in edit mode instead. Never submit both ways.",
       parameters: {
         type: "object",
         properties: {
@@ -916,7 +916,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "updateVendor",
-      description: "Update an existing vendor by id.",
+      description: "Directly update a uniquely identified vendor by ID without opening the page. Ask which vendor if ambiguous. For visible edits use openDirectoryForm in edit mode instead. Never submit both ways.",
       parameters: {
         type: "object",
         properties: {

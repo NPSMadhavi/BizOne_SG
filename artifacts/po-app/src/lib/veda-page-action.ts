@@ -277,7 +277,8 @@ export async function confirmStagedImport(): Promise<PageActionResult> {
   };
 }
 
-export async function runPageAction(action: PageActionKind, format?: PageActionFormat, source?: PageActionSource, label?: string): Promise<PageActionResult> {
+export async function runPageAction(action: PageActionKind, format?: PageActionFormat, source?: PageActionSource, label?: string, signal?: AbortSignal): Promise<PageActionResult> {
+  signal?.throwIfAborted();
   // Rows already staged in an open import window: "import" / "click import" means add them.
   if (action === "confirm_import" || (action === "import" && source !== "sample" && stagedImportButton())) {
     // Nothing staged and no window open: "click import" means the page's own Import button.
@@ -302,6 +303,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
   let among = { index: -1, choices: [] as string[] };
   let i = -1;
   for (let waited = 0; ; waited += 250) {
+    signal?.throwIfAborted();
     controls = pageControls();
     among = format ? { index: -1, choices: [] as string[] } : pickAmongActions(action, controls.map((c) => c.label), label);
     i = among.choices.length ? -1 : among.index >= 0 ? among.index : choosePageControl(action, format, controls.map((c) => c.label));
@@ -347,6 +349,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
         const options = pageControls().filter(c => c.el.closest('[role="menu"]') && ACTION_WORDS.print.test(c.label) && !NEVER.test(c.label));
         const requested = options.filter(c => bulk ? BULK_PRINT.test(c.label) : label && c.label.toLowerCase() === label.toLowerCase());
         if (requested.length !== 1) return { ok: false, action, clicked, choices: options.map(c => c.label), note: "Print menu opened. Ask which print option to use. Nothing printed." };
+        signal?.throwIfAborted();
         press(requested[0].el);
         clicked.push(requested[0].label);
         await wait(300);
@@ -363,6 +366,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
         const want = format || (chooseFormatItem("excel", labels) >= 0 ? "excel" : undefined);
         const j = want ? chooseFormatItem(want, labels) : -1;
         if (j >= 0) {
+          signal?.throwIfAborted();
           press(after[j].el);
           clicked.push(after[j].label);
         } else if (format) {
@@ -376,6 +380,7 @@ export async function runPageAction(action: PageActionKind, format?: PageActionF
     }
     // Wait for the file (or the file window, for an import) like a person watches the download bar.
     for (let waited = 0; waited < DOWNLOAD_WAIT_MS; waited += 200) {
+      signal?.throwIfAborted();
       const now = stopWatch.peek();
       if (action === "export" ? downloadStarted(now) : action === "import" ? now.fileWindows > 0 || openDialogs().some(d => !existingDialogs.has(d)) : true) break;
       await wait(200);

@@ -262,6 +262,7 @@ function applyFields(form: UseFormReturn<any>, fields: Record<string, unknown>) 
   for (const k of Object.keys(currentValues)) knownByNorm.set(normalizeFieldKey(k), k);
   const unmatched: Record<string, unknown> = {};
   const blocked = protectedFieldKeys();
+  const controls = getVisibleFormInputs(getActiveFormRoot());
 
   Object.entries(normalized).forEach(([key, value]) => {
     if (key === "items" || key === "item" || key === "lineItem" || key === "lineItems") return;
@@ -272,7 +273,7 @@ function applyFields(form: UseFormReturn<any>, fields: Record<string, unknown>) 
       if (!isLineItemKey) unmatched[key] = value;
       return;
     }
-    const control = findControlForKey(target, getVisibleFormInputs(getActiveFormRoot()));
+    const control = findControlForKey(target, controls);
     if (control && scoreControlForKey(target, control) >= 90
       && (controlKind(control) === "listbox" || controlKind(control) === "native-select")) {
       // Resolve spoken option labels through the control so the form receives the stored value.
@@ -682,6 +683,8 @@ function isTrulyReadOnly(el: HTMLElement): boolean {
 
 /** <Input name="x"> is rendered as name="nf_x_<stamp>_<n>" (autofill block); recover "x". */
 function realFieldName(el: HTMLElement): string {
+  const field = el.getAttribute("data-form-field");
+  if (field) return field;
   const raw = el.getAttribute("name") || "";
   const m = raw.match(/^nf_(.+)_[a-z0-9]+_\d+$/);
   if (!m) return raw;
@@ -1109,6 +1112,7 @@ let lastControlProblem: Omit<FillProblem, "field"> | null = null;
 /** Open a Radix Select / cmdk combobox and click the matching option, like a person. */
 async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<boolean> {
   lastControlProblem = null;
+  const generation = fillGeneration;
   const current = normalizeFieldKey(listboxDisplayValue(trigger));
   if (current && current === normalizeFieldKey(value)) return true;
 
@@ -1164,7 +1168,7 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
     const box = scrollBoxOf(popup);
     if (box) {
       let steps = 0;
-      for (; steps < 40 && !option; steps++) {
+      for (; steps < 40 && generation === fillGeneration && !option; steps++) {
         const before = box.scrollTop;
         box.scrollTop = before + Math.max(box.clientHeight * 0.8, 120);
         box.dispatchEvent(new Event("scroll", { bubbles: true }));
@@ -1188,10 +1192,12 @@ async function chooseFromListbox(trigger: HTMLElement, value: string): Promise<b
   }
 
   // d. Choose it, then check the picker now shows it.
+  if (generation !== fillGeneration) return false;
   const chosenText = optionText(option);
   try { option.scrollIntoView({ block: "nearest" }); } catch { /* ignore */ }
   option.click();
   if (!(await waitFor(() => !isOpen(), 300))) {
+    if (generation !== fillGeneration) return false;
     try { option.focus({ preventScroll: true }); } catch { /* ignore */ }
     pressKey(option, "Enter");
     await waitFor(() => !isOpen(), 300);
@@ -1348,11 +1354,13 @@ export function recentFillProblems(sinceMs: number): FillProblem[] {
   return fillProblemsSince(sinceMs);
 }
 
-async function fillVisibleDomFormNow(fields: Record<string, unknown>): Promise<DomFillReport> {
+let fillGeneration = 0;
+async function fillVisibleDomFormNow(fields: Record<string, unknown>, generation: number): Promise<DomFillReport> {
   const report: DomFillReport = { filled: [], missed: [] };
   if (typeof document === "undefined" || !fields || typeof fields !== "object") return report;
   const used = new Set<HTMLElement>();
   for (const [rawKey, given] of Object.entries(routeForScreen(fields))) {
+    if (generation !== fillGeneration) break;
     // {value: "x"} is the value x; any other object cannot go in a field: say so, never skip silently.
     const rawVal = given && typeof given === "object" && !Array.isArray(given) && "value" in (given as object)
       ? (given as { value: unknown }).value
@@ -1408,14 +1416,15 @@ export async function waitForVedaFormFill(): Promise<void> {
 /** Human-like fill of the visible form. Serialized so two dropdowns never open at once. */
 function fillVisibleDomForm(fields: Record<string, unknown>, retryMissed = false): Promise<DomFillReport> {
   const location = window.location.href;
+  const generation = fillGeneration;
   const run = _domFillChain
     .catch(() => undefined)
     .then(async () => {
-      const report = await fillVisibleDomFormNow(fields);
+      const report = await fillVisibleDomFormNow(fields, generation);
       if (!retryMissed || !report.missed.length) return report;
       await sleep(180);
       if (location !== window.location.href) return report;
-      const retry = await fillVisibleDomFormNow(Object.fromEntries(report.missed.map((key) => [key, fields[key]])));
+      const retry = await fillVisibleDomFormNow(Object.fromEntries(report.missed.map((key) => [key, fields[key]])), generation);
       return { filled: [...report.filled, ...retry.filled], missed: retry.missed, problems: retry.problems };
     })
     .then((report) => {
@@ -1483,5 +1492,6 @@ export function queueVedaFormFill(fields: Record<string, unknown>) {
 export const dispatchVedaFormFill = queueVedaFormFill;
 
 export function clearVedaFormFillQueue() {
+  fillGeneration++;
   (window as any)[PENDING_KEY] = null;
 }

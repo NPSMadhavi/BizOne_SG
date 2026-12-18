@@ -3,7 +3,7 @@
  * even while the assistant is talking or the server is slow. Everything else goes to the model.
  *
  *   stop       end the voice conversation ("bye", "that's all")
- *   pause      stop talking and listen ("stop", "wait", "be quiet")
+ *   pause      stop talking and listen ("wait", "be quiet")
  *   shutdown   turn the assistant off ("shut down", "stop listening")
  *   closePanel hide the chat panel ("close the panel")
  *   interrupt  words that cut in while she is speaking ("hold on", "excuse me", her name)
@@ -23,11 +23,11 @@ export const DEFAULT_VOICE_CONTROLS: Record<VoiceControl, string[]> = {
     "turn yourself off", "go silent", "shutdown and go silent", "shut down and go silent", "stop listening",
   ],
   stop: [
-    "bye", "bye bye", "goodbye", "good bye", "exit", "that's all", "thats all",
+    "stop", "stop veda", "stop it", "bye", "bye bye", "goodbye", "good bye", "exit", "that's all", "thats all",
     "end conversation", "end the conversation", "end chat", "end the chat",
   ],
   pause: [
-    "stop", "stop veda", "stop it", "stop talking", "stop speaking",
+    "stop talking", "stop speaking",
     "wait", "hold on", "pause", "quiet", "be quiet", "shut up",
   ],
   closePanel: [

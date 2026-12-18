@@ -57,7 +57,7 @@ export function FormPageShell({
       </div>
 
       {footer ? (
-        <div className="flex w-full items-center justify-end gap-3 [&>div]:min-w-full [&>div]:w-full">{footer}</div>
+        <div data-veda-form-footer="true" className="flex w-full items-center justify-end gap-3 [&>div]:min-w-full [&>div]:w-full">{footer}</div>
       ) : null}
     </div>
   );

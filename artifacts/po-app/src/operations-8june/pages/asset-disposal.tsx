@@ -342,7 +342,7 @@ export default function AssetDisposalPage() {
   });
 
   return (
-    <div className="space-y-5 animate-in fade-in duration-300 pb-16">
+    <div data-veda-form={isEditMode ? "true" : undefined} className="space-y-5 animate-in fade-in duration-300 pb-16">
       {/* Page header */}
       <div className="flex flex-wrap items-center justify-between gap-4 py-1">
         <h1 className="text-[32px] font-bold leading-tight tracking-tight text-[#1E3A8A]">

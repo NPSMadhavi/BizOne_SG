@@ -137,6 +137,7 @@ import { executeVedaRecordAction, queueVedaRecordAction, type VedaRecordMode } f
 import { queueVedaFormAction, dispatchVedaFormAction } from "@/hooks/useVedaFormActions";
 import {
   clickControl,
+  scanControls,
   findOpenDialogRoot as findTopMostOpenDialog,
   setPendingDestructiveControl,
 } from "@/lib/veda-ui";
@@ -187,6 +188,10 @@ interface Message {
   navigated?: { path: string; label: string };
   showTarget?: ShowTarget;
   recordMatches?: Array<{
+    entity?: string;
+    viewPath?: string;
+    editPath?: string;
+    number?: string;
     id: number;
     name: string;
     employeeId?: string;
@@ -1730,6 +1735,7 @@ function listenForBargeIn(
         lastWordsAt = Date.now();
         clearTimeout(settle);
         // Stop/pause act at once; anything else waits for the user's own pause.
+        if (final && isStopCommand(words)) { finish(); return; }
         settle = setTimeout(finish, isPauseCommand(words) || isStopCommand(words) ? 150 : adaptiveEndpointMs(words));
       };
       rec.onerror = (event: { error?: string }) => {
@@ -1769,15 +1775,17 @@ async function interpretBargeIn(heard: string): Promise<{ interrupted: true; sto
     window.dispatchEvent(new Event("veda:shutdown"));
     return { interrupted: true, stop: true };
   }
-  // Like Google: "stop / wait / no / quiet" while she talks = stop talking and keep listening.
-  // Only a clear goodbye ends the conversation.
+  if (isStopCommand(heard)) {
+    clearVedaFormFillQueue();
+    return { interrupted: true, stop: true };
+  }
   // Leading assistant name (whatever the company calls her) is not part of the command.
   const lead = matchAssistantWake(heard);
   const bare = (lead.hit ? (lead.followOn || "") : heard).trim();
   const isEnd = /^(?:stop\s+listening|go\s+to\s+sleep|good\s*bye|bye(?:\s+bye)?|that'?s\s+(?:all|it)|end\s+(?:the\s+)?(?:conversation|chat)|exit)[.!]?$/i.test(bare);
   const isHush = /^(?:stop(?:\s+(?:it|talking|speaking|please|now))?|ok(?:ay)?\s+stop|wait|hold\s+on|hang\s+on|one\s+(?:sec|second|moment)|quiet|be\s+quiet|shut\s+up|enough|no(?:[,\s]+no)*|cancel|never\s*mind|pause|excuse\s+me|sorry)[.!]?$/i.test(bare);
   if (isEnd) return { interrupted: true, stop: true };
-  if (isHush || !bare) {
+  if (isPauseCommand(heard) || isHush || !bare) {
     voiceTimelineMark("user_interrupt", { via: "voice_hush", text: heard.slice(0, 40) });
     return { interrupted: true };
   }
@@ -1851,17 +1859,7 @@ const SCREEN_CHANGING_EVENTS = new Set([
 /** Labels of the enabled buttons in the open dialog, else the page (not the Veda panel). */
 function visibleButtonLabels(): string[] {
   if (typeof document === "undefined") return [];
-  const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'));
-  const root = dialogs[dialogs.length - 1] || document.querySelector("main") || document.body;
-  const seen = new Set<string>();
-  for (const b of Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], a[role="tab"], [role="tab"]'))) {
-    if ((b as HTMLButtonElement).disabled || b.closest("[data-veda-panel]")) continue;
-    if (!b.offsetParent && b.getClientRects().length === 0) continue;
-    const label = (b.getAttribute("aria-label") || b.innerText || "").replace(/\s+/g, " ").trim();
-    if (label && label.length <= 40) seen.add(label);
-    if (seen.size >= 30) break;
-  }
-  return [...seen];
+  return [...new Set(scanControls().map(c => c.name).filter(name => name.length <= 60))].slice(0, 60);
 }
 
 /**
@@ -1951,7 +1949,7 @@ function reportScreenAfter(eventType: string, action?: string) {
     });
   };
   void filling.then(() => saveCheckP).then(async (saveCheck) => {
-    const screen = await settledScreen(maxMs);
+    const screen = await settledScreen(maxMs, eventType === "fill_form" ? 120 : 250);
     send(screen, saveCheck);
     // Still loading at the limit: report again once it has finished, so the server's second look
     // (getScreenState) reads the numbers instead of the empty cards.
@@ -2161,7 +2159,7 @@ async function streamChat(
         }
         if (ev.type === "page_action" && ev.action) {
           // The page's own Export / Import / Print button; the server waits for what really happened.
-          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined, ev.source === "sample" ? "sample" : undefined, ev.label ? String(ev.label) : undefined)
+          void runPageAction(ev.action as PageActionKind, (ev.format || undefined) as PageActionFormat | undefined, ev.source === "sample" ? "sample" : undefined, ev.label ? String(ev.label) : undefined, signal)
             .then((r) => postVedaUiAck({ action: "page_action", ok: r.ok, detail: r, at: Date.now() }))
             .catch(() => postVedaUiAck({ action: "page_action", ok: false, detail: { clicked: [], note: "The page action failed in the browser." }, at: Date.now() }));
         }
@@ -3393,12 +3391,7 @@ export function AgentPanel() {
         });
         const greetResult = await speakWakeGreeting(greetingText, ctrl.signal);
         if (ctrl.signal.aborted || !convActiveRef.current) return;
-        if (greetResult.stop) {
-          setConvState("speaking");
-          setConvText(""); // half-duplex: never put spoken text under the mic
-          await speak("Okay, stopped.");
-          return;
-        }
+        if (greetResult.stop) return;
         if (greetResult.interrupted && greetResult.answer) {
           pendingFirst = greetResult.answer.trim();
         }
@@ -3415,7 +3408,7 @@ export function AgentPanel() {
       }
 
       // Every reply in voice mode can be interrupted, like a person: what the user says over Veda
-      // becomes the next command; "stop / wait" just stops her talking; "goodbye" ends the conversation.
+      // becomes the next command; "wait" pauses speech, while "stop" ends the conversation.
       let endAfterSpeech = false;
       const speakInterruptible = async (msg: string): Promise<void> => {
         const r = await speakAndMaybeCapture(msg, { signal: ctrl.signal, captureAnswer: true });
@@ -3431,10 +3424,7 @@ export function AgentPanel() {
       let heldFragment = "";
 
       while (convActiveRef.current) {
-        if (endAfterSpeech) {
-          await speak("Okay, stopped.");
-          break;
-        }
+        if (endAfterSpeech) break;
         let command = "";
         let fromBargeIn = false;
         const guidedNow = isGuidedCreatePath(resolveAgentPath());
@@ -3476,7 +3466,7 @@ export function AgentPanel() {
             try { formOpenNow = describeScreen().formOpen; } catch { /* no screen */ }
             const idle = idleCheckIn({ lastAssistant: lastReply, formOpen: formOpenNow, quietRounds });
             voiceTimelineMark("idle_decision", { idle, quietRounds, formOpen: formOpenNow });
-            if (idle === "keep_listening") {
+            if (idle === "keep_listening" || (handsFree && getAssistantIdentity().continuousListening)) {
               quietRounds++;
               continue;
             }
@@ -3495,6 +3485,14 @@ export function AgentPanel() {
           window.dispatchEvent(new Event("veda:shutdown"));
           break;
         }
+        if (isStopCommand(command)) {
+          logVoiceControl("stop", command);
+          cancelSpeech();
+          killSpeechMic();
+          setConvText("");
+          break;
+        }
+
         if (isPauseCommand(command)) {
           logVoiceControl("pause", command);
           cancelSpeech();
@@ -3574,16 +3572,6 @@ export function AgentPanel() {
           continue;
         }
 
-        if (isStopCommand(command)) {
-          logVoiceControl("stop", command);
-          cancelSpeech();
-          killSpeechMic();
-          setConvState("speaking");
-          setConvText(""); // half-duplex: never put spoken text under the mic
-          await speak("Okay, stopped.");
-          break;
-        }
-
         if (matchClosePanelCommand(command)) {
           logVoiceControl("closePanel", command);
           logNavTrace({ transcript: command, tool: "closePanel", closedWhat: "veda_panel", dirty: false });
@@ -3608,12 +3596,13 @@ export function AgentPanel() {
           setMessages(p => [...p, { id: "recover-" + Date.now(), role: "assistant", content: note, complete: true }]);
           await speak(note, ctrl.signal);
         } finally {
-          inFlightRef.current = false;
+          if (loopGen === loopGenRef.current) inFlightRef.current = false;
         }
+        if (ctrl.signal.aborted || loopGen !== loopGenRef.current) break;
         // The user talked over her answer: "stop" ends, anything else is the next command.
         const barge = panelInterrupt.current;
         panelInterrupt.current = "";
-        if (barge === "stop") break;
+        if (barge === "stop" || isStopCommand(barge || "")) break;
         if (barge) pendingFirst = barge;
       }
 
@@ -3625,11 +3614,9 @@ export function AgentPanel() {
         ambientAbortRef.current = null;
         guidedFormPathRef.current = null;
         cancelSpeech();
-        if (!shutdownRef.current) {
+        if (!shutdownRef.current && handsFree && getAssistantIdentity().continuousListening) {
           endSessionToIdle();
-          startVoiceRuntime({ session: false });
         }
-        await new Promise(r => setTimeout(r, 200));
         if (loopGen === loopGenRef.current && !convActiveRef.current) {
           setConvState("idle");
           setConvText("");
@@ -3638,7 +3625,7 @@ export function AgentPanel() {
         voiceTimelineMark("ambient_old_loop_ended", { loopGen, current: loopGenRef.current });
       }
     }
-  }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance, waitForCommandOrIdle]);
+  }, [navigate, memory, resolveAgentPath, dispatchFill, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, waitForRuntimeUtterance, waitForCommandOrIdle, handsFree]);
 
   const activateVedaImmediately = useCallback((followOn?: string, acknowledgedByRuntime = false) => {
     if (shutdownRef.current) return;
@@ -3675,17 +3662,28 @@ export function AgentPanel() {
   activateVedaRef.current = activateVedaImmediately;
 
   const stopConversation = useCallback(() => {
+    ++loopGenRef.current;
     convActiveRef.current = false;
+    inFlightRef.current = false;
+    voiceCmdQueueRef.current = [];
+    panelInterrupt.current = "";
+    setThinking(false);
+    _responseGen.invalidate();
+    abortRef.current?.abort();
+    clearVedaFormFillQueue();
     // Also end mic-button listening mode (otherwise the text box stays locked).
     panelListenAbortRef.current?.abort();
     setPanelListening(false);
     ambientAbortRef.current?.abort();
-    cancelSpeech();
-    endSessionToIdle();
-    startVoiceRuntime({ session: false });
+    stopAllSentenceSpeakers();
+    cancelSpeech({ abortStt: true });
+    isSpeakingRef.current = false;
+    _isSpeakingTts = false;
+    if (!shutdownRef.current && handsFree && getAssistantIdentity().continuousListening) endSessionToIdle();
+    else stopVoiceRuntime();
     setConvState("idle");
     setConvText("");
-  }, []);
+  }, [handsFree]);
 
   const shutdownAssistant = useCallback(() => {
     shutdownRef.current = true;
@@ -3835,6 +3833,11 @@ export function AgentPanel() {
         run();
       },
       onUtterance: (text) => {
+        if (isStopCommand(text)) {
+          logVoiceControl("stop", text);
+          stopConversation();
+          return;
+        }
         const run = () => {
           if (convActiveRef.current) enqueueRuntimeUtterance(text);
           else activateVedaImmediately(text);
@@ -3856,7 +3859,7 @@ export function AgentPanel() {
       setTtsDegradedHandler(null);
       detachVis();
     };
-  }, [activateVedaImmediately, enqueueRuntimeUtterance]);
+  }, [activateVedaImmediately, enqueueRuntimeUtterance, stopConversation]);
 
   useEffect(() => {
     const listeningOn = handsFree && wakeSupported && getAssistantIdentity().continuousListening;
@@ -4118,7 +4121,7 @@ export function AgentPanel() {
   }, [navigate, resolveAgentPath]);
 
   const handleRecordEvent = useCallback((
-    ev: { type: string; entity?: string; matches?: any[]; record?: any; id?: number; mode?: VedaRecordMode; name?: string },
+    ev: { type: string; path?: string; entity?: string; matches?: any[]; record?: any; id?: number; mode?: VedaRecordMode; name?: string },
     targetMsgId?: string,
   ) => {
     if (ev.type === "record_results" && Array.isArray(ev.matches)) {
@@ -4147,12 +4150,12 @@ export function AgentPanel() {
       if (serverPath) {
         // Already on that page (e.g. the Employees list): navigating to the same URL doesn't
         // remount it, so a queued action would never run. Run it on the live page instead.
-        if ((entity === "employees" || entity === "customers" || entity === "vendors" || entity === "employers")
+        if ((entity === "employees" || entity === "customers" || entity === "vendors" || entity === "employers" || entity === "sales_persons" || entity === "address_book")
           && window.location.pathname === serverPath
           && executeVedaRecordAction({ entity, id: ev.id, mode, name: ev.name })) {
           return;
         }
-        if (entity === "customers" || entity === "vendors" || entity === "sales_persons" || entity === "address_book" || entity === "employees" || entity === "employers") {
+        if (entity === "customers" || entity === "vendors" || entity === "sales_persons" || entity === "address_book" || (entity === "employees" && mode !== "edit") || entity === "employers") {
           queueVedaRecordAction({ entity, id: ev.id, mode, name: ev.name });
         }
         navigate(serverPath);
@@ -4249,6 +4252,11 @@ export function AgentPanel() {
       shutdownAssistant();
       return;
     }
+    if (isStopCommand(answerText)) {
+      setInput("");
+      stopConversation();
+      return;
+    }
     if (isPauseCommand(answerText)) {
       logVoiceControl("pause", answerText);
       setInput("");
@@ -4291,6 +4299,10 @@ export function AgentPanel() {
       fromVoice ? (command) => {
         isSpeakingRef.current = false;
         _isSpeakingTts = false;
+        if (isStopCommand(command || "")) {
+          stopConversation();
+          return;
+        }
         panelInterrupt.current = command === "stop" ? "stop" : command;
         if (command && command !== "stop") setConvText(command);
         // Stop TTS immediately. Invalidating the generation rejects stale audio/text.
@@ -4304,15 +4316,19 @@ export function AgentPanel() {
         // Typed question, spoken answer: the user talked over Veda mid-answer.
         // Stop her and carry on as a voice conversation with what they said.
         voiceTimelineMark("typed_reply_interrupted", { command: command.slice(0, 60) });
+        if (isStopCommand(command)) {
+          stopConversation();
+          return;
+        }
         isSpeakingRef.current = false;
         _isSpeakingTts = false;
         speaker?.stop();
         cancelSpeech({ bargeIn: true });
         _responseGen.invalidate();
         try { abortRef.current?.abort(); } catch { /* ignore */ }
-        if (command && command !== "stop" && !isWakeOnlyUtterance(command.trim())) {
+        if (command && !isWakeOnlyUtterance(command.trim())) {
           window.setTimeout(() => activateVedaRef.current(command), 60);
-        } else if (command !== "stop") {
+        } else {
           // "Veda" / "wait" — stop talking and listen.
           window.setTimeout(() => activateVedaRef.current(), 60);
         }
@@ -4499,7 +4515,7 @@ export function AgentPanel() {
       });
       if (settled) setConvState(settled);
     }
-  }, [thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
+  }, [stopConversation, thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
   runTurnRef.current = runTurn;
 
   const send = useCallback(async (text: string, fromVoice = false) => {
@@ -4582,7 +4598,7 @@ export function AgentPanel() {
           continue;
         }
         if ((interrupted && trimmed === "stop") || isStopCommand(trimmed)) {
-          await speak("Voice mode stopped.");
+          cancelSpeech();
           break;
         }
         if (interrupted) {
@@ -4896,14 +4912,14 @@ export function AgentPanel() {
                       <div className="flex items-center gap-1.5 pt-1">
                         <button
                           type="button"
-                          onClick={() => handleRecordEvent({ type: "open_record", entity: msg.recordEntity || "employees", id: msg.recordMatches![0].id, mode: "view", name: msg.recordMatches![0].name })}
+                          onClick={() => handleRecordEvent({ type: "open_record", entity: msg.recordMatches![0].entity || msg.recordEntity || "employees", path: msg.recordMatches![0].viewPath, id: msg.recordMatches![0].id, mode: "view", name: msg.recordMatches![0].name })}
                           className="px-2 py-0.5 rounded bg-primary text-primary-foreground text-[11px] hover:opacity-90"
                         >
                           Open details
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleRecordEvent({ type: "open_record", entity: msg.recordEntity || "employees", id: msg.recordMatches![0].id, mode: "edit", name: msg.recordMatches![0].name })}
+                          onClick={() => handleRecordEvent({ type: "open_record", entity: msg.recordMatches![0].entity || msg.recordEntity || "employees", path: msg.recordMatches![0].editPath, id: msg.recordMatches![0].id, mode: "edit", name: msg.recordMatches![0].name })}
                           className="px-2 py-0.5 rounded border border-border text-[11px] hover:bg-muted"
                         >
                           Edit
@@ -4919,15 +4935,15 @@ export function AgentPanel() {
                           key={row.id}
                           type="button"
                           onClick={() => {
-                            const ent = msg.recordEntity || "employees";
+                            const ent = row.entity || msg.recordEntity || "employees";
                             focusRecordRef.current = { entity: ent, id: row.id, name: row.name };
                             lastCandidatesRef.current.rows = [];
-                            handleRecordEvent({ type: "open_record", entity: ent, id: row.id, mode: "view", name: row.name });
+                            handleRecordEvent({ type: "open_record", entity: ent, path: row.viewPath, id: row.id, mode: "view", name: row.name });
                           }}
                           className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-muted/70 flex items-center justify-between gap-2 transition-colors"
                         >
                           <div className="min-w-0">
-                            <span className="font-medium text-foreground">{idx + 1}. {row.name}</span>
+                            <span className="font-medium text-foreground">{idx + 1}. {row.name}{row.number ? " (" + row.number + ")" : ""}</span>
                             {(row.department || row.designation) && (
                               <span className="text-muted-foreground ml-1.5">
                                 ({[row.department, row.designation].filter(Boolean).join(" · ")})

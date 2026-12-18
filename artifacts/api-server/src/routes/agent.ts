@@ -114,7 +114,7 @@ import { asksConfirmation, confirmedQuestion, coveredByYes, doItNowMessage, isNe
 import { declineAndSaveMessage, declinesOfferAndSaves, falseFieldClaims, fieldTruthMessage } from "../lib/veda-form-truth.js";
 import { BULK_FILL_TOOL, BULK_STEP_NO_QUESTIONS, BULK_STEP_TOOLS, bulkFillState, bulkFillStepMessage, bulkFillSummary, bulkFillTargets, dropAnythingElse, pageName, saveBulkFillState, unfinishedBulkFillLine } from "../lib/veda-bulk-fill.js";
 import { batchStillPending, finishBatchMessage, itemsLeft, pendingBatchFromQuestion, type BatchCall, type PendingBatch } from "../lib/veda-pending-batch.js";
-import { bareNavigationTarget, navigateNowMessage, navigationTurnMessage, pageLabelForPath } from "../lib/veda-instant-command.js";
+import { directPage, bareNavigationTarget, navigateNowMessage, navigationTurnMessage, pageLabelForPath } from "../lib/veda-instant-command.js";
 import { isEmailAddress, normalizeEmailAddress } from "../lib/veda-email-address.js";
 import {
   syncFormSessionFromClient,
@@ -859,10 +859,20 @@ async function executeTool(
       return await executeGetRecord(String(args.entity || ""), args.idOrName ?? "", companyId, auth, Boolean(args.includeSensitive));
     }
 
+    case "openDirectoryForm":
     case "openRecord": {
-      const rawEntity = String(args.entity || "employees").trim();
+      const directory = name === "openDirectoryForm";
+      if (directory) {
+        if (args.type !== "customer" && args.type !== "vendor") return { error: "Choose a customer or vendor." };
+        if (args.mode === "new" || (!args.mode && args.id == null)) {
+          if (args.id != null) return { error: "Use edit mode with an existing record ID." };
+          return { _openDirectoryForm: true, type: args.type, mode: "new", id: null, reason: args.reason || "" };
+        }
+        if (args.mode && args.mode !== "edit") return { error: "Choose new or edit mode." };
+      }
+      const rawEntity = directory ? `${args.type}s` : String(args.entity || "employees").trim();
       const id = Number(args.id);
-      const mode = String(args.mode || "view");
+      const mode = directory ? "edit" : String(args.mode || "view");
       if (!Number.isInteger(id) || id <= 0) return { error: "Valid numeric record id is required." };
       const { txnMode } = await loadCompanyTxnMode(companyId);
       const access = canAccessEntity(auth, rawEntity, txnMode);
@@ -1267,6 +1277,8 @@ async function executeTool(
       let navPath = String(args.path || "").trim();
       if (!navPath.startsWith("/")) navPath = `/${navPath}`;
       const aliasMap: Record<string, string> = {
+        "/sales-quotations": "/quotations",
+        "/sales_quotations": "/quotations",
         "/warehouses": "/inventory/warehouses",
         "/warehouse": "/inventory/warehouses",
         "/stock-transfer": "/inventory/stock-transfer",
@@ -1417,16 +1429,6 @@ async function executeTool(
         }
       }
       return { _navigate: true, key: requestedKey || null, path: navPath, txnMode, prefill: args.prefill || null, reason: args.reason || "" };
-    }
-
-    case "openDirectoryForm": {
-      return {
-        _openDirectoryForm: true,
-        type: args.type,
-        mode: args.mode || "new",
-        id: args.id ?? null,
-        reason: args.reason || "",
-      };
     }
 
     case "searchEmployees": {
@@ -2537,7 +2539,10 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   if (!companyId) { res.status(400).json({ error: "No company selected." }); return; }
 
   const userId = req.session.userId!;
-  const auth = await loadAgentAuthContext(req, companyId);
+  const [auth, companyAssistant] = await Promise.all([
+    loadAgentAuthContext(req, companyId),
+    getCompanyAssistant(companyId).catch(() => null),
+  ]);
   const allowedTools = filterTools(AGENT_TOOLS, auth);
   const viewer = {...auth, isAdmin:!!req.session.isAdmin};
 
@@ -2580,11 +2585,9 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     if (show && !screenMoved) res.write(`data: ${JSON.stringify({type:"show", ...show})}\n\n`);
   };
   // The company's own assistant name (Settings → AI Assistant). Loaded once, before any fast path.
-  let assistantConfig: Pick<AssistantConfig, "agentName" | "aliases"> = { agentName: "Veda", aliases: [] };
-  try {
-    const cfg = await getCompanyAssistant(companyId);
-    assistantConfig = { agentName: cfg.agentName || "Veda", aliases: cfg.aliases || [] };
-  } catch { /* keep the default name */ }
+  const assistantConfig: Pick<AssistantConfig, "agentName" | "aliases"> = {
+    agentName: companyAssistant?.agentName || "Veda", aliases: companyAssistant?.aliases || [],
+  };
   const assistantName = assistantConfig.agentName;
   // What the user typed/said, kept as-is for memory and the model.
   const rawQuestion = String([...messages].reverse().find(m=>m?.role==="user")?.content || "");
@@ -2645,11 +2648,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     return;
   }
   const brainOn = vedaBrainEnabled();
-  // The record the conversation is about: the panel's hint, re-read with company + access checks.
-  const verifiedFocusRaw = await resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null);
-  // Dropped once the user has moved on (Dashboard open, "read it again"): "it" is then the page, not her.
-  const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw)
-    && focusStillCurrent(verifiedFocusRaw, String(currentPath || ""), String(question || "")) ? verifiedFocusRaw : null;
   const safeArgs = (tc: GatewayToolCall) => {
     try { return JSON.parse(tc.function.arguments || "{}"); } catch { return {}; }
   };
@@ -2682,7 +2680,25 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
     auth,
     clientMemory: Array.isArray(memory) ? memory.map(String) : [],
   }, AGENT_TOOLS as any);
-  const { memoryBlock } = await orch.begin(question);
+  const page = navTarget && !formContext?.isDirty && !formSnapshot?.isDirty &&
+    !screenContext?.openDialog && !req.body?.openDialog && !req.body?.openMenu &&
+    allowedTools.some(t => t.function.name === "navigateTo")
+    ? directPage(navTarget, pageCatalog, knownAppPaths(), screenControls.tabs) : undefined;
+  // Claim before asynchronous recall so an older, slower lookup cannot displace a new command.
+  const turnOwner = brainOwner(companyId, userId);
+  const turnScope = agentSessionId ? engineSessionId(companyId, userId, agentSessionId) : "sid:" + String(req.sessionID || "");
+  const turnIsNewest = claimBrainTurn(turnOwner, turnScope, Date.now(), () => turnAbort.abort());
+  const releaseTurn = () => releaseBrainTurn(turnOwner, turnScope, turnIsNewest);
+  res.once("finish", releaseTurn);
+  res.once("close", releaseTurn);
+  const isCurrent = () => turnIsNewest() && !clientGone;
+  const [{ memoryBlock }, verifiedFocusRaw] = await Promise.all([
+    orch.begin(question, !page),
+    page ? null : resolveFocus(parseFocusHint(req.body?.focusRecord), messages, viewer).catch(() => null),
+  ]);
+  if (!isCurrent()) { res.end(); return; }
+  const verifiedFocus = verifiedFocusRaw && !("denied" in verifiedFocusRaw)
+    && focusStillCurrent(verifiedFocusRaw, String(currentPath || ""), String(question || "")) ? verifiedFocusRaw : null;
 
   const clientSnap: ClientFormSnapshot | null = formSnapshot && typeof formSnapshot === "object"
     ? formSnapshot as ClientFormSnapshot
@@ -2778,6 +2794,38 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
   };
   const runTool = async (name: string, args: any) =>
     orch.wrapExecuteTool(name, args || {}, (n, a) => executeTool(n, a, companyId, userId, auth, currentPath, turnCtx));
+
+  if (page) {
+    // Run the usual authorized tool and browser checks, without a model planning round trip.
+    try {
+      takePendingBrainRun(req.session, turnOwner);
+      clearFileWindow(turnOwner);
+      if (req.session) delete (req.session as any).vedaPendingBatch;
+      const args = { path: page.path };
+      const result: any = await runTool("navigateTo", args);
+      if (!isCurrent()) { res.end(); return; }
+      const reports: any[] = [];
+      await emitExecutedTool(res, {
+        id: turnId, type: "function", function: { name: "navigateTo", arguments: JSON.stringify(args) },
+      }, result, reports, { companyId, userId, sessionId: String(agentSessionId || "") }, { verifyScreen: true });
+      if (!isCurrent()) { res.end(); return; }
+      const report = JSON.parse(reports.at(-1)?.content || "{}");
+      const confirmed = report.navigated && !report.error && report.screen?.path === report.path;
+      const content = report.alreadyThere ? "You're already on " + page.label + "."
+        : confirmed ? "Opened " + page.label + "."
+        : report.denied ? "You don't have access to that page."
+        : "I couldn't confirm that " + page.label + " opened.";
+      res.write("data: " + JSON.stringify({ type: "text", content, turnId }) + "\n\n");
+      await orch.finish(content, ["navigateTo"]);
+      emitDoneOnce();
+      res.end();
+    } catch (error) {
+      req.log?.warn?.({ error, turnId }, "Direct navigation failed");
+      if (isCurrent() && !res.writableEnded) sendAnswer("I couldn't confirm that the page opened.");
+      else if (!res.writableEnded) res.end();
+    }
+    return;
+  }
 
   const extraPages = extraPagePromptLines(pageCatalog, Object.values(NAV_KEY_TO_PATH));
   const systemPrompt = buildAgentSystemPrompt({
@@ -2954,18 +3002,6 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const pendingRun = takePendingBrainRun(req.session, owner);
         const pending = navTarget || aboutLastAction ? null : pendingRun;
         if (navTarget && req.session) delete (req.session as any).vedaPendingBatch;
-        // One turn at a time per user: a newer message (or the browser leaving) stops this one from
-        // running tools or asking the engine for more. Two at once on one model slow both badly.
-        // Scoped to this browser session (agent session id), so the same user on another computer
-        // or tab never cancels it.
-        const turnScope = agentSessionId ? sessionId : `sid:${String(req.sessionID || "")}`;
-        const turnIsNewest = claimBrainTurn(owner, turnScope);
-        const releaseTurn = () => releaseBrainTurn(owner, turnScope, turnIsNewest);
-        res.on("finish", releaseTurn);
-        res.on("close", releaseTurn);
-        let browserLeft = false;
-        res.on("close", () => { if (!res.writableEnded) browserLeft = true; });
-        const isCurrent = () => turnIsNewest() && !browserLeft;
         // Set when a tool that acts (changes data or the screen, not a read or memory) succeeded this turn.
         let changedData = false;
         // Set when a tool that can change stored data (send, save, submit, create…) succeeded.
@@ -3080,6 +3116,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
               executedAnyTool = true;
               toolsForMemory.push(call.name);
               noteTool(call.name, args, toolResult);
+              if (!isCurrent()) throw new BrainTurnSuperseded();
               // Streams UI actions (open record, navigate, fill form) and records the model-facing result.
               // The browser files its screen reports under its own session id (not the engine's).
               await emitExecutedTool(res, tc, toolResult, chatMessages,
@@ -3301,7 +3338,8 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           res.end();
           return;
         } catch (brainErr: any) {
-          if (brainErr instanceof BrainTurnSuperseded) {
+          if (brainErr instanceof BrainTurnSuperseded || !isCurrent()) {
+            const browserLeft = clientGone;
             // The user has moved on; the newer turn answers. Nothing to say here, and no fallback.
             req.log?.info?.({ requestId, browserLeft }, "[veda-brain] turn superseded");
             if (!browserLeft) res.write(`data: ${JSON.stringify({ type: "superseded", turnId })}\n\n`);
@@ -3329,16 +3367,34 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       const gwCfg = vedaGatewayConfig();
       const saidThisTurn: string[] = [];
       for (let iteration = 0; iteration < gwCfg.maxToolIterations; iteration++) {
-        if (clientGone) { req.log?.info?.({ iteration }, "[veda] turn cancelled by the client; stopping"); break; }
+        if (!isCurrent()) { req.log?.info?.({ iteration }, "[veda] turn cancelled by the client; stopping"); break; }
         const parts = splitGatewayPrompt(chatMessages);
         console.info("[VEDA-DEBUG][LLM-REQ]", { iteration, gatewayNeedsTools, userText: String(latestUserText).slice(0, 120), msgLen: parts.message.length, sysLen: parts.systemPrompt.length });
+        const fallbackTimeout = brainOn
+          ? Math.min(gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs, 45_000)
+          : (gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs);
         const reply = await vedaChat(parts.message, {
           systemPrompt: clipSystemPrompt(parts.systemPrompt, gwCfg.systemPromptClipChars),
-          timeoutMs: gatewayNeedsTools ? gwCfg.toolTimeoutMs : gwCfg.chatTimeoutMs,
+          timeoutMs: fallbackTimeout,
+          retries: brainOn ? 0 : 1,
           signal: turnAbort.signal,
         });
         console.info("[VEDA-DEBUG][LLM-RAW]", { iteration, reply: reply.slice(0, 400) });
         const { toolCalls, spoken: rawSpoken } = parseGatewayAssistantReply(reply);
+        if (toolCalls.length === 0 && /^\s*\{[\s\S]*\}\s*$/.test(reply)) {
+          try {
+            const bareObj = JSON.parse(reply.trim());
+            const barePage = typeof bareObj?.page === "string" ? bareObj.page.trim()
+              : typeof bareObj?.path === "string" ? bareObj.path.trim() : "";
+            if (barePage) {
+              toolCalls.push({
+                id: `bare_nav_${iteration}`,
+                type: "function",
+                function: { name: "navigateTo", arguments: JSON.stringify({ path: barePage }) },
+              });
+            }
+          } catch { /* ignore non-JSON */ }
+        }
         const spoken = guardReply(sanitizeSpokenReply(rawSpoken));
         if (process.env.VEDA_DEBUG === "1") {
           console.info("[VEDA-TRACE]", { toolCalls: toolCalls.map(t => t.function.name), spoken });
@@ -3372,7 +3428,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
         const runOne = async (tc: GatewayToolCall) => {
           let toolResult: any;
           // Cancelled mid-turn: never change a form or data for a request the user has replaced.
-          if (clientGone) return { tc, toolResult: { ok: false, error: "Cancelled: the user interrupted this request." } };
+          if (!isCurrent()) return { tc, toolResult: { ok: false, error: "Cancelled: the user interrupted this request." } };
           if (blockedOnQuestion(tc.function.name)) return { tc, toolResult: { ok: false, error: ABOUT_LAST_ACTION_BLOCKED } };
           try {
             const args = JSON.parse(tc.function.arguments || "{}");
@@ -3395,6 +3451,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           executedAnyTool = true;
           toolsForMemory.push(tc.function.name);
           noteTool(tc.function.name, safeArgs(tc), toolResult);
+          if (!isCurrent()) { res.end(); return; }
           // The screen must show it (a save closes the form): same check as the engine path.
           await emitExecutedTool(res, tc, toolResult, chatMessages, {
             companyId, userId, sessionId: String(agentSessionId || ""),
@@ -3410,7 +3467,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           messages: chatMessages,
           ...(allowedTools.length > 0 ? { tools: allowedTools as any } : {}),
           stream: true,
-        });
+        }, { signal: turnAbort.signal });
 
         let fullContent = "";
         const toolCalls: GatewayToolCall[] = [];
@@ -3440,6 +3497,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
 
         chatMessages.push({ role: "assistant", content: fullContent || null, tool_calls: calls });
         for (const tc of calls) {
+          if (!isCurrent()) { res.end(); return; }
           let toolResult: any;
           try {
             const args = JSON.parse(tc.function.arguments || "{}");
@@ -3449,6 +3507,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
           }
           toolsForMemory.push(tc.function.name);
           noteTool(tc.function.name, safeArgs(tc), toolResult);
+          if (!isCurrent()) { res.end(); return; }
           // The screen must show it (a save closes the form): same check as the engine path.
           await emitExecutedTool(res, tc, toolResult, chatMessages, {
             companyId, userId, sessionId: String(agentSessionId || ""),
@@ -3458,6 +3517,7 @@ router.post("/agent/chat", async (req: any, res: any): Promise<void> => {
       }
     }
   } catch (e: any) {
+    if (!isCurrent()) { res.end(); return; }
     console.warn("[VEDA-DEBUG][FALLBACK] /agent/chat catch:", sanitizeGatewayError(e));
     req.log?.warn?.({ err: sanitizeGatewayError(e), status: e?.status, code: e?.code }, "assistant chat failed");
     // Never claim "Done." for the model: say only that it could not be reached.

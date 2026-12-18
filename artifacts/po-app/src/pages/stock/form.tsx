@@ -455,7 +455,7 @@ export default function StockItemFormPage() {
   const [stockGroupOpen, setStockGroupOpen] = useState(false);
   const [createPriceLevelOpen, setCreatePriceLevelOpen] = useState(false);
   const [newPriceLevelName, setNewPriceLevelName] = useState("");
-  const [loaded, setLoaded] = useState(!isEdit);
+  const [loadedId, setLoadedId] = useState<number | null>(null);
   const [itemBatches, setItemBatches] = useState<ItemBatch[]>([]);
   const [batchSelectValue, setBatchSelectValue] = useState("");
   const [creatingBatch, setCreatingBatch] = useState(false);
@@ -469,7 +469,7 @@ export default function StockItemFormPage() {
   const saving = createMutation.isPending || updateMutation.isPending;
   const deleting = deleteMutation.isPending;
 
-  const { data: items = [] } = useListStockItems(
+  const { data: items = [], isLoading: loadingItems } = useListStockItems(
     {} as any,
     { query: { queryKey: getListStockItemsQueryKey({} as any), enabled: isEdit } },
   );
@@ -491,7 +491,7 @@ export default function StockItemFormPage() {
     },
   });
 
-  const { data: editItemDetail } = useQuery({
+  const { data: editItemDetail, isLoading: loadingDetail } = useQuery({
     queryKey: ["stock-item-detail", editId],
     enabled: isEdit,
     staleTime: 0,
@@ -502,9 +502,12 @@ export default function StockItemFormPage() {
     },
   });
 
+  const targetItem = isEdit && Number(editItemDetail?.id) === editId
+    ? editItemDetail : (items as any[]).find(i => Number(i.id) === editId);
+  const ready = !isEdit || (loadedId === editId && !!targetItem);
   useEffect(() => {
     if (!isEdit) return;
-    const item = editItemDetail || (items as any[]).find((i) => Number(i.id) === editId);
+    const item = targetItem;
     if (!item) return;
     const cost = parseFloat(String(item.purchasePrice)) || 0;
     const sell = parseFloat(String(item.unitPrice)) || 0;
@@ -588,8 +591,8 @@ export default function StockItemFormPage() {
     setInitialOpeningQty(
       item.stockQty != null && Number(item.stockQty) !== 0 ? String(item.stockQty) : "",
     );
-    setLoaded(true);
-  }, [isEdit, editId, items, editItemDetail]);
+    setLoadedId(editId);
+  }, [isEdit, editId, targetItem]);
 
   useEffect(() => {
     if (!creatingBatch) return;
@@ -657,7 +660,7 @@ export default function StockItemFormPage() {
   }, [isEdit]);
 
   useVedaFormActions({
-    onSave: () => handleSave(),
+    onSave: ready ? () => handleSave() : undefined,
     onClose: () => setLocation("/stock"),
   });
 
@@ -1020,6 +1023,7 @@ export default function StockItemFormPage() {
   }
 
   function handleSave() {
+    if (!ready) return;
     if (isEdit && !form.code.trim()) {
       toast({ title: "Error", description: "Item code is required.", variant: "destructive" });
       return;
@@ -1124,11 +1128,11 @@ export default function StockItemFormPage() {
     );
   }
 
-  if (isEdit && !loaded) {
+  if (!ready && (loadingItems || loadingDetail || targetItem)) {
     return <div className="py-20 text-center text-muted-foreground">Loading item…</div>;
   }
 
-  if (isEdit && loaded && !(items as any[]).some((i) => Number(i.id) === editId)) {
+  if (!ready) {
     return (
       <div className="space-y-4 py-10 text-center">
         <p className="text-muted-foreground">Item not found.</p>

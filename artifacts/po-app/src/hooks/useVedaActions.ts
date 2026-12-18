@@ -19,6 +19,8 @@ export interface VedaPageActions {
   editCustomer?: Handler;
   viewVendor?: Handler;
   editVendor?: Handler;
+  editSalesPerson?: Handler;
+  editContact?: Handler;
   viewEmployer?: Handler;
   editEmployer?: Handler;
 }
@@ -58,6 +60,8 @@ function handlerFor(reg: VedaPageActions, action: PendingRecordAction): Handler 
   }
   if (action.entity === "customers") return action.mode === "edit" ? reg.editCustomer : reg.viewCustomer;
   if (action.entity === "vendors") return action.mode === "edit" ? reg.editVendor : reg.viewVendor;
+  if (action.entity === "sales_persons" && action.mode === "edit") return reg.editSalesPerson;
+  if (action.entity === "address_book" && action.mode === "edit") return reg.editContact;
   if (action.entity === "employers") return action.mode === "edit" ? reg.editEmployer : reg.viewEmployer;
   return undefined;
 }

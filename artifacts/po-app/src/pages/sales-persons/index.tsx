@@ -1,3 +1,4 @@
+import { useVedaActions } from "@/hooks/useVedaActions";
 import { useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -98,6 +99,14 @@ export default function SalesPersonsPage() {
     });
     setDialogOpen(true);
   };
+
+  useVedaActions({
+    editSalesPerson: id => {
+      const row = salesPersons.find(item => String(item.id) === String(id));
+      if (row) handleOpenEdit(row);
+      return Boolean(row);
+    },
+  });
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

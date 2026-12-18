@@ -132,7 +132,7 @@ export class BrainTurnSuperseded extends Error {
  * A turn not released within TURN_STALE_MS is dropped from the table, so nothing is left behind.
  */
 export const TURN_STALE_MS = 60_000;
-const CURRENT_TURN = new Map<string, { mine: symbol; at: number }>();
+const CURRENT_TURN = new Map<string, { superseded: boolean; at: number; cancel?: () => void }>();
 
 export function brainTurnKey(owner: string, session?: string | null): string {
   const s = String(session || "").trim().slice(0, 160);
@@ -145,17 +145,19 @@ function sweepStaleTurns(now: number): void {
   }
 }
 
-export function claimBrainTurn(owner: string, session?: string | null, now = Date.now()): () => boolean {
+export function claimBrainTurn(owner: string, session?: string | null, now = Date.now(), cancel?: () => void): () => boolean {
   sweepStaleTurns(now);
   const key = brainTurnKey(owner, session);
-  const mine = Symbol(key);
-  CURRENT_TURN.set(key, { mine, at: now });
-  // Still current while no newer turn of this session took over (a stale sweep alone does not
-  // stop a turn that is still running: it only clears what was left behind).
-  return () => {
-    const t = CURRENT_TURN.get(key);
-    return !t || t.mine === mine;
-  };
+  const previous = CURRENT_TURN.get(key);
+  const mine = { superseded: false, at: now, cancel };
+  CURRENT_TURN.set(key, mine);
+  if (previous) {
+    previous.superseded = true;
+    previous.cancel?.();
+  }
+  // A fast new turn can finish before the old model call returns. Keep the old
+  // turn superseded even after the newer turn releases its registry entry.
+  return () => !mine.superseded && (!CURRENT_TURN.has(key) || CURRENT_TURN.get(key) === mine);
 }
 
 /** The turn finished (answered, failed or superseded): free its session slot. */

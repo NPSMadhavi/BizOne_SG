@@ -23,6 +23,12 @@ describe("resolveTransactionMode", () => {
 });
 
 describe("mode-aware routes", () => {
+  it("opens asset register and license records from search results", () => {
+    for (const mode of ["general", "manpower"] as const) {
+      assert.equal(openRecordPath("assets", 17, mode, "edit"), "/assets/register/17/edit");
+      assert.equal(openRecordPath(normalizeEntityKey("licence"), 21, mode, "edit"), "/licenses/21/edit");
+    }
+  });
   it("maps invoices to manpower tax-invoices when mode=manpower", () => {
     const inv = getEntity("invoices")!;
     const routes = resolveEntityRoutes(inv, "manpower");

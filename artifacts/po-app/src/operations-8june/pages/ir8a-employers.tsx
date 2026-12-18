@@ -407,7 +407,7 @@ export default function Ir8aEmployersPage() {
   return (
     <>
       {showForm ? (
-        <div className="space-y-6 pb-8">
+        <div data-veda-form="true" className="space-y-6 pb-8">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
               <button
@@ -436,6 +436,7 @@ export default function Ir8aEmployersPage() {
                 <Input
                   className={fieldClass}
                   placeholder=""
+                  name="employerName"
                   value={form.employerName}
                   onChange={(event) => update("employerName", event.target.value)}
                 />

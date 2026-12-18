@@ -243,6 +243,14 @@ async function main() {
     const before = activeBrainTurns(t0);
     assert.equal(activeBrainTurns(t0 + TURN_STALE_MS + 1) < before, true, "stale turn cleared after 60 s");
   }
+  {
+    const abort = new AbortController();
+    const slow = claimBrainTurn(OWNER, "quick", Date.now(), () => abort.abort());
+    const fast = claimBrainTurn(OWNER, "quick");
+    assert.equal(abort.signal.aborted, true);
+    releaseBrainTurn(OWNER, "quick", fast);
+    assert.equal(slow(), false, "old work stays cancelled after the new reply finishes");
+  }
   console.log("veda-brain tests passed");
 }
 

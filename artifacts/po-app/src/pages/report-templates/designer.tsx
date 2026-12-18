@@ -400,6 +400,8 @@ export default function ReportDesignerPage() {
             <p className="text-xs font-medium text-[#2563EB]">Report Designer · {existing?.reportTypeName || reportType}</p>
             <Input
               className="h-8 font-semibold border-none shadow-none px-0"
+              aria-label="Template name"
+              name="name"
               value={name}
               disabled={readOnly}
               onChange={(e) => { setName(e.target.value); setDirty(true); }}

@@ -6,11 +6,13 @@ const is = (text: string, want: string | null) =>
   assert.equal(matchVoiceControl(text), want, `"${text}" should be ${want}`);
 
 // The exact phrases, with the polite / addressing words around them.
+is("stop talking", "pause");
+is("stop it", "stop");
 is("bye", "stop");
 is("Veda, that's all.", "stop");
 is("end the conversation", "stop");
-is("stop", "pause");
-is("okay Veda, stop now", "pause");
+is("stop", "stop");
+is("okay Veda, stop now", "stop");
 is("be quiet", "pause");
 is("shut down", "shutdown");
 is("the agent should shut down", "shutdown");
@@ -30,7 +32,7 @@ is("bye the way, open payroll", null);
 
 // The company's own assistant name works like "Veda".
 setAssistantIdentity({ agentName: "Shekar" });
-is("Shekar stop", "pause");
+is("Shekar stop", "stop");
 is("close Shekar", "closePanel");
 is("open customer Shekar Traders", null);
 setAssistantIdentity({ agentName: "Veda" });
@@ -39,7 +41,7 @@ setAssistantIdentity({ agentName: "Veda" });
 setVoiceControls({ stop: ["we are done"] });
 is("we are done", "stop");
 is("bye", null);
-is("stop", "pause");
+is("stop", null);
 setVoiceControls(null);
 is("bye", "stop");
 

@@ -1,3 +1,4 @@
+import { useVedaActions } from "@/hooks/useVedaActions";
 import { OptionalMark } from "@/components/optional-mark";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -72,6 +73,20 @@ export default function AddressBookPage() {
       const res = await fetch("/api/email-contacts", { credentials: "include" });
       if (!res.ok) throw new Error("Failed to load");
       return res.json();
+    },
+  });
+
+  function openContact(contact: EmailContact) {
+    setEditContact(contact);
+    setEditName(contact.name || "");
+    setEditEmail(contact.email);
+  }
+
+  useVedaActions({
+    editContact: id => {
+      const row = contacts.find(item => String(item.id) === String(id));
+      if (row) openContact(row);
+      return !isLoading;
     },
   });
 
@@ -232,11 +247,7 @@ export default function AddressBookPage() {
                         <button
                           type="button"
                           title="Edit contact"
-                          onClick={() => {
-                            setEditContact(contact);
-                            setEditName(contact.name || "");
-                            setEditEmail(contact.email);
-                          }}
+                          onClick={() => openContact(contact)}
                           className="inline-flex h-8 w-8 items-center justify-center bg-transparent p-0 text-[#2B7BE8] shadow-none hover:text-[#1D4ED8]"
                         >
                           <Edit2 className="h-4 w-4" strokeWidth={1.8} />

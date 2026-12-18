@@ -4,6 +4,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
+import { licenseChoices } from "../../lib/license-choices";
 import { insertLicenseSchema, License, Asset } from "@shared/schema";
 import { apiRequest, queryClient } from "@/operations-8june/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -213,10 +214,10 @@ const createLicenseFormSchema = (hasLicenseKey: boolean) => {
     seats: z.number().int().min(1).optional().nullable(),
     notes: z.string().optional().nullable(),
     vendorId: z.number().nullable().optional(),
-    renewalCycle: z.enum(["none", "monthly", "yearly", "custom"]).optional().nullable(),
+    renewalCycle: licenseChoices.renewalCycle.optional().nullable(),
     customRenewalEvery: z.coerce.number().int().min(1).optional(),
-    customRenewalUnit: z.enum(["days", "weeks", "months", "years"]).optional(),
-    status: z.enum(["active", "expired", "revoked", "assigned"]).optional().nullable(),
+    customRenewalUnit: licenseChoices.customRenewalUnit.optional(),
+    status: licenseChoices.status.optional().nullable(),
   });
   
   return baseSchema.refine((data) => {
@@ -789,7 +790,7 @@ export default function LicenseForm({
                                 <FormLabel className={fieldLabelClass}>Status</FormLabel>
                                 <Select
                                   onValueChange={field.onChange}
-                                  defaultValue={field.value || "active"}
+                                  value={field.value || "active"}
                                 >
                                   <FormControl>
                                     <SelectTrigger className="h-11 w-full">

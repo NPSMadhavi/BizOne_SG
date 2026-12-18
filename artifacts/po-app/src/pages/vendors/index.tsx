@@ -1,3 +1,4 @@
+import { useVedaActions } from "@/hooks/useVedaActions";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -159,10 +160,15 @@ export default function VendorsPage() {
   const openEdit = (v: Vendor) => { setEditing(v); setForm({ ...v }); setDialogOpen(true); };
   const setField = (k: keyof Vendor, val: any) => setForm(p => ({ ...p, [k]: val }));
 
-  const mutationRef = useRef(mutation);
-  mutationRef.current = mutation;
-  const formRef = useRef(form);
-  formRef.current = form;
+  useVedaActions({
+    editVendor: id => {
+      const row = vendors.find(item => String(item.id) === String(id));
+      if (row) openEdit(row);
+      else setDialogOpen(false);
+      return !isLoading;
+    },
+  });
+
   const vendorsRef = useRef(vendors);
   vendorsRef.current = vendors;
 
@@ -170,10 +176,11 @@ export default function VendorsPage() {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<{ type?: string; mode?: string; id?: number }>).detail || {};
       if (detail.type && detail.type !== "vendor") return;
-      if (detail.mode === "edit" && detail.id) {
-        const v = vendorsRef.current.find((x) => x.id === detail.id);
+      if (detail.mode === "close") { setDialogOpen(false); return; }
+      if (detail.mode === "edit") {
+        const v = vendorsRef.current.find((x) => x.id === Number(detail.id));
         if (v) openEdit(v);
-        else openNew();
+        else setDialogOpen(false);
       } else {
         openNew();
       }
@@ -181,32 +188,24 @@ export default function VendorsPage() {
     const onFill = (e: Event) => {
       const fields = (e as CustomEvent<Record<string, unknown>>).detail;
       if (!fields || typeof fields !== "object") return;
-      setDialogOpen(true);
+      if (!dialogOpen) return;
       setForm((prev) => {
         const next = { ...prev };
         for (const [k, v] of Object.entries(fields)) {
+          if (k === "id" || k === "companyId") continue;
           const key = (k === "vendorName" || k === "vendor_name" || k === "supplierName" ? "name" : k) as keyof Vendor;
           (next as any)[key] = v;
         }
         return next;
       });
     };
-    const onAction = (e: Event) => {
-      const action = (e as CustomEvent<{ action?: string }>).detail?.action;
-      if (action === "save") {
-        setDialogOpen(true);
-        mutationRef.current.mutate(formRef.current);
-      }
-    };
     window.addEventListener("veda:open-directory-form", onOpen as EventListener);
     window.addEventListener("veda:fill-form", onFill as EventListener);
-    window.addEventListener("veda:form-action", onAction as EventListener);
     return () => {
       window.removeEventListener("veda:open-directory-form", onOpen as EventListener);
       window.removeEventListener("veda:fill-form", onFill as EventListener);
-      window.removeEventListener("veda:form-action", onAction as EventListener);
     };
-  }, []);
+  }, [dialogOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -633,7 +632,7 @@ export default function VendorsPage() {
           </div>
         </div>
 
-        <div className={`flex w-full items-center gap-3 ${editing && canManage ? "justify-between" : "justify-end"}`}>
+        <div data-veda-form-footer="true" className={`flex w-full items-center gap-3 ${editing && canManage ? "justify-between" : "justify-end"}`}>
           {editing && canManage ? (
             <button
               type="button"

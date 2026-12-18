@@ -10,6 +10,16 @@
 
 export type InstantPage = { path: string; label: string; group?: string };
 
+/** Direct navigation requires an exact, unique sidebar match and a server-known route. */
+export function directPage(
+  target: string, pages: InstantPage[], known: ReadonlySet<string>, tabs: string[],
+): InstantPage | undefined {
+  if (!target || tabs.some(tab => samePageName(target, tab))) return;
+  const hits = pages.filter(page => samePageName(target, page.label));
+  if (hits.length !== 1 || !known.has(hits[0].path) || hits[0].path.startsWith("//")) return;
+  return hits[0];
+}
+
 export type InstantCommand =
   | { kind: "back" }
   | { kind: "page"; path: string; label: string; section?: string; others?: string[] }

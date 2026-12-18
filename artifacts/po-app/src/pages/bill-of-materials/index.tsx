@@ -923,7 +923,7 @@ export default function BillOfMaterialsPage() {
   }
 
   return (
-    <div className="space-y-6 pb-6">
+    <div data-veda-form={editingId && bomList.find(b => b.id === editingId)?.status !== "inactive" ? "true" : undefined} className="space-y-6 pb-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
           <Button
@@ -1025,6 +1025,7 @@ export default function BillOfMaterialsPage() {
  type="number"
  min={0}
  step="0.01"
+ name="outputQty"
  value={outputQty === 0 ? "" : outputQty}
  onChange={(e) => {
                       const raw = e.target.value;
@@ -1281,7 +1282,7 @@ export default function BillOfMaterialsPage() {
         <Button type="button" variant="outline" className="gap-2" onClick={() => saveBom(true)} disabled={saving}>
           <Save className="h-4 w-4" /> Save & Draft
         </Button>
-        <Button type="button" className="gap-2 bg-[#2563EB] hover:bg-[#1D4ED8]" onClick={() => saveBom(false)} disabled={saving}>
+        <Button type="button" className="gap-2 bg-[#2563EB] hover:bg-[#1D4ED8]" data-veda-primary-save={editingId && bomList.find(b => b.id === editingId)?.status === "active" ? "true" : undefined} onClick={() => saveBom(false)} disabled={saving}>
           <Check className="h-4 w-4" /> {saving ? "Saving..." : "Save BOM"}
         </Button>
       </div>
