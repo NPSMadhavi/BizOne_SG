@@ -10,7 +10,7 @@ import {
 import { humanizeForSpeech } from "@/lib/veda-speak-style";
 import { runScroll, type ScrollDirection, type ScrollTarget } from "@/lib/veda-scroll";
 import { FILE_PICKER_HINT, installFilePickerWatch, isDanglingFragment, fixCommonSlips, isFilePickerFollowUp, writeSpokenEmails } from "@/lib/veda-voice-text";
-import { matchVoiceControl, logVoiceControl } from "@/lib/voice-controls";
+import { matchVoiceControl, logVoiceControl, shutdownKeepsWake } from "@/lib/voice-controls";
 import {
   installVoiceTimelineGlobals,
   voiceTimelineMark,
@@ -169,7 +169,7 @@ import { collectFormSnapshot } from "@/lib/veda-form-snapshot";
 import { describeScreen, openMenu, settledScreen, visibleSections } from "@/lib/veda-screen-report";
 import { liveScreenSnapshot } from "@/lib/veda-live-screen";
 import { judgeSave, SAVE_CHECK_MAX_MS } from "@/lib/veda-save-check";
-import { selectTableRows } from "@/lib/veda-table-selection";
+import { employeeSelectionCommand, selectSpokenRow, selectTableRows, selectionVerified } from "@/lib/veda-table-selection";
 import { runPageAction, visiblePageActions, type PageActionFormat, type PageActionKind } from "@/lib/veda-page-action";
 import { useToast } from "@/hooks/use-toast";
 
@@ -1539,6 +1539,7 @@ function bargeInWords(transcript: string, spoken: string): string {
   const shortCommand = isShutdownCommand(t) || isStopCommand(t) || isPauseCommand(t) || matchVoiceControl(t, ["interrupt"]) === "interrupt";
   if (shortCommand) return (" " + r + " ").includes(" " + t + " ") ? "" : t;
   if ((" " + r + " ").includes(" " + t + " ")) return "";
+  if (employeeSelectionCommand(t)) return t;
   const spokenWords = new Set(r.split(/\s+/).filter(Boolean));
   const heardWords = t.split(/\s+/).filter(Boolean);
   const words = [...heardWords];
@@ -1605,9 +1606,10 @@ function watchBargeInEnergy(gate: BargeInGate, signal: AbortSignal, onHold: () =
       const data = new Uint8Array(analyser.fftSize);
       const startedAt = Date.now();
       let vad = newBargeInVadState();
-      if (meter) meter.active = true;
+      if (ctx.state === "suspended") void ctx.resume().catch(() => {});
       const tick = () => {
         if (stopped || signal.aborted) return;
+        if (meter) meter.active = ctx?.state === "running";
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
@@ -1702,10 +1704,13 @@ function listenForBargeIn(
       rec.interimResults = true;
       rec.lang = getSpeechLang();
       claimSpeechMic(rec);
+      let acceptedFrom: number | undefined;
       rec.onresult = (evt: any) => {
         let text = "";
         let final = true;
-        for (let i = 0; i < evt.results.length; i++) {
+        // Earlier final results include ignored echo. Only inspect this new utterance.
+        const first = acceptedFrom ?? evt.resultIndex ?? 0;
+        for (let i = first; i < evt.results.length; i++) {
           text += (evt.results[i][0]?.transcript || "") + " ";
           if (!evt.results[i].isFinal) final = false;
         }
@@ -1718,9 +1723,9 @@ function listenForBargeIn(
         if (!heard && opts?.ownCommand && repeatsOwnCommand(raw, opts.ownCommand)) return;
         const words = bargeInWords(raw, spokenNow());
         if (!words) return;
-        // Words alone never cut her off: the mic must have heard someone talk (250 ms of speech
-        // energy since the listener opened). Otherwise it is her voice, a speaker click, or noise.
-        if (!heard && !sttCutAllowed({ energyActive: meter.active, lastOnsetAt: meter.lastOnsetAt, now: Date.now(), startedAt: listenStartedAt })) {
+        // Use the complete transcript here, never a fragment left after stripping echoed words.
+        const direct = final && (isStopCommand(raw) || isPauseCommand(raw) || isShutdownCommand(raw) || !!employeeSelectionCommand(raw));
+        if (!heard && !sttCutAllowed({ energyActive: meter.active, lastOnsetAt: meter.lastOnsetAt, now: Date.now(), startedAt: listenStartedAt, confirmedControl: direct })) {
           logEchoDebug("barge-in words ignored: no sustained speech", { words });
           return;
         }
@@ -1728,6 +1733,7 @@ function listenForBargeIn(
         if (heard === words && !final) return;
         // Words that are not her own: stop her now.
         if (!heard) {
+          acceptedFrom = first;
           logEchoDebug("barge-in", { words });
           fireCut("stt");
         }
@@ -1735,7 +1741,7 @@ function listenForBargeIn(
         lastWordsAt = Date.now();
         clearTimeout(settle);
         // Stop/pause act at once; anything else waits for the user's own pause.
-        if (final && isStopCommand(words)) { finish(); return; }
+        if (direct) { finish(); return; }
         settle = setTimeout(finish, isPauseCommand(words) || isStopCommand(words) ? 150 : adaptiveEndpointMs(words));
       };
       rec.onerror = (event: { error?: string }) => {
@@ -1772,7 +1778,7 @@ function bargeInAllowed(signal?: AbortSignal): boolean {
 async function interpretBargeIn(heard: string): Promise<{ interrupted: true; stop?: boolean; answer?: string }> {
   if (isShutdownCommand(heard)) {
     logVoiceControl("shutdown", heard);
-    window.dispatchEvent(new Event("veda:shutdown"));
+    window.dispatchEvent(new CustomEvent("veda:shutdown", { detail: heard }));
     return { interrupted: true, stop: true };
   }
   if (isStopCommand(heard)) {
@@ -2151,9 +2157,7 @@ async function streamChat(
         if (ev.type === "select_rows") {
           const result = selectTableRows(String(ev.mode), Array.isArray(ev.rows) ? ev.rows : []);
           await new Promise(resolve => setTimeout(resolve, 100));
-          const visible = Array.from(document.querySelectorAll<HTMLElement>("[data-veda-payroll-selection]"));
-          const verified = result.ok && visible.length > 0 && visible.every(el =>
-            (el.getAttribute("aria-checked") === "true") === result.ids?.includes(Number(el.dataset.vedaPayrollSelection)));
+          const verified = selectionVerified(result);
           postVedaUiAck({ action: "select_rows", label: ev.token, ok: verified,
             fields: [result.ok && !verified ? "Row selection could not be verified." : result.note] });
         }
@@ -3482,7 +3486,7 @@ export function AgentPanel() {
         }
         if (isShutdownCommand(command)) {
           logVoiceControl("shutdown", command);
-          window.dispatchEvent(new Event("veda:shutdown"));
+          window.dispatchEvent(new CustomEvent("veda:shutdown", { detail: command }));
           break;
         }
         if (isStopCommand(command)) {
@@ -3673,6 +3677,7 @@ export function AgentPanel() {
     clearVedaFormFillQueue();
     // Also end mic-button listening mode (otherwise the text box stays locked).
     panelListenAbortRef.current?.abort();
+    panelListenAbortRef.current = null;
     setPanelListening(false);
     ambientAbortRef.current?.abort();
     stopAllSentenceSpeakers();
@@ -3685,32 +3690,23 @@ export function AgentPanel() {
     setConvText("");
   }, [handsFree]);
 
-  const shutdownAssistant = useCallback(() => {
-    shutdownRef.current = true;
-    convActiveRef.current = false;
-    _responseGen.invalidate();
-    ambientAbortRef.current?.abort();
-    panelListenAbortRef.current?.abort();
-    abortRef.current?.abort();
-    stopAllSentenceSpeakers();
-    cancelSpeech({ abortStt: true });
+  const shutdownAssistant = useCallback((command: string) => {
+    const standby = handsFree && getAssistantIdentity().continuousListening && shutdownKeepsWake(command);
+    shutdownRef.current = !standby;
+    stopConversation();
     killSpeechMic();
-    stopVoiceRuntime();
     clearPendingSpeech();
     takePendingBargeAnswer();
     setPendingDestructiveControl(null);
     pendingCloseDiscardRef.current = false;
     pendingDiscardBackRef.current = false;
-    setHandsFree(false);
-    setPanelListening(false);
-    setThinking(false);
-    setConvState("idle");
-    setConvText("");
+    if (!standby) setHandsFree(false);
     setOpen(false);
-  }, []);
+  }, [handsFree, stopConversation]);
   useEffect(() => {
-    window.addEventListener("veda:shutdown", shutdownAssistant);
-    return () => window.removeEventListener("veda:shutdown", shutdownAssistant);
+    const onShutdown = (event: Event) => shutdownAssistant((event as CustomEvent<string>).detail || "");
+    window.addEventListener("veda:shutdown", onShutdown);
+    return () => window.removeEventListener("veda:shutdown", onShutdown);
   }, [shutdownAssistant]);
 
   const [wakeError, setWakeError] = useState<string | null>(null);
@@ -3833,6 +3829,11 @@ export function AgentPanel() {
         run();
       },
       onUtterance: (text) => {
+        if (isShutdownCommand(text)) {
+          logVoiceControl("shutdown", text);
+          shutdownAssistant(text);
+          return;
+        }
         if (isStopCommand(text)) {
           logVoiceControl("stop", text);
           stopConversation();
@@ -3859,7 +3860,7 @@ export function AgentPanel() {
       setTtsDegradedHandler(null);
       detachVis();
     };
-  }, [activateVedaImmediately, enqueueRuntimeUtterance, stopConversation]);
+  }, [activateVedaImmediately, enqueueRuntimeUtterance, stopConversation, shutdownAssistant]);
 
   useEffect(() => {
     const listeningOn = handsFree && wakeSupported && getAssistantIdentity().continuousListening;
@@ -4249,7 +4250,7 @@ export function AgentPanel() {
     if (isShutdownCommand(answerText)) {
       logVoiceControl("shutdown", answerText);
       setInput("");
-      shutdownAssistant();
+      shutdownAssistant(answerText);
       return;
     }
     if (isStopCommand(answerText)) {
@@ -4281,6 +4282,21 @@ export function AgentPanel() {
 
     if (!_responseGen.allowSubmit(`${fromVoice ? "v" : "t"}:${answerText}`)) {
       setThinking(false);
+      return;
+    }
+    const selection = selectSpokenRow(answerText);
+    if (selection) {
+      const generation = _responseGen.begin();
+      setInput("");
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (!_responseGen.isCurrent(generation)) return;
+      const message = selection.ok && !selectionVerified(selection)
+        ? "I couldn't verify the selected row." : selection.note;
+      setMessages(p => [...p,
+        { id: uid, role: "user", content: answerText, fromVoice },
+        { id: aid, role: "assistant", content: message, complete: true },
+      ]);
+      if (fromVoice) await reply(message);
       return;
     }
     setMessages(p => [...p,
@@ -4515,7 +4531,7 @@ export function AgentPanel() {
       });
       if (settled) setConvState(settled);
     }
-  }, [stopConversation, thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
+  }, [stopConversation, shutdownAssistant, thinking, history, memory, handleNavigate, resolveAgentPath, dispatchFill, messages, selectedCompany?.id, handleDocumentUpdated, handleVedaEmail, navigate, handsFree, handleRecordEvent, showOnScreen]);
   runTurnRef.current = runTurn;
 
   const send = useCallback(async (text: string, fromVoice = false) => {
@@ -4590,7 +4606,7 @@ export function AgentPanel() {
         lastSpokenWordsRef.current = trimmed;
         if (isShutdownCommand(trimmed)) {
           logVoiceControl("shutdown", trimmed);
-          shutdownAssistant();
+          shutdownAssistant(trimmed);
           break;
         }
         if (!interrupted && isPauseCommand(trimmed)) {
@@ -4613,12 +4629,17 @@ export function AgentPanel() {
         await new Promise(r => setTimeout(r, 150));
       }
     } catch {
-      setVoiceError("Voice listening failed — try again or type instead.");
+      if (!ctrl.signal.aborted) setVoiceError("Voice listening failed — try again or type instead.");
     } finally {
-      setPanelListening(false);
-      setConvState("idle");
-      setConvText("");
-      panelListenAbortRef.current = null;
+      // A wake or a new mic tap may already own the input after shutdown.
+      if (panelListenAbortRef.current === ctrl) {
+        panelListenAbortRef.current = null;
+        setPanelListening(false);
+        if (!convActiveRef.current) {
+          setConvState("idle");
+          setConvText("");
+        }
+      }
     }
   };
 

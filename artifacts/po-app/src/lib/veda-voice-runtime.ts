@@ -343,7 +343,7 @@ function isEcho(text: string): boolean {
 }
 
 /** Shared echo classifier for finals + interims (speaking | tail | overlap). */
-export function classifyTranscriptEcho(text: string, now = Date.now()): EchoDropReason | null {
+export function classifyTranscriptEcho(text: string, now = Date.now(), afterWake = false): EchoDropReason | null {
   const t = String(text || "").trim();
   if (!t) return null;
   // Bare "veda" / "hey veda" must always reach wake matching (even in echo tail).
@@ -352,7 +352,8 @@ export function classifyTranscriptEcho(text: string, now = Date.now()): EchoDrop
   const primary = classifyEchoDrop({
     transcript: t,
     isSpeaking: _isSpeaking || _phase === "SPEAKING",
-    ttsFinishedAt: _ttsFinishedAt,
+    // An explicit wake permits immediate input. Still reject speech matching recent audio.
+    ttsFinishedAt: afterWake ? 0 : _ttsFinishedAt,
     lastSpokenText: _lastSpoken,
     lastSpokenAt: _lastSpokenAt,
     now,
@@ -1036,6 +1037,7 @@ function ensureRecognition() {
       if (_sessionActive) return;
       activatedWakeIndex = resultIndex;
       wakeCommandDelivered = Boolean(followOn);
+      _ttsFinishedAt = 0;
       voiceTimelineMark("wake_match", { transcript: text.slice(0, 80), followOn: followOn || null });
       _sessionActive = true;
       clearPendingSpeech();
@@ -1078,10 +1080,11 @@ function ensureRecognition() {
       const hardSpeaking = _isSpeaking || _phase === "SPEAKING";
       const matchWake = _callbacks.matchWake || defaultMatchWake;
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
+        if (_rec !== rec) break;
         const res = evt.results[i];
         let text = String(res?.[0]?.transcript || "").trim();
         if (!_sessionActive) {
-          if (pendingWake && i > pendingWakeIndex && res.isFinal && text && !matchWake(text).hit && !classifyTranscriptEcho(text)) {
+          if (pendingWake && i > pendingWakeIndex && res.isFinal && text && !matchWake(text).hit && !classifyTranscriptEcho(text, Date.now(), true)) {
             activateWake(pendingWake, text, i);
             return;
           }
@@ -1090,7 +1093,7 @@ function ensureRecognition() {
             const match = matchWake(alt);
             if (!match.hit) continue;
             _lastHeardAt = Date.now();
-            if (match.followOn && !classifyTranscriptEcho(alt)) {
+            if (match.followOn && !classifyTranscriptEcho(match.followOn, Date.now(), true)) {
               if (res.isFinal) {
                 activateWake(alt, match.followOn, i);
                 return;
@@ -1150,7 +1153,7 @@ function ensureRecognition() {
           if (_silenceTimer) clearTimeout(_silenceTimer);
           _silenceTimer = null;
           // A final stop must not merge with the next wake in the same result batch.
-          if (res.isFinal && matchVoiceControl(text, ["stop"]) === "stop") {
+          if (res.isFinal && matchVoiceControl(text, ["stop", "shutdown"])) {
             buf = "";
             _callbacks.onUtterance?.(text);
             continue;
@@ -1162,6 +1165,7 @@ function ensureRecognition() {
           }, delay);
         }
       }
+      if (_rec !== rec) return;
       // Chrome ~60s auto-stop — keep watchdog refreshed
       if (_watchdogTimer) clearTimeout(_watchdogTimer);
       _watchdogTimer = setTimeout(() => {

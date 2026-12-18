@@ -35,7 +35,12 @@ const dialogs = {
 for (const [, route, name] of app.matchAll(
   /<Route path="([^"]+)">.*?component=\{(\w+)\}/g,
 )) {
-  if (dialogs[route] || buttons[route] || route === "/assets/disposal")
+  if (
+    dialogs[route] ||
+    buttons[route] ||
+    route === "/assets/disposal" ||
+    route === "/payroll/ir8a"
+  )
     routes.push({ route, name });
 }
 const imports = [...new Set(routes.map((r) => r.name))].map((name) => {
@@ -76,6 +81,18 @@ const bundle = await build({
     {
       name: "auth-fixture",
       setup(b) {
+        b.onResolve({ filter: /^virtual:veda-page-catalog$/ }, ({ path }) => ({
+          path,
+          namespace: "catalog",
+        }));
+        b.onLoad({ filter: /.*/, namespace: "catalog" }, () => ({
+          contents: "export default [];",
+        }));
+        b.onLoad({ filter: /agent-panel\.tsx$/ }, ({ path }) => ({
+          contents:
+            readFileSync(path, "utf8") + "\nexport { listenForBargeIn };",
+          loader: "tsx",
+        }));
         b.onResolve({ filter: /^@\/contexts\/auth-context$/ }, ({ path }) => ({
           path,
           namespace: "offline",
@@ -98,6 +115,14 @@ const bundle = await build({
     import {clickControl} from "@/lib/veda-ui";
     window.press=label=>clickControl(label).ok;
     import {executeVedaRecordAction} from "@/hooks/useVedaActions";
+    import {selectSpokenRow,selectionVerified} from "@/lib/veda-table-selection";
+    import {listenForBargeIn} from "@/components/agent-panel";
+    window.listenForBargeIn=listenForBargeIn;
+    window.selectEmployee=async text=>{
+      const result=selectSpokenRow(text);
+      await new Promise(resolve=>setTimeout(resolve,200));
+      return {...result,verified:!!result && selectionVerified(result)};
+    };
     window.openEdit=(entity,id=17)=>executeVedaRecordAction({entity,id,mode:"edit"});
     import {Route,Switch} from "wouter";
     import {TooltipProvider} from "@/components/ui/tooltip";
@@ -481,6 +506,72 @@ async function audit({ route, name, missing = false }) {
       { waitUntil: "load", timeout: 15000 },
     );
     await new Promise((r) => setTimeout(r, 500));
+    if (path === "/payroll/ir8a") {
+      await page.waitForSelector('[aria-label^="Open IR8A for"]', {
+        timeout: 4500,
+      });
+      const missingRow = await page.evaluate(() =>
+        window.selectEmployee("select employee two"),
+      );
+      assert.equal(missingRow.ok, false);
+      const opened = await page.evaluate(async () => {
+        Object.defineProperty(navigator, "mediaDevices", {
+          value: undefined,
+          configurable: true,
+        });
+        let mic,
+          cuts = 0;
+        window.SpeechRecognition = class {
+          start() {
+            mic = this;
+          }
+          abort() {}
+        };
+        const ctrl = new AbortController();
+        const spoken = "I cannot open the IR8A for that employee";
+        const capture = window.listenForBargeIn(
+          spoken,
+          ctrl.signal,
+          () => cuts++,
+        );
+        const results = [];
+        const say = (text) => {
+          results.push(
+            Object.assign([{ transcript: text }], { isFinal: true }),
+          );
+          mic.onresult({ results, resultIndex: results.length - 1 });
+        };
+        say(spoken);
+        if (cuts) throw new Error("Speaker echo interrupted the agent");
+        say("can you select the text employee one");
+        setTimeout(() => ctrl.abort(), 1500);
+        const command = await capture;
+        if (cuts !== 1) throw new Error("No interruption");
+        const result = await window.selectEmployee(command);
+        const splitCtrl = new AbortController();
+        const split = window.listenForBargeIn(
+          spoken,
+          splitCtrl.signal,
+          () => cuts++,
+        );
+        results.length = 0;
+        await new Promise((r) => setTimeout(r, 550));
+        say("select employee");
+        say("one");
+        setTimeout(() => splitCtrl.abort(), 1500);
+        if ((await split) !== "select employee one")
+          throw new Error("Split command lost");
+        return result;
+      });
+      assert.equal(opened.detailId, 17);
+      assert.equal(opened.verified, true);
+      assert.equal(writes.length, 0);
+      passed++;
+      console.log(
+        "PASS IR8A employee one opened and verified, missing row rejected",
+      );
+      return;
+    }
     if (missing && path.startsWith("/stock/")) {
       await page.waitForFunction(
         () => document.body.innerText.includes("Item not found"),

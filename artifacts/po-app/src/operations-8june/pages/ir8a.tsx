@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { recordVisibleInWorkingYear } from "@/lib/date-range";
+import { employeeRowNumber, registerTableSelection, resolveSelection } from "@/lib/veda-table-selection";
 import { useWorkingYearBounds } from "@/components/financial-year-controls";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -250,6 +251,20 @@ export default function Ir8aPage() {
     setSelectedId(id);
   }
 
+  useEffect(() => registerTableSelection((mode, rows) => {
+    if (employeesLoading || recordsLoading || mode !== "rows" || rows.length !== 1) {
+      return { ok: false, note: "Choose one visible employee after the list loads." };
+    }
+    const items = paginatedItems.map(({ employee }) => ({
+      id: employee.id, labels: [employee.name || "", String(employee.employeeId || "")],
+    }));
+    const result = resolveSelection(items, mode, [employeeRowNumber(rows[0]) ?? rows[0]]);
+    const id = result.ids?.[0];
+    if (!result.ok || id == null) return result;
+    openEmployee(id);
+    return { ...result, detailId: id, note: "Opened IR8A employee details." };
+  }), [paginatedItems, employeesLoading, recordsLoading]);
+
   function startGenerate() {
     setProcessed(0);
     setProgressPercent(0);
@@ -470,7 +485,7 @@ export default function Ir8aPage() {
       </ManagementTableCard>
 
       <Dialog open={selected != null && !generateOpen && !formOpen} onOpenChange={(open) => !open && setSelectedId(null)}>
-        <DialogContent className="max-h-[92vh] w-[min(1080px,calc(100vw-2rem))] max-w-none overflow-y-auto">
+        <DialogContent data-veda-detail-id={selected?.employee.id} className="max-h-[92vh] w-[min(1080px,calc(100vw-2rem))] max-w-none overflow-y-auto">
           {selected && (
             <>
               <DialogHeader className="space-y-3 pr-8">

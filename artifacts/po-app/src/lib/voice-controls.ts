@@ -4,7 +4,7 @@
  *
  *   stop       end the voice conversation ("bye", "that's all")
  *   pause      stop talking and listen ("wait", "be quiet")
- *   shutdown   turn the assistant off ("shut down", "stop listening")
+ *   shutdown   close the assistant, keeping wake standby for "shutdown yourself"
  *   closePanel hide the chat panel ("close the panel")
  *   interrupt  words that cut in while she is speaking ("hold on", "excuse me", her name)
  *
@@ -82,6 +82,13 @@ export function matchVoiceControl(text: string, kinds: VoiceControl[] = ["shutdo
     if (lists[kind].has(bare) || (stripped && lists[kind].has(stripped))) return kind;
   }
   return null;
+}
+
+/** Explicit microphone-off commands and unknown custom shutdown phrases stay off. */
+export function shutdownKeepsWake(text: string): boolean {
+  const phrase = core(normalize(canonicalAssistantText(text)));
+  return matchVoiceControl(text, ["shutdown"]) === "shutdown"
+    && /^(?:shut ?down(?: yourself)?|shut yourself down)$/.test(phrase);
 }
 
 /** Recorded so a control the browser handled is visible in the logs, not silent. */

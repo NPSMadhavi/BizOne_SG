@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
+import { shutdownKeepsWake } from "../voice-controls";
 import {
   configureVoiceRuntime, endSessionToIdle, getMicPhase, startVoiceRuntime, stopVoiceRuntime,
 } from "../veda-voice-runtime";
@@ -25,7 +26,8 @@ async function verify() {
     onWake: command => events.push(command || "wake"),
     onUtterance: text => {
       events.push(text);
-      if (text === "stop") endSessionToIdle();
+      if (text === "stop" || shutdownKeepsWake(text)) endSessionToIdle();
+      if (text === "stop listening") stopVoiceRuntime();
     },
   });
   startVoiceRuntime();
@@ -44,6 +46,21 @@ async function verify() {
     await wait(180);
     assert.deepEqual(events.slice(-2), ["wake", "open invoices"]);
     assert.ok(!events.includes("unrelated speech"));
+    for (const phrase of ["shutdown yourself", "shut down yourself", "shut yourself down", "okay Veda shut down please"]) {
+      current.hear(phrase);
+      assert.equal(getMicPhase(), "IDLE", phrase);
+      current.hear("unrelated speech", "Veda", "open customers");
+      await wait(180);
+      assert.deepEqual(events.slice(-3), [phrase, "wake", "open customers"]);
+    }
+    current.hear("shutdown yourself", "Veda open assets");
+    assert.deepEqual(events.slice(-2), ["shutdown yourself", "open assets"]);
+    current.hear("stop listening", "Veda open invoices");
+    assert.equal(events.at(-1), "stop listening");
+    assert.equal(current.onresult, null);
+    for (const phrase of ["stop listening", "turn yourself off", "shutdown and go silent"]) {
+      assert.equal(shutdownKeepsWake(phrase), false);
+    }
   } finally {
     stopVoiceRuntime();
     Reflect.deleteProperty(globalThis, "window");

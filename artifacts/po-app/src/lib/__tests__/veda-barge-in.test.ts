@@ -100,6 +100,8 @@ assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 900, now: 1000, st
 assert.equal(sttCutAllowed({ energyActive: false, lastOnsetAt: 0, now: 3000, startedAt: 0 }), true, "no Web Audio: words still count");
 assert.equal(sttCutAllowed({ energyActive: false, lastOnsetAt: 0, now: 200, startedAt: 0 }), false);
 
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 0, now: 200, startedAt: 0, confirmedControl: true }), true, "a confirmed stop can finish before meter startup");
+assert.equal(sttCutAllowed({ energyActive: true, lastOnsetAt: 0, now: 200, startedAt: 0, confirmedControl: false }), false, "ordinary noise still needs sustained speech");
 // The user's own request heard again by the thinking-time listener is not an interruption.
 assert.equal(repeatsOwnCommand("open new project", "Open new project"), true);
 assert.equal(repeatsOwnCommand("hello", "hello hello"), true);

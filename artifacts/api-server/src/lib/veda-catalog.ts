@@ -608,7 +608,7 @@ export const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "selectTableRows",
-      description: "Select rows on a registered table (Payroll). All means the filtered list. Names or row numbers refer to the visible page. Use for 'select all', 'select every row/employee', 'select the first 3 rows', or select rows matching names. Prefer this over clickUiControl for row selection.",
+      description: "Select rows on a registered table. On IR8A choose exactly one visible employee by row number or exact name to open details, regardless of status. On Payroll, all means the filtered list. Names and row numbers refer to the visible page. Prefer this over clickUiControl for row selection.",
       parameters: {
         type: "object",
         properties: {

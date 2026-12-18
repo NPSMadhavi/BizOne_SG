@@ -529,6 +529,8 @@ export class BargeInGate {
  * available (no Web Audio), words still count once the opening guard has passed.
  */
 export function sttCutAllowed(input: {
+  /** Only final, echo-checked controls or explicit row navigation. */
+  confirmedControl?: boolean;
   energyActive: boolean;
   lastOnsetAt: number;
   now: number;
@@ -536,6 +538,8 @@ export function sttCutAllowed(input: {
   guardMs?: number;
   windowMs?: number;
 }): boolean {
+  // A short control can finish before the meter completes its startup and onset windows.
+  if (input.confirmedControl) return true;
   const guard = input.guardMs ?? 500;
   if (input.now - input.startedAt < guard) return false;
   if (!input.energyActive) return true;
